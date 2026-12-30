@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>bprune</title>
+  <rect width="32" height="32" rx="7" fill="#314654"/>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="6.5" fill="#0d151e"/>
+  <g id="drop" shape-rendering="crispEdges">
+    <!-- Crimson pixel drop -->
+    <path fill="#ec143c" d="M15 4h2v2h1v2h1v1h1v2h1v1h1v2h1v1h1v2h1v6h-1v2h-1v1h-1v1h-2v1h-8v-1h-2v-1H9v-1H8v-2H7v-6h1v-2h1v-1h1v-2h1v-1h1V9h1V8h1V6h1Z"/>
+    <!-- Deep lower shading -->
+    <path fill="#a50629" d="M7 21h1v2h1v2h2v1h10v-1h2v-2h1v-2h1v2h-1v2h-1v1h-1v1h-2v1h-8v-1h-2v-1H9v-1H8v-2H7Z"/>
+    <!-- Left specular glint -->
+    <path fill="#ff6976" d="M15 6h1v2h-1zM13 9h1v2h-1zM11 12h1v2h-1zM9 15h1v6H9z"/>
+    <!-- Signature 10 × 10 cross -->
+    <path fill="#ffefdf" transform="translate(11 14)" d="M3 0h4v3h3v4H7v3H3V7H0V3h3Z"/>
+  </g>
+</svg>
