@@ -19,6 +19,7 @@ Inspect and prune linked Git worktrees and local build artifacts.
   --no-anim                     Disable animation
   --ascii                       Use ASCII glyphs
   --llms                        Print the Markdown command manifest
+  -V, --version                 Print the bprune version
   -h, --help                    Show help
 
 Explicit roots and worktree directories must not be symbolic links.
@@ -52,7 +53,8 @@ pub const MANIFEST: str = r#"# bprune
 - `--dry-run`, `--format toon|json|jsonl`, `--json` (JSON shorthand) or `--full-output` selects batch mode. TOON is the default.
 - Preview results include mode, disk, summary, items and suggested commands in next. JSONL emits summary, item and next records. `summary.incomplete` indicates that some paths could not be inspected.
 - `--full-output` adds {ok, data, meta} with version, mode and format per result or JSONL record.
-- Exit 0 means success, including `--help`, `-h` and `--llms`. Exit 1 means an incomplete scan prevented pruning or a deletion failed. Exit 2 means invalid input or terminal failure. Batch errors include code and message.
+- `-V` or `--version` prints the bprune version and exits without scanning.
+- Exit 0 means success, including `--help`, `-h`, `--version` and `--llms`. Exit 1 means an incomplete scan prevented pruning or a deletion failed. Exit 2 means invalid input or terminal failure. Batch errors include code and message.
 "#
 
 @derive(Copy, Eq)
@@ -62,6 +64,7 @@ pub struct Options {
     batch: bool = false,
     demo: bool = false,
     help: bool = false,
+    version: bool = false,
     dry_run: bool = false,
     yes: bool = false,
     format: Format = .Toon,
@@ -106,6 +109,7 @@ pub fn parse(args: [str]) -> Options fails { Error } {
         if flag is "--format" | "--json" | "--yes" | "--full-output" { o.batch = true }
         match flag {
             "--help" | "-h" => o.help = true,
+            "--version" | "-V" => o.version = true,
             "-x" | "--one-file-system" => (),
             "--demo" => o.demo = true,
             "--dry-run" => o.dry_run = true,

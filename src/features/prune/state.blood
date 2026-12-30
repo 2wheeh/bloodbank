@@ -24,6 +24,12 @@ pub struct State {
     pending: Vec<DeleteCmd> = [],
     last_error: str = "",
     scanning: bool = false,
+    scan_anim: bprune.shared.ScanAnim = .Pulse,
+    scan_root: str = "",
+    scan_found: u64 = 0,
+    scan_bytes: u64 = 0,
+    scan_ms: u64 = 0,
+    home: str = "",
     incomplete: bool = false,
     no_anim: bool = false,
     capacity: u64 = 0,
@@ -32,6 +38,15 @@ pub struct State {
     energy: f64 = 0.0,
     wave_phase: f64 = 0.0,
     drip_phase: f64 = 0.0,
+}
+
+pub fn State.begin_scan(mut s: State, anim: bprune.shared.ScanAnim, root: str) {
+    s.scanning = true
+    s.scan_anim = anim
+    s.scan_root = root.clone()
+    s.scan_found = 0
+    s.scan_bytes = 0
+    s.scan_ms = 0
 }
 
 pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
@@ -260,6 +275,10 @@ pub fn State.totals(s: State) -> Totals {
 }
 
 pub fn State.tick(mut s: State, dt_ms: u64) {
+    if s.scanning {
+        if !s.no_anim { s.scan_ms = s.scan_ms.saturating_add(dt_ms) }
+        return
+    }
     let t = s.totals()
     if t.active == 0 { return }
     let dt = dt_ms.to_f64() / 1000.0

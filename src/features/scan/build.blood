@@ -6,6 +6,8 @@ pub struct Plan {
     ignore: Vec<str> = [],
     builds: bool = true,
     worktrees: bool = true,
+    found: std.sync.Atomic<u64> = std.sync.Atomic.new(0),
+    found_bytes: std.sync.Atomic<u64> = std.sync.Atomic.new(0),
     cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false),
     older_hours: u64 = 0,
 }
@@ -105,6 +107,8 @@ priv fn Scanner.collect(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str
     if plan.cancelled.load(.Relaxed) { return }
     let entry = bprune.shared.sys.identity(st)
     if !bprune.shared.sys.same_entry(target, entry, true) { s.incomplete = true; return }
+    let _ = plan.found.fetch_add(1, .Relaxed)
+    let _ = plan.found_bytes.fetch_add(m.bytes, .Relaxed)
     for link in m.links.items_view() { let _ = s.counted.insert(link) }
     s.items.push(.{
         root: if path == "/" { "/" } else { "$path/" }, name: rule.name.clone(), kind: .Build(rule.kind),
@@ -217,7 +221,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     }
     if !complete {
         if plan.older_hours == 0 && wt is .Some(check) && check.status.tier() == .Blocked {
-            s.record(path, opened, first, 0, check)
+            s.record(plan, path, opened, first, 0, check)
         }
         return .None
     }
@@ -231,14 +235,16 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
             s.collect(plan, dir, path, rule, st, repo, age)
         }
     }
-    if age >= plan.older_hours && wt is .Some(check) { s.record(path, opened, first, age, check) }
+    if age >= plan.older_hours && wt is .Some(check) { s.record(plan, path, opened, first, age, check) }
     .Some(newest)
 }
 
-pub fn scan(plan: Plan) -> bprune.shared.ScanReport needs {
+pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -> bprune.shared.ScanReport needs {
     std.os.Libc, std.sys.Fs, bprune.shared.sys.GitInspect, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } {
-    let disk = bprune.shared.sys.DiskSpace.stats(plan.roots.get_cloned(0) ?? plan.cwd.clone())
+    plan.found.store(0, .Relaxed)
+    plan.found_bytes.store(0, .Relaxed)
+    let disk = initial_disk ?? bprune.shared.sys.DiskSpace.stats(plan.roots.get_cloned(0) ?? plan.cwd.clone())
     let s = Scanner {
         rules: bprune.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
         gitignore: walk.Ignore.empty(),

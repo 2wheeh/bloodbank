@@ -59,7 +59,9 @@ test "merged worktree owns all three builds and yes unregisters it exactly once"
             std.sys.write_text("$wt/$dir/cache", "artifact")?
         }
         std.os.link("$wt/target/cache", "$wt/.build/hardlink")?
-        let scan = inventory(root, root)
+        let plan = bprune.features.scan.Plan { roots: [root.clone(), "$root/trees"], cwd: root.clone() }
+        let scan = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
+        assert plan.found.load(.Relaxed) == 4 && plan.found_bytes.load(.Relaxed) == scan.items[0].bytes
         assert !scan.incomplete && scan.items.len() == 4
         assert scan.items[0].kind == .Worktree && scan.items[0].status == .Merged
         for i in 1..4 { assert scan.items[i].parent == .Some(0) }
@@ -122,6 +124,7 @@ test "caution worktrees survive yes and require explicit live confirmation on th
         assert changed.totals().failed == 1 && std.sys.Fs.read_text("$base/unmerged/source")? == "changed after approval"
         std.sys.write_text("$base/unmerged/source", "tracked")?
         let state = bprune.features.prune.State { items: [], jobs: [] }
+        state.home = root.clone()
         state.loaded(inventory(root, root))
         let app = tui.TestApp.new<bprune.features.prune.Msg>(120, 32)
         bprune.pages.live.render(mut app.rt, mut state, app.now_ns)

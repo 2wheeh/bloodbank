@@ -5,7 +5,7 @@ Package {
     entry: "bprune.main"
     toolchain: "0.0.28"
     ffi: Ffi {}
-    caps: [.Env, .Fs, .Stdio, .Tty, .Clock, .Process, .Scheduler]
+    caps: [.Env, .Fs, .Stdio, .Tty, .Clock, .Process, .Scheduler, .Random]
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }

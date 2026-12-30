@@ -16,6 +16,9 @@ pub enum WorktreeStatus {
 pub enum InputTier { Instant, Confirm, Blocked }
 
 @derive(Copy, Eq)
+pub enum ScanAnim { Pulse, Lens }
+
+@derive(Copy, Eq)
 pub enum Scope { All, Worktrees, Build }
 
 @derive(Copy, Eq)

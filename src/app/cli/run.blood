@@ -231,11 +231,12 @@ priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan
 }
 
 fn execute(args: [str], cwd: str) -> u8 needs {
-    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
+    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Random, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } {
     let o = parse(args) catch { Error.Invalid(message) => return problem(error_options(args), "invalid_args", message) }
     if o.help || o.llms { return write(if o.llms { MANIFEST } else { HELP }, 0) }
+    if o.version { return write("bprune $VERSION\n", 0) }
     let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     if o.demo {
         if !tty { return problem(o, "tty_required", "--demo requires an interactive terminal") }
@@ -259,7 +260,7 @@ fn execute(args: [str], cwd: str) -> u8 needs {
 }
 
 pub fn start() -> u8 needs {
-    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
+    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Random, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } {
     let args = std.os.args()

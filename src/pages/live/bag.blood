@@ -49,6 +49,7 @@ priv fn Sprite.shell(mut p: Sprite) {
 }
 
 priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.features.prune.Totals) {
+    if s.capacity == 0 || t.requested == 0 { return }
     let scale = 53.0 / s.capacity.to_f64()
     let goal = std.num.clamp(std.f64.round(79.0 - scale * std.num.min(t.requested, s.capacity).to_f64()).to_u64(), 24u64, 79u64)
     let level = 79.0 - scale * std.num.min(t.reclaimed, s.capacity).to_f64()
@@ -159,7 +160,7 @@ priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bo
 }
 
 priv fn bag(s: bprune.features.prune.State, t: bprune.features.prune.Totals, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
-    if a.w < 4 || a.h < 4 || s.capacity == 0 { return }
+    if a.w < 4 || a.h < 4 { return }
     let w = a.w.to_u64() * 2
     let h = a.h.to_u64() * if g.glyphs == .Octant { 4u64 } else { 2u64 }
     let p = Sprite { w, h, pixels: Vec.filled(w*h, 0u32) }

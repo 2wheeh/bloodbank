@@ -42,7 +42,7 @@ test "live screen keeps one cursor column, routes scope before focus and filters
         input(mut a, mut s, b"/dirty")
         assert a.contains("[Enter] Apply") && a.contains("[dirty]") && s.visible.len() == 1
         input(mut a, mut s, b"\r  ")
-        assert a.contains("Delete? [y/Enter]") && a.contains("[Esc] Cancel")
+        assert a.contains("Delete? [y/Enter]") && a.contains("[Esc] Cancel") && a.contains("[Enter] Confirm delete")
         input(mut a, mut s, b"y")
         assert a.contains("2 active") && !a.contains("Delete?")
         input(mut a, mut s, b"/")
@@ -62,8 +62,8 @@ test "live screen keeps one cursor column, routes scope before focus and filters
     }
 }
 
-priv fn sprite(a: tui.TestApp<bprune.features.prune.Msg>) -> str {
-    let .Some(area) = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")) else { return "" }
+priv fn sprite(a: tui.TestApp<bprune.features.prune.Msg>, key: str = "bag") -> str {
+    let .Some(area) = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child(key)) else { return "" }
     let text = ""
     for y in area.y.to_u64()..area.bottom() {
         for x in area.x.to_u64()..area.right() {
@@ -96,7 +96,16 @@ test "canvas follows the worker clock, settles at idle and respects glyph and mo
         advance(mut a, mut s, 500)
         assert sprite(a) == idle && s.totals().requested == s.totals().reclaimed
     }
-    let mono = tui.TestApp.new_mono<bprune.features.prune.Msg>(80, 24)
+    let caps = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "tmux-256color")
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        std.sys.Env.Test.set("BLOOD_TERM_GLYPHS", "block")
+        terminal.caps_from_env()
+    }
+    assert caps.mux == .Tmux && caps.color == .Mono && caps.glyphs == .Block
+    let mono = tui.TestApp<bprune.features.prune.Msg> {
+        rt: tui.Runtime.new<bprune.features.prune.Msg>(80, 24, .Dark, caps, .{}), now_ns: 0,
+    }
     let still = bprune.features.prune.demo(.{ no_anim: true, dry_run: true })
     let initial = still.totals().reclaimed
     advance(mut mono, mut still, 500)
@@ -126,14 +135,15 @@ test "mouse presses cannot approve, target stale rows or bypass a hidden list" {
     assert s.scope == .Worktrees && s.cursor == 0 && s.totals().active == 1
     input(mut a, mut s, b"j ")
     assert s.asking == .Some(4)
-    a.resize(38, 11)
+    assert !route(mut a.rt, mut s, .Resize { cols: 38, rows: 11, width: 0, height: 0, inband: false })
+    assert s.asking is .None
     frame(mut a, mut s)
-    assert a.contains("enlarge terminal") && s.asking is .None
+    assert a.contains("enlarge terminal")
     input(mut a, mut s, b" y\rk \x1b[<0;10;7M")
     assert s.jobs[4].status == .Idle && s.jobs[2].status == .Idle
-    a.resize(80, 24)
+    assert !route(mut a.rt, mut s, .Resize { cols: 112, rows: 32, width: 0, height: 0, inband: false })
     input(mut a, mut s, b"\r")
-    assert s.jobs[4].status == .Idle
+    assert a.contains("COLLECTION") && a.contains("[dirty]") && s.jobs[4].status == .Idle
     input(mut a, mut s, b" \r")
     assert s.jobs[4].status == .Deleting
 }
@@ -158,7 +168,10 @@ test "narrow ASCII frames preserve safety badges and sanitize paths and pasted s
     assert std.text.is_ascii(a.text()) && a.contains("...") && a.contains("[Space] Delete")
     input(mut a, mut s, b"a")
     input(mut a, mut s, b"\x1b[<0;35;9M")
-    assert s.query.is_empty() && a.contains("14d+")
+    assert s.query.is_empty() && s.older_hours == 336
+    a.resize(80, 24)
+    frame(mut a, mut s)
+    assert a.contains("14d+")
 }
 
 test "live deletion frames follow worker totals, including partial failures and empty outputs" {
@@ -197,5 +210,79 @@ test "live deletion frames follow worker totals, including partial failures and 
         frame(mut a, mut s)
         assert a.contains("2 done") && a.contains("+3.6 GB")
         assert s.totals().requested == s.totals().reclaimed && s.totals().active == 0
+    }
+}
+
+test "scan animates one trace across resizes, streams counts and locks actions until loaded" {
+    let a = tui.TestApp.new<bprune.features.prune.Msg>(112, 32)
+    let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    for anim in [bprune.shared.ScanAnim.Pulse, .Lens] {
+        s.no_anim = false
+        s.begin_scan(anim, "/home/dev/code")
+        assert s.scan_found == 0 && s.scan_bytes == 0 && s.scan_ms == 0
+        for (cols, rows) in [(112u16,32u16), (80,24)] {
+            a.resize(cols, rows)
+            frame(mut a, mut s)
+            assert !a.contains("SCANNING") && !a.contains("0 / 0") && a.contains("DISK FREE")
+            assert terminal.cell_text(a.rt.grid, layout(cols, rows, false).width.to_u64(), 3) == "┐"
+            assert a.contains("+0.0 GB") && !sprite(a).trim().is_empty()
+            let first = sprite(a, "scan")
+            assert !first.trim().is_empty() && first.str_width() == 42*6
+            input(mut a, mut s, b"j\t/as \x1b[<0;12;4M")
+            assert s.scope == .All && !s.editing && s.order == .Size && s.older_hours == 0
+            s.scan_found = 7
+            s.scan_bytes = 2_500_000_000
+            advance(mut a, mut s, 325)
+            assert s.scan_anim == anim && sprite(a, "scan") != first
+            assert a.contains("~/code · 7 found · 2.5 GB")
+            s.no_anim = true
+            frame(mut a, mut s)
+            let still = sprite(a, "scan")
+            let ms = s.scan_ms
+            advance(mut a, mut s, 500)
+            assert s.scan_ms == ms && sprite(a, "scan") == still && !still.trim().is_empty()
+            s.no_anim = false
+        }
+    }
+    a.resize(42, 14)
+    a.rt.grid.glyphs = .Ascii
+    frame(mut a, mut s)
+    assert a.contains("~/code / 7 found / 2.5 GB") && std.text.is_ascii(a.text())
+    a.resize(112, 32)
+    s.loaded(.{ items: [] })
+    frame(mut a, mut s)
+    assert sprite(a, "scan").is_empty() && !sprite(a).trim().is_empty() && a.contains("No matches") && a.contains("0 / 0")
+}
+
+test "focused paths drop whole parents and reveal the full path in the fixed footer" {
+    for (cols, rows) in [(112u16,32u16), (80,24)] {
+        let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
+        let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        let deep = "/home/dev/projects/company/workspace/packages/frontend/apps/"
+        s.loaded(.{ items: [
+            .{ root: "${deep}hub/", name: "target", kind: .Build(.CargoTarget), bytes: 300, age_hours: 24 },
+            .{ root: "/home/dev/src/bprune/", name: "target", kind: .Build(.CargoTarget), bytes: 200, age_hours: 24 },
+            .{ root: "/home/dev/w/", name: "branch", kind: .Worktree, status: .Dirty, bytes: 150, age_hours: 24 },
+            .{ root: deep.clone(), name: "app-auth", kind: .Worktree, status: .Unmerged, bytes: 100, age_hours: 24 },
+        ] })
+        let stride = layout(cols, rows, false).stride.to_u64()
+        frame(mut a, mut s)
+        assert a.row(6).contains("…/") && a.row(6).contains("apps/hub/target")
+        if cols == 80 {
+            assert a.row(19).contains("~/projects/company/workspace/packages/") && a.row(20).contains("frontend/apps/hub/target")
+        } else { assert a.row(27).contains("~/projects/company/workspace/packages/frontend/apps/hub/target") }
+        assert !a.contains("0 blocked")
+        assert a.row(6+stride).contains("~/src/bprune/target") && a.row(6+2*stride).contains("~/w/branch [dirty]")
+        for (y, x) in [(6+stride,11u64), (6+2*stride,9u64)] {
+            assert terminal.cell_style(a.rt.grid, x-1, y).fg == terminal.hex_color(0x93aabd)
+            assert terminal.cell_style(a.rt.grid, x, y).fg == terminal.hex_color(0xe6edf3)
+        }
+        input(mut a, mut s, b"j")
+        assert a.contains("0 blocked") && !a.contains("~/projects/company/")
+        a.rt.grid.glyphs = .Ascii
+        input(mut a, mut s, b"jj")
+        assert a.row(6+3*stride).contains(".../") && a.contains("app-auth [unmerged]")
+        assert a.contains("~/projects/company/") && !a.contains("0 blocked")
+        assert s.items[1].root == "/home/dev/src/bprune/" && s.items[1].name == "target"
     }
 }

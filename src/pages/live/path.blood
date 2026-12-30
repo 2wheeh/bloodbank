@@ -1,0 +1,124 @@
+namespace bprune.pages.live
+
+// Keep filesystem paths intact for search, identity checks and deletion.
+fn shortened(path: str, home: str) -> str {
+    if home.is_empty() { return path.clone() }
+    if path == home { return "~" }
+    if home == "/" && path.starts_with("/") { return "~$path" }
+    if path.starts_with("$home/") { return "~${path[home.len()..path.len()]}" }
+    path.clone()
+}
+
+struct Path {
+    parent: str,
+    leaf: str,
+    label: str,
+    room: u64,
+    truncated: bool,
+}
+
+priv fn parts(s: bprune.features.prune.State, id: u64, ascii: bool) -> (str, str) {
+    let c = s.items[id]
+    let raw = "${c.root}${c.name}"
+    if s.scope == .All && c.parent is .Some(p) && s.visible.contains(p) {
+        let base = "${s.items[p].root}${s.items[p].name}/"
+        let name = if raw.starts_with(base) { raw[base.len()..raw.len()].clone() } else { c.name.clone() }
+        return (if ascii { "+- " } else { "└─ " }, single_line(name, ascii))
+    }
+    let path = shortened(raw, s.home)
+    let slash = path.rfind("/") catch { NotFound {} => return ("", single_line(path, ascii)) }
+    let split = slash + 1
+    if c.kind is .Build(_) && slash > 0 {
+        let dir = path[0..slash]
+        if dir != "~" {
+            split = if (try dir.rfind("/")) is .Ok(i) { i+1 } else { 0u64 }
+        }
+    }
+    (single_line(path[0..split].clone(), ascii), single_line(path[split..path.len()].clone(), ascii))
+}
+
+fn row_path(s: bprune.features.prune.State, l: Layout, id: u64) -> Path {
+    let c = s.items[id]
+    let label = if s.included(id) { " included" } else if c.kind is .Worktree { " [${c.badge()}]" } else { "" }
+    // Borders, padding, cursor, gaps and either size + age or the inline prompt.
+    let fixed = if s.asking == .Some(id) { 24u64 } else { 21u64 }
+    let room = l.width.to_u64().saturating_sub(fixed + label.str_width())
+    let (parent, leaf) = parts(s, id, l.ascii)
+    let truncated = parent.str_width() + leaf.str_width() > room
+    Path { parent: move parent, leaf: move leaf, label: move label, room, truncated }
+}
+
+priv fn tail(text: str, cells: u64) -> str {
+    let start = text.len()
+    let used = 0u64
+    while start > 0 {
+        let prev = std.text.prev_grapheme(text, start)
+        used += std.text.str_width_range(text, prev, start)
+        if used > cells { break }
+        start = prev
+    }
+    text[start..text.len()].clone()
+}
+
+fn Path.fitted(p: Path, ascii: bool) -> (str, str) {
+    if !p.truncated { return (p.parent.clone(), p.leaf.clone()) }
+    let mark = if ascii { ".../" } else { "…/" }
+    let available = p.room.saturating_sub(mark.str_width())
+    let width = p.leaf.str_width()
+    if width > available { return (mark, tail(p.leaf, available)) }
+    // Add back only complete parent segments, starting at the leaf.
+    let keep = tail(p.parent, available - width)
+    if !keep.is_empty() {
+        let start = p.parent.len() - keep.len()
+        if start == 0 || p.parent.byte(start-1) == '/' { mark.push(keep) }
+        else if (try keep.find("/")) is .Ok(slash) { mark.push(keep[slash+1..keep.len()]) }
+    }
+    (move mark, p.leaf.clone())
+}
+
+priv fn path_line(text: str, split: u64, mut v: tui.View<bprune.features.prune.Msg>) {
+    let mono = v.color_depth() == .Mono
+    v.rich(width: .Fill, height: .Fixed(1)) { mut v =>
+        v.span(text[0..split], foreground: bprune.shared.ui.QUIET, dim: mono)
+        v.span(text[split..text.len()], foreground: bprune.shared.ui.PAPER)
+    }
+}
+
+fn reveal(p: Path, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    let width = l.width.to_u64() - 4
+    let full = "${p.parent}${p.leaf}"
+    let split = p.parent.len()
+    let cut = full.len()
+    if full.str_width() > width {
+        // Keep the leaf together, then prefer a directory break over splitting a name.
+        if p.parent.str_width() <= width && p.leaf.str_width() <= width { cut = split }
+        else {
+            cut = 0
+            let used = 0u64
+            while cut < full.len() {
+                let next = std.text.next_grapheme(full, cut)
+                used += std.text.str_width_range(full, cut, next)
+                if used > width { break }
+                cut = next
+            }
+            if (try full[0..cut].rfind("/")) is .Ok(slash) &&
+               std.text.str_width_range(full, slash+1, full.len()) <= width {
+                cut = slash+1
+            }
+        }
+    }
+    v.col(width: .Fill, height: .Fixed(2)) { mut v =>
+        path_line(full[0..cut], std.num.min(split, cut), mut v)
+        if cut < full.len() {
+            let rest = full[cut..full.len()]
+            if rest.str_width() <= width {
+                path_line(rest, split.saturating_sub(cut), mut v)
+            } else {
+                let mark = if l.ascii { "..." } else { "…" }
+                let end = tail(rest, width - mark.str_width())
+                let parent = split.saturating_sub(full.len() - end.len())
+                path_line("$mark$end", mark.len() + parent, mut v)
+            }
+        }
+    }
+}

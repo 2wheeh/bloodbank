@@ -5,7 +5,7 @@ priv fn invoke(root: str, flags: [str], status: u8 = 0) -> str needs {
     std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let args: Vec<str> = ["--root", root.clone(), "--no-default-worktrees"]
         for flag in flags { args.push(flag.clone()) }
         std.sys.Stdio.Capture.set_tty(false)
@@ -49,14 +49,26 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
         assert cell("a\x08\x0c\\b") == "\"a\\u0008\\u000c\\\\b\""
         let demo = invoke(root, ["--demo"], 2)?
         assert demo.contains("tty_required") && demo.contains("message: \"--demo requires an interactive terminal\"")
-        assert invoke(root, ["--help"])?.contains("Usage: bprune")
-        assert invoke(root, ["--llms"])?.contains("# bprune")
+        for flag in ["--format=toon", "--yes", "--json", "--full-output"] {
+            assert invoke(root, ["--demo", flag.clone()], 2)?.contains("invalid_args")
+        }
+        for flag in ["-V", "--version"] {
+            assert invoke(root, [flag.clone()])? == "bprune 0.1.0\n"
+        }
+        let help = invoke(root, ["--help"])?
+        let manifest = invoke(root, ["--llms"])?
+        assert help.contains("Usage: bprune") && help.contains("--version")
+        assert manifest.contains("# bprune") && manifest.contains("--version")
         let auto = invoke(root, [])?
         assert auto.starts_with("mode: dry-run\n") && auto.contains("next[2]")
         assert auto.contains(std.json.encode("$sub/target"))
         assert invoke(root, ["--dry-run"])?.contains("items[1]")
         assert invoke(root, ["--scope=worktrees"])?.contains("items[0]")
         assert invoke(root, ["--older=30d"])?.contains("items[0]")
+        assert invoke(root, ["--older=768614336404564650d"])?.contains("items[0]")
+        for flag in ["--older=768614336404564651d", "--older=18446744073709551615d", "--older="] {
+            assert invoke(root, [flag.clone()], 2)?.contains("invalid_args")
+        }
         assert invoke(root, ["--ignore", "other", "--ignore", sub.clone()])?.contains("items[0]")
         let data = std.json.decode<Data>(invoke(root, ["--root=$sub", "--scope=build", "--json", "-x"])?)?
         assert data.items.len() == 1 && data.items[0].path == "$sub/target"

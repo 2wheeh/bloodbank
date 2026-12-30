@@ -14,15 +14,22 @@ fn Scanner.worktree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat
     .Some(bprune.shared.sys.GitInspect.inspect(path, plan.cwd, s.counted, plan.cancelled))
 }
 
-fn Scanner.record(mut s: Scanner, path: str, opened: std.sys.CStat, first: u64, age: u64,
+fn Scanner.record(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, first: u64, age: u64,
                   wt: bprune.shared.sys.Inspection) needs { std.os.Libc } {
     let entry = bprune.shared.sys.identity(opened)
     if !bprune.shared.sys.same_entry(path, entry, true) { s.incomplete = true; return }
     let name = std.path.file_name(path) catch { NotFound {} => return }
     let root = path[0..path.len()-name.len()].clone()
     let parent = s.items.len()
-    for i in first..parent { s.items[i].parent = .Some(parent) }
+    let children = 0u64
+    for i in first..parent {
+        s.items[i].parent = .Some(parent)
+        children = children.saturating_add(s.items[i].bytes)
+    }
+    let _ = plan.found.fetch_add(1, .Relaxed)
     if wt.status.tier() != .Blocked {
+        // Child builds have already published their allocations.
+        let _ = plan.found_bytes.fetch_add(wt.size.bytes.saturating_sub(children), .Relaxed)
         for link in wt.size.links.items_view() { let _ = s.counted.insert(link) }
     }
     s.items.push(.{

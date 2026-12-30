@@ -1,8 +1,12 @@
 namespace bprune.app
 
-// The host deadline advances animation only. Live byte counts always come
-// from the workers, even with a single scheduler token.
 priv const FRAME_NS: u64 = 65_000_000
+priv const COUNTER_NS: u64 = 200_000_000
+
+priv fn pick_scan_anim() -> bprune.shared.ScanAnim needs { std.sys.Random } {
+    let draw = std.sys.Random.bytes(1) catch { std.os.Errno { .. } => return .Pulse }
+    if draw[0] % 2 == 0 { .Pulse } else { .Lens }
+}
 
 @derive(Copy)
 priv struct Mailbox {
@@ -13,10 +17,10 @@ priv struct Mailbox {
     stop: view std.sync.Channel<bool>,
 }
 
-priv fn discover(plan: bprune.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
+priv fn discover(plan: bprune.features.scan.Plan, disk: bprune.shared.DiskStats, mail: Mailbox, waker: terminal.Waker) needs {
     std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace, terminal.TermWakeSys,
 } {
-    let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
+    let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan, .Some(disk)) }
     if mail.reports.try_send(move report).is_ok() { let _ = waker.wake() }
     while mail.stop.recv_timeout(1_000_000_000) is .Err(.Timeout) {
         let sample = bprune.shared.sys.DiskSpace.stats(plan.roots[0])
@@ -24,9 +28,21 @@ priv fn discover(plan: bprune.features.scan.Plan, mail: Mailbox, waker: terminal
     }
 }
 
+// close also returns the first host I/O error. Report it after leaving raw mode.
+priv fn finish(move host: terminal.Host, status: u8) -> u8 needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Stdio,
+} {
+    let error = host.close()
+    if error == 0 { return status }
+    std.sys.Stdio.write_err_bytes_no_sigpipe("bprune: terminal error (errno $error)\n") catch {
+        std.sys.IoError { .. } => return 2,
+    }
+    2
+}
+
 fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 needs {
     std.tasks.Tasks, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio, std.sys.Random,
 } {
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -46,23 +62,22 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
     let caps = terminal.caps_from_env()
     if options.ascii { caps.glyphs = .Ascii; caps.glyph_override = true }
     let host = tui.open_host(cfg)
-    if !host.is_tty() {
-        let _ = host.close()
-        return 2
-    }
+    if !host.is_tty() { return finish(move host, 2) }
     let size = host.size()
     let rt = tui.Runtime.new<bprune.features.prune.Msg>(size.ws_col, size.ws_row, .Dark, caps, cfg)
     rt.note_host_size(size)
     let state = if !options.demo {
         bprune.features.prune.State {
-            items: [], jobs: [], scanning: true,
-            disk: .{ free: 0, total: 0 }, scope: options.scope, older_hours: options.older_hours, no_anim: options.no_anim,
+            items: [], jobs: [], scope: options.scope, older_hours: options.older_hours, no_anim: options.no_anim,
         }
     } else {
         bprune.features.prune.demo(.{
             scope: options.scope, dry_run: options.dry_run,
             older_hours: options.older_hours, no_anim: options.no_anim,
         })
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        state.home = std.path.trim_dir_in(.Posix, home)
     }
     let result = if options.demo {
         drive(mut host, mut rt, mut state, wake, mail)
@@ -71,7 +86,7 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
             live(mut host, mut rt, mut state, wake, mail, request)
         }
     } else { 2u8 }
-    if host.close() != 0 { 2 } else { result }
+    finish(move host, result)
 }
 
 priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
@@ -79,15 +94,18 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.
              mail: Mailbox, request: bprune.features.scan.Plan) -> u8 needs {
     std.tasks.Tasks, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bprune.features.prune.FsDrainer,
-    bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove,
+    bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.sys.Random,
 } {
+    let disk = bprune.shared.sys.DiskSpace.stats(request.roots[0])
+    state.disk = disk
+    state.begin_scan(pick_scan_anim(), request.roots[0])
     let waker = wake.waker()
     scope {
-        let scanner = fork { discover(request, mail, waker) }
+        let scanner = fork { discover(request, disk, mail, waker) }
         let pool = fork {
             bprune.features.prune.workers(mail.commands, mail.events, request.cancelled, waker)
         }
-        let result = drive(mut host, mut rt, mut state, wake, mail)
+        let result = drive(mut host, mut rt, mut state, wake, mail, request)
         request.cancelled.store(true, .Relaxed)
         mail.commands.close()
         mail.events.close()
@@ -100,7 +118,7 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.
 
 priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
               mut state: bprune.features.prune.State, wake: terminal.WakeChannel,
-              mail: Mailbox) -> u8 needs {
+              mail: Mailbox, request: bprune.features.scan.Plan = .{ roots: [], cwd: "" }) -> u8 needs {
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
 } {
     let scratch: [u8; 4096] = [0; 4096]
@@ -110,6 +128,14 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
         if state.scanning && mail.reports.try_recv() is .Ok(report) {
             state.loaded(move report)
             rt.mark_dirty()
+        } else if state.scanning {
+            let found = request.found.load(.Relaxed)
+            let bytes = request.found_bytes.load(.Relaxed)
+            if found != state.scan_found || bytes != state.scan_bytes {
+                state.scan_found = found
+                state.scan_bytes = bytes
+                rt.mark_dirty()
+            }
         }
         while mail.events.try_recv() is .Ok(event) {
             state.apply(event)
@@ -125,8 +151,10 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
             bprune.pages.live.render(mut rt, mut state, host.now())
             if !rt.flush(mut host) { return 2 }
         }
-        let active = state.totals().active > 0
-        let next = if active { last.saturating_add(FRAME_NS) } else { 0u64 }
+        let counters_only = state.scanning && state.no_anim
+        let next = if counters_only { last.saturating_add(COUNTER_NS) }
+            else if state.scanning || state.totals().active > 0 { last.saturating_add(FRAME_NS) }
+            else { 0u64 }
         let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now().saturating_add(1_000_000) } else { next })
         rt.compact_rx()
         if rt.poll_host(mut host, wake, until, mut scratch) < 0 { return 2 }
@@ -139,8 +167,10 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
         if next != 0 && (now >= next || !events.is_empty()) {
             let ms = now.saturating_sub(last) / 1_000_000
             if ms > 0 {
-                state.update(.Tick(ms))
-                progressed = true
+                if !counters_only {
+                    state.update(.Tick(ms))
+                    progressed = true
+                }
                 last = last.saturating_add(ms.saturating_mul(1_000_000))
             }
         } else if next == 0 { last = now }

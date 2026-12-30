@@ -44,12 +44,15 @@ pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.featu
         if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) || code == 3 { return true }
         if mods != 0 && mods != terminal.MOD_SHIFT { return false }
         if code == 'q' && (small || !s.editing) { return true }
+        if s.scanning { return false }
         if small && code != terminal.KEY_ESCAPE { return false }
         if code == terminal.KEY_TAB {
             if kind != terminal.KEY_REPEAT { msg = .Some(.Scope(mods == terminal.MOD_SHIFT)) }
         } else {
             msg = key_msg(s, code, kind == terminal.KEY_REPEAT, page.to_i64())
         }
+    } else if s.scanning && ev is .Mouse | .Paste {
+        return false
     } else if ev is .Paste(span) {
         if s.editing && !small {
             let raw = std.text.from_utf8_slice(rt.rx.view_span(span)) catch { std.Malformed { .. } => return false }
