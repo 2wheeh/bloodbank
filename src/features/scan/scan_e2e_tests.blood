@@ -15,12 +15,12 @@ test "polyglot manifests, Gradle modules and overlapping roots yield each anchor
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
         for dir in ["node_modules/pkg/target", ".next", ".turbo", "target", ".build", ".swiftpm",
-                    "build", ".gradle", "app/build", "core/build", "orphan/build", ".git/target", "skip/target"] {
+                    "build", ".gradle", "app/build", "core/build", "orphan/build", "orphan/node_modules/pkg/target", ".git/target", "skip/target"] {
             std.sys.Fs.make_dir_all("$root/$dir")?
         }
         for name in ["package.json", "next.config.mts", "turbo.json", "Cargo.toml", "Package.swift",
                      "build.gradle.kts", "settings.gradle", "app/build.gradle", "core/build.gradle.kts",
-                     "node_modules/pkg/Cargo.toml", ".git/Cargo.toml", "skip/Cargo.toml"] {
+                     "node_modules/pkg/Cargo.toml", "orphan/node_modules/pkg/Cargo.toml", ".git/Cargo.toml", "skip/Cargo.toml"] {
             std.sys.write_text("$root/$name", "")?
         }
         fixture_git(root, ["init", "-q"])?
@@ -30,7 +30,7 @@ test "polyglot manifests, Gradle modules and overlapping roots yield each anchor
             assert c.entry.is_some()
             assert paths.insert("${c.root}${c.name}")
         }
-        assert paths.len() == 9
+        assert !result.incomplete && paths.len() == 9
         for path in ["node_modules", ".next", ".turbo", "target", ".build", "build", ".gradle", "app/build", "core/build"] {
             assert paths.contains("$root/$path")
         }
@@ -51,7 +51,7 @@ test "allocation counts a hardlink once and guards exclude symlinks, cwd and tra
         std.os.symlink("$root/build", "$root/target/link")?
         fixture_git(root, ["init", "-q"])?
         fixture_git(root, ["add", "-f", "build/source"])?
-        let result = scan(.{ roots: [root.clone()], cwd: "$root/.next/cache" })
+        let result = scan(.{ roots: [root.clone()], cwd: "$root/./.next/cache" })
         assert result.items.len() == 1
         let c = result.items[0]
         let st = std.os.lstat("$root/target")?
@@ -82,5 +82,42 @@ test "source age excludes recent outputs and gitignored files but includes neste
         assert report.items.len() == 1 && report.items[0].age_hours >= 720
         std.sys.write_text("$root/src/lib.rs", "changed")?
         assert scan(plan).items.is_empty()
+        let future = std.os.Timespec { sec: std.sys.Clock.wall().ns / 1_000_000_000 + 86400, nsec: 0 }
+        std.os.utimens("$root/src/lib.rs", .{ access: old, modified: future }, 0)?
+        plan.older_hours = 0
+        assert scan(plan).items[0].age_hours == 0
+    }
+}
+
+test "a checkout subdirectory protects nested repositories, tracked files and exclusions before counting shared links" {
+    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = tmp.path()
+        let root = "$repo/project"
+        for dir in ["build/nested/.git", ".gradle", "target", ".next", ".turbo/keep", "node_modules/pkg"] {
+            std.sys.Fs.make_dir_all("$root/$dir")?
+        }
+        for name in ["build.gradle", "Cargo.toml", "package.json", ".gradle/owned", "target/file", "node_modules/pkg/.git"] {
+            std.sys.write_text("$root/$name", "content")?
+        }
+        fixture_git(repo, ["init", "-q"])?
+        fixture_git(repo, ["add", "-f", "project/.gradle/owned"])?
+        std.os.link("$root/target/file", "$root/.next/link")?
+        std.os.link("$root/target/file", "$root/build/link")?
+        let result = scan(.{ roots: [root.clone()], cwd: repo.clone(), ignore: ["$root/.turbo/keep"] })
+        assert !result.incomplete && result.items.len() == 2
+        let bytes = 0u64
+        for item in result.items {
+            assert item.name is ".next" | "target"
+            bytes += item.bytes
+        }
+        let blocks = 0i64
+        for name in ["target", ".next", "target/file"] { blocks += std.sys.stat_blocks(std.os.lstat("$root/$name")?) }
+        assert bytes == blocks.to_u64() * 512
+        let ignored = scan(.{ roots: [root.clone()], cwd: repo.clone(), ignore: ["$root/./target/file", "$root/.turbo/keep"] })
+        assert ignored.items.len() == 1 && ignored.items[0].name == ".next"
+        let missing = scan(.{ roots: ["$root/missing"], cwd: repo.clone() })
+        assert missing.incomplete && missing.items.is_empty()
     }
 }

@@ -1,0 +1,9 @@
+namespace bprune.shared.sys
+
+test "df uses the capacity column between names with spaces and rejects invalid sizes" {
+    let .Some(disk) = parse_df("header\nmap auto_home 100 60 40 60% /mounted path\n") else { assert false; return }
+    assert disk.total == 102400 && disk.free == 40960
+    for row in ["short", "disk ? 2 3 40% /", "disk 100 2 ? 40% /", "disk 18446744073709551615 2 3 40% /"] {
+        assert parse_df("header\n$row").is_none()
+    }
+}

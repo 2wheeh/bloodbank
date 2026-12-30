@@ -22,6 +22,7 @@ pub struct State {
     dry_run: bool = false,
     preview: bool = false,
     scanning: bool = false,
+    incomplete: bool = false,
     no_anim: bool = false,
     capacity: u64 = 0,
     disk: bprune.shared.DiskStats = .{ free: 38_600_000_000, total: 926_000_000_000 },
@@ -33,6 +34,7 @@ pub struct State {
 
 pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
     s.scanning = false
+    s.incomplete = report.incomplete
     s.disk = report.disk
     s.items = move report.items
     s.jobs = Vec.filled(s.items.len(), bprune.shared.DeleteJob {})

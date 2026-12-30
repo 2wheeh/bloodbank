@@ -13,28 +13,43 @@ priv fn allocated(st: std.sys.CStat) -> u64 {
     std.num.max(0i64, std.sys.stat_blocks(st)).to_u64().saturating_mul(512)
 }
 
-// Pin each parent while inspecting its children. Only multiply-linked files
-// need a set entry, so a large ordinary tree doesn't retain every inode.
-fn measure(parent: std.os.DirFd, name: str, st: std.sys.CStat,
-           mut seen: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>) -> u64 needs { std.os.Libc } {
-    let dir = parent.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return 0 }
+fn file_id(st: std.sys.CStat) -> std.sys.FileId {
+    .{ dev: std.sys.stat_dev(st), low: std.sys.stat_ino(st) }
+}
+
+@derive(Copy)
+enum Stop { Protected, Changed, Cancelled }
+
+// Only publish the newly counted hardlinks after the entire tree is eligible.
+// A rejected tree may share files with a later, eligible output.
+struct Measurement {
+    links: Set<std.sys.FileId> = Set.new(),
+    bytes: u64 = 0,
+}
+
+fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, st: std.sys.CStat,
+                       counted: Set<std.sys.FileId>, ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>)
+                       needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let dir = parent.open_dir_at_nofollow(name)?
     defer std.os.DirFd.close_quiet(move dir)
     let dev = std.sys.stat_dev(st)
-    let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return 0 }
-    if !resident(opened, dev) || std.sys.stat_ino(opened) != std.sys.stat_ino(st) { return 0 }
-    let bytes = allocated(st)
-    let entries = dir.list_dir() catch { std.os.Errno { .. } => return bytes }
+    let opened = dir.borrow().fstat()?
+    if !resident(opened, dev) || file_id(opened) != file_id(st) { fail .Changed }
+    m.bytes = m.bytes.saturating_add(allocated(st))
+    let entries = dir.list_dir()?
     for entry in entries {
-        if cancelled.load(.Relaxed) { break }
-        let child = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => continue }
+        if cancelled.load(.Relaxed) { fail .Cancelled }
+        if std.text.eq_ignore_ascii_case(entry.name, ".git") { fail .Protected }
+        let child = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW)?
         if !resident(child, dev) { continue }
+        let id = file_id(child)
         let meta = std.sys.stat_meta(child)
         if meta.kind == .Dir {
-            bytes = bytes.saturating_add(measure(dir, entry.name, child, mut seen, cancelled))
+            if ignored.contains(id) { fail .Protected }
+            m.measure(dir, entry.name, child, counted, ignored, cancelled)?
         } else if meta.kind == .File {
-            if meta.nlink > 1 && !seen.insert(.{ dev, low: meta.inode }) { continue }
-            bytes = bytes.saturating_add(allocated(child))
+            if meta.nlink > 1 && (counted.contains(id) || !m.links.insert(id)) { continue }
+            m.bytes = m.bytes.saturating_add(allocated(child))
         }
     }
-    bytes
 }

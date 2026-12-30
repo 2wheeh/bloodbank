@@ -20,6 +20,7 @@ Preview local build artifacts. No project files are changed.
   --llms                        Print the Markdown command manifest
   -h, --help                    Show help
 
+Explicit roots and worktree directories must not be symbolic links.
 With two TTYs the default is an interactive preview. Tab changes scope,
 / searches, a filters age and q quits. Only the demo simulates deletion.
 Piping stdin or stdout selects dry-run automatically. Use --flag=value or
@@ -29,7 +30,7 @@ Piping stdin or stdout selects dry-run automatically. Use --flag=value or
 pub const MANIFEST: str = r#"# bprune
 
 ## Preview
-- `bprune --dry-run --root PATH --no-default-worktrees` lists build artifacts. Repeat `--root` for multiple trees. The default root is the current directory.
+- `bprune --dry-run --root PATH --no-default-worktrees` lists build artifacts. Repeat `--root` for multiple trees. The default root is the current directory. Explicit roots and worktree directories must not be symbolic links.
 - Repeat `--ignore PATH` for absolute or root-relative exclusions. Each root stays on one device (`-x`, `--one-file-system`).
 - `--scope all|build|worktrees` filters results. Worktree candidates are empty until layer 4. Build discovery includes the configured worktree directory (default `~/.t3/worktrees`) if present. `--worktrees-dir PATH` takes precedence over `BPRUNE_WORKTREES_DIR`. `--no-default-worktrees` disables the default location.
 - `--older N[h|d|w|M|y]` filters by last non-ignored source change. Use a positive integer. Months count as 30 days and years as 365.
@@ -38,7 +39,7 @@ pub const MANIFEST: str = r#"# bprune
 
 ## Batch output
 - `--dry-run`, `--format toon|json|jsonl`, `--json` (JSON shorthand) or `--full-output` selects batch mode. TOON is the default.
-- Results include mode, disk, summary, items and suggested commands in next. JSONL emits summary, item and next records.
+- Results include mode, disk, summary, items and suggested commands in next. JSONL emits summary, item and next records. `summary.incomplete` indicates that some paths could not be inspected.
 - `--full-output` adds {ok, data, meta} with version, mode and format per result or JSONL record.
 - Exit 0 means success, including `--help`, `-h` and `--llms`. Exit 2 means invalid input, an unavailable operation or terminal failure. Batch errors include code and message.
 - Real deletion (`--yes`) is unavailable until layer 3. No scan deletes anything.

@@ -9,16 +9,22 @@ priv fn parse_df(text: str) -> Option<bprune.shared.DiskStats> {
     if lines.len() < 2 { return .None }
     let fields = std.text.split_whitespace(lines[1])
     if fields.len() < 6 { return .None }
-    let total = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
-    let free = std.num.parse_u64(fields[3]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
-    if free > total || total > std.u64.MAX / 1024 { return .None }
-    .Some(.{ free: free * 1024, total: total * 1024 })
+    // Both the filesystem and mount point can span multiple fields.
+    for cap in 4..fields.len()-1 {
+        if !fields[cap].ends_with("%") { continue }
+        let _ = std.num.parse_u64(fields[cap][0..fields[cap].len()-1]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        let total = std.num.parse_u64(fields[cap-3]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        let free = std.num.parse_u64(fields[cap-1]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        if free > total || total > std.u64.MAX / 1024 { return .None }
+        return .Some(.{ free: free * 1024, total: total * 1024 })
+    }
+    .None
 }
 
 pub layer LiveDiskSpace: DiskSpace needs { std.sys.Process } {
     fn stats(path: str) -> bprune.shared.DiskStats {
         let empty = bprune.shared.DiskStats { free: 0, total: 0 }
-        let cmd = std.sys.argv_command(["/bin/df", "-kP", path.clone()])
+        let cmd = std.sys.argv_command(["/bin/df", "-kP", "--", path.clone()])
         cmd.stdout = .Capture
         cmd.env = .Some(["LC_ALL=C"])
         cmd.timeout_ns = 5_000_000_000

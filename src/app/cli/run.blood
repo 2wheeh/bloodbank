@@ -5,7 +5,7 @@ priv const VERSION: str = "0.1.0"
 @derive(Copy, std.Json)
 priv struct Disk { free_bytes: u64, total_bytes: u64 }
 @derive(Copy, std.Json)
-priv struct Summary { candidates: u64, reclaimable_bytes: u64 }
+priv struct Summary { candidates: u64, reclaimable_bytes: u64, incomplete: bool }
 @derive(std.Json)
 priv struct Item { path: str, kind: str, state: str, size_bytes: u64, age_hours: u64 }
 @derive(std.Json)
@@ -22,6 +22,19 @@ priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
     for skip in o.ignore { command.push(" --ignore=${std.os.shell_quote(skip)}") }
     if o.no_default_worktrees { command.push(" --no-default-worktrees") }
     if o.worktrees_dir is .Some(path) { command.push(" --worktrees-dir=${std.os.shell_quote(path)}") }
+    let scope = match o.scope { .All => "all", .Build => "build", .Worktrees => "worktrees" }
+    command.push(" --scope $scope")
+    let next = Vec.new<Next>()
+    if o.older_hours == 0 {
+        next.push(.{ command: "$command --older 30d", description: "Preview candidates inactive for 30 days" })
+    } else {
+        command.push(" --older ${o.older_hours}h")
+    }
+    if o.format != .Json {
+        next.push(.{ command: "$command --json", description: "Inspect candidates as JSON" })
+    } else {
+        next.push(.{ command: "$command --format jsonl", description: "Inspect individual records as JSONL" })
+    }
     let items = Vec.new<Item>()
     let bytes = 0u64
     for c in report.items {
@@ -30,25 +43,25 @@ priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
     }
     Data {
         mode: "dry-run", disk: .{ free_bytes: report.disk.free, total_bytes: report.disk.total },
-        summary: .{ candidates: items.len(), reclaimable_bytes: bytes }, items: move items,
-        next: [
-            .{ command: "$command --older 30d", description: "Preview builds inactive for 30 days" },
-            .{ command: "$command --json", description: "Inspect build candidates as JSON" },
-        ],
+        summary: .{ candidates: items.len(), reclaimable_bytes: bytes, incomplete: report.incomplete },
+        items: move items, next: move next,
     }
 }
 
 priv fn cell(value: str) -> str {
-    if value.is_empty() || value.trim() != value { return std.json.encode(value) }
+    if value.is_empty() || value.trim() != value || value.starts_with("-") ||
+       value is "true" | "false" | "null" || (try std.num.parse_f64(value)).is_ok() {
+        return std.json.encode(value)
+    }
     for ch in value.chars() {
-        if ch < 32 || ch is ',' | '"' | '\\' | ':' | '[' | ']' | '{' | '}' { return std.json.encode(value) }
+        if ch < 32 || (ch >= 127 && ch <= 159) || ch is ',' | '"' | '\\' | ':' | '[' | ']' | '{' | '}' { return std.json.encode(value) }
     }
     value.clone()
 }
 
 priv fn toon(data: Data) -> str {
     let out = "mode: ${data.mode}\ndisk:\n  free_bytes: ${data.disk.free_bytes}\n  total_bytes: ${data.disk.total_bytes}\n"
-    out.push("summary:\n  candidates: ${data.summary.candidates}\n  reclaimable_bytes: ${data.summary.reclaimable_bytes}\n")
+    out.push("summary:\n  candidates: ${data.summary.candidates}\n  reclaimable_bytes: ${data.summary.reclaimable_bytes}\n  incomplete: ${data.summary.incomplete}\n")
     out.push("items[${data.items.len()}]{path,kind,state,size_bytes,age_hours}:\n")
     for i in data.items {
         out.push("  ${cell(i.path)},${i.kind},${i.state},${i.size_bytes},${i.age_hours}\n")
@@ -134,6 +147,20 @@ priv fn worktrees_dir(o: Options) -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(home, ".t3/worktrees"))
 }
 
+priv fn directory(path: str, explicit: bool) -> Option<str> needs { std.sys.Fs } {
+    if explicit {
+        let leaf = std.path.trim_dir_in(.Posix, path)
+        while leaf.ends_with("/.") {
+            leaf = std.path.trim_dir_in(.Posix, leaf[0..leaf.len()-1].clone())
+        }
+        let st = std.sys.Fs.lstat(leaf) catch { std.sys.IoError { .. } => return .None }
+        if st.kind != .Dir { return .None }
+    }
+    let resolved = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return .None }
+    let st = std.sys.Fs.lstat(resolved) catch { std.sys.IoError { .. } => return .None }
+    if st.kind == .Dir { .Some(move resolved) } else { .None }
+}
+
 priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan.Plan needs { std.sys.Fs, std.sys.Env } fails { Error } {
     let plan = bprune.features.scan.Plan {
         // Interactive filters can be changed after discovery.
@@ -141,22 +168,42 @@ priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan
         older_hours: if interactive { 0 } else { o.older_hours },
     }
     let roots: Vec<str> = if o.roots.is_empty() { [cwd.clone()] } else { o.roots.clone() }
-    if plan.builds && worktrees_dir(o) is .Some(extra) {
-        if o.worktrees_dir.is_some() || (std.sys.Fs.exists(std.path.join(cwd, extra)) ?? false) {
-            roots.push(move extra)
+    if worktrees_dir(o) is .Some(extra) {
+        if o.worktrees_dir.is_some() { roots.push(move extra) }
+        else if plan.builds && directory(std.path.join(cwd, extra), false) is .Some(path) {
+            plan.roots.push(move path)
         }
     }
     for input in roots {
-        let path = std.sys.Fs.resolve(std.path.join(cwd, input)) catch { std.sys.IoError { .. } => fail .Invalid("cannot resolve root '$input'") }
-        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => fail .Invalid("cannot access root '$input'") }
-        if stat.kind != .Dir { fail .Invalid("root is not a directory '$input'") }
-        if plan.roots.contains(path) { continue }
-        for skip in o.ignore {
-            let resolved = std.sys.Fs.resolve(std.path.join(path, skip)) catch { std.sys.IoError { .. } => fail .Invalid("cannot resolve exclusion '$skip'") }
-            plan.ignore.push(move resolved)
+        let .Some(path) = directory(std.path.join(cwd, input), true) else {
+            fail .Invalid("root '$input' must be an accessible, non-symlink directory")
         }
-        plan.roots.push(move path)
+        if !plan.roots.contains(path) { plan.roots.push(move path) }
     }
+    for skip in o.ignore {
+        let absolute = std.path.is_abs(skip)
+        for root in plan.roots {
+            let resolved = std.sys.Fs.resolve(std.path.join(root, skip)) catch {
+                std.sys.IoError { kind, .. } => {
+                    if !absolute && kind is .NotFound | .NotDir { continue }
+                    fail .Invalid("cannot resolve exclusion '$skip'")
+                },
+            }
+            // resolve() permits a missing suffix. Skip that root's unmatched
+            // relative path without protecting a different existing ancestor.
+            if !absolute {
+                let _ = std.sys.Fs.lstat(resolved) catch {
+                    std.sys.IoError { kind, .. } => {
+                        if kind is .NotFound | .NotDir { continue }
+                        fail .Invalid("cannot inspect exclusion '$skip'")
+                    },
+                }
+            }
+            plan.ignore.push(move resolved)
+            if absolute { break }
+        }
+    }
+    plan.roots.sort_by { a, b => a.len().cmp(b.len()) }
     plan
 }
 

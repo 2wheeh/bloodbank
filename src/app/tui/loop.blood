@@ -44,6 +44,10 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
     let reports = std.sync.Channel.new<bprune.shared.ScanReport>(1)
     defer std.sync.Channel.release(reports)
     if move plan is .Some(request) {
+        if std.tasks.Tasks.width() == 1 {
+            let _ = reports.try_send(bprune.features.scan.scan(request))
+            return session(options, wake, inbox, control, reports, false)
+        }
         let waker = wake.waker()
         scope {
             let worker = fork {

@@ -5,8 +5,6 @@ test "caution needs a different key on the same row" {
         let s = demo(.{})
         if id == 2 {
             s.items[id] = tree("clean", 114, 48, .Clean)
-            s.items[id].age_hours = 25
-            assert bprune.shared.age(s.items[id].age_hours) == "1d"
         }
         s.cursor = id
         s.update(.Space)

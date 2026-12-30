@@ -160,3 +160,25 @@ test "narrow ASCII frames preserve safety badges and sanitize paths and pasted s
     input(mut a, mut s, b"\x1b[<0;35;9M")
     assert s.query.is_empty() && a.contains("14d+")
 }
+
+test "live preview loads scan results, reports capacity and never starts a job" {
+    for (cols, rows) in [(112u16, 32u16), (42, 14)] {
+        let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
+        let s = bprune.features.prune.State {
+            items: [], jobs: [], scanning: true, preview: true, dry_run: true,
+            disk: .{ free: 0, total: 0 },
+        }
+        frame(mut a, mut s)
+        assert a.contains("SCANNING")
+        s.loaded(.{
+            items: [.{ root: "/repo/", name: "target", kind: .Build(.CargoTarget), bytes: 2_500_000_000, age_hours: 25 }],
+            disk: .{ free: 8_000_000_000, total: 100_000_000_000 },
+        })
+        frame(mut a, mut s)
+        assert a.contains("DRY RUN") && !a.contains("SCANNING") && a.contains("8.0 GB")
+        assert a.contains("RECLAIMABLE") && a.contains("Preview only") && !a.contains("RECLAIMED")
+        assert a.contains("2.5 GB") && a.contains("1d") && s.capacity == 2_500_000_000
+        input(mut a, mut s, b" \r")
+        assert s.jobs[0].status == .Idle && s.asking.is_none() && !a.contains("Delete")
+    }
+}

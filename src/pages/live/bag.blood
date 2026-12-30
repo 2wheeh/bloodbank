@@ -65,7 +65,7 @@ priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.f
         if goal < bottom { p.rect(x, goal, width, bottom - goal, 0x512337) }
         if top >= bottom { continue }
         let height = bottom.saturating_sub(top)
-        p.rect(x, top, width, height, 0xec143c)
+        p.rect(x, top, width, height, bprune.shared.ui.DROP)
         p.rect(x, top, width, std.num.min(2u64, height), 0xff6976)
         let shadow = std.num.max(top, if x < 49 || x >= 79 { 69u64 } else { 72u64 })
         if shadow < bottom { p.rect(x, shadow, width, bottom - shadow, 0xa50629) }
@@ -151,7 +151,7 @@ priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bo
                 } else { dots[k] == fg }
                 if on { mask = mask | (1u8 << k.to_u8()) }
             }
-            let paper = if bg == 0 || g.glyphs == .Ascii { 0x0d151eu32 } else { bg }
+            let paper = if bg == 0 || g.glyphs == .Ascii { bprune.shared.ui.BG_RGB } else { bg }
             let style = terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(paper))
             terminal.put_octant(mut g, a.x.to_u64()+x, a.y.to_u64()+y, mask, style)
         }

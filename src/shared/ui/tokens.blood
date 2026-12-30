@@ -1,0 +1,25 @@
+namespace bprune.shared.ui
+
+pub const BG_RGB: u32 = 0x0d151e
+pub const BG: ui.tokens.PackedColor = ink(BG_RGB)
+pub const LINE: ui.tokens.PackedColor = ink(0x344958)
+pub const PAPER: ui.tokens.PackedColor = ink(0xe6edf3)
+pub const QUIET: ui.tokens.PackedColor = ink(0x93aabd)
+pub const CYAN: ui.tokens.PackedColor = ink(0x84e0e4)
+pub const RED: ui.tokens.PackedColor = ink(0xff4564)
+pub const AMBER: ui.tokens.PackedColor = ink(0xf2b576)
+pub const MUTED: ui.tokens.PackedColor = ink(0x788e9f)
+pub const TEAL: ui.tokens.PackedColor = ink(0x60debe)
+pub const DROP: u32 = 0xec143c
+pub const TARGET: ui.tokens.PackedColor = ink(0xff8795)
+pub const FLOW_DIM: ui.tokens.PackedColor = ink(0x48747d)
+pub const DISABLED: ui.tokens.PackedColor = ink(0x869caf)
+pub const FOCUS_TEXT: ui.tokens.PackedColor = ink(0xc5e1e4)
+pub const CONFIRM_BG: ui.tokens.PackedColor = ink(0x362729)
+pub const FOCUS_BG: ui.tokens.PackedColor = ink(0x16383d)
+pub const BLOCKED: ui.tokens.PackedColor = ink(0xa3b3c0)
+pub const CONFIRM_TEXT: ui.tokens.PackedColor = ink(0xff94a2)
+pub const DONE: ui.tokens.PackedColor = ink(0x60a89e)
+pub const HINT: ui.tokens.PackedColor = ink(0xbdcbd7)
+
+pub fn ink(hex: u32) -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(hex) }

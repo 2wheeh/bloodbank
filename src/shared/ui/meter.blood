@@ -1,0 +1,12 @@
+namespace bprune.shared.ui
+
+pub fn meter<Msg>(mut v: tui.View<Msg>, value: u64, total: u64, color: ui.tokens.PackedColor, ascii: bool) {
+    let bars = if total == 0 { 0u64 } else {
+        let ratio = std.num.min(value, total).to_f64() / total.to_f64()
+        std.num.min(16u64, std.f64.round(ratio * 16.0).to_u64())
+    }
+    v.rich { mut v =>
+        v.span(std.text.repeat(if ascii { "#" } else { "▮" }, bars), foreground: color)
+        v.span(std.text.repeat(if ascii { "-" } else { "▮" }, 16 - bars), foreground: LINE, dim: true)
+    }
+}
