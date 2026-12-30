@@ -18,7 +18,7 @@ priv struct Mailbox {
 }
 
 priv fn discover(plan: bprune.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
-    std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace, terminal.TermWakeSys,
+    std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace, terminal.TermWakeSys,
 } {
     let disk = bprune.shared.sys.DiskSpace.stats(plan.roots[0])
     if mail.disk.try_send(disk).is_ok() { let _ = waker.wake() }
@@ -43,7 +43,7 @@ priv fn finish(move host: terminal.Host, status: u8) -> u8 needs {
 }
 
 fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 needs {
-    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio, std.sys.Random,
 } {
     let wake = terminal.WakeChannel.open()
@@ -94,7 +94,7 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
 priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
              mut state: bprune.features.prune.State, wake: terminal.WakeChannel,
              mail: Mailbox, request: bprune.features.scan.Plan) -> u8 needs {
-    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bprune.features.prune.FsDrainer,
     bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.sys.Random,
 } {
@@ -149,6 +149,13 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
         state.dispatch(mail.commands)
         if rt.modes.want != 0 && !host.apply(mut rt.modes) { return 2 }
         if rt.is_dirty() {
+            let totals = state.totals()
+            let progress: terminal.ProgressState = if state.scanning { .Indeterminate }
+                else if totals.active > 0 && totals.requested > 0 {
+                    let ratio = std.num.min(totals.reclaimed, totals.requested).to_f64() / totals.requested.to_f64()
+                    .Normal { pct: (ratio * 100.0).to_u8() }
+                } else { .Hidden }
+            if rt.progress != progress { rt.set_progress(progress) }
             bprune.pages.live.render(mut rt, mut state, host.now())
             if !rt.flush(mut host) { return 2 }
         }

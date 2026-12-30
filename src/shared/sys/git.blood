@@ -8,12 +8,13 @@ pub struct Inspection {
     has_env: bool = false,
     submodule: bool = false,
     outputs: Vec<Artifact> = [],
-    size: Measurement = .{},
+    clean_status: bool = false,
 }
 
 pub shareable service GitInspect {
-    fn inspect(path: str, cwd: str, counted: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> Inspection
-    fn untracked(project: str, name: str) -> bool fails { std.sys.IoError, std.sys.Nonzero }
+    fn inspect(mut cache: GitCache, path: str, cwd: str, size: Measurement, cancel: std.sync.Atomic<bool>) -> Inspection
+    fn recheck(path: str, entry: bprune.shared.EntryId, cancel: std.sync.Atomic<bool>) -> Inspection
+    fn untracked(mut cache: GitCache, project: str, name: str) -> bool fails { std.sys.IoError, Unsafe }
 }
 
 pub shareable service GitRemove {
@@ -37,15 +38,16 @@ priv fn git_command(path: str, args: [str]) -> std.sys.Command {
 }
 
 @derive(Copy)
-priv struct Unsafe {}
+pub struct Unsafe {}
 
 priv fn inspect_command(path: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { Unsafe } {
-    let out = std.sys.Process.run_status(git_command(path, args)) catch { std.sys.IoError { .. } => fail Unsafe {} }
-    if out.timed_out || !out.stderr.is_empty() { fail Unsafe {} }
-    out
+    let out = std.sys.run_bytes(git_command(path, args), 0) catch { std.sys.IoError { .. } => fail Unsafe {} }
+    if out.timed_out || out.truncated || out.spawn.is_some() || !out.stderr.is_empty() { fail Unsafe {} }
+    let stdout = std.text.from_utf8_slice(out.stdout) catch { std.Malformed { .. } => fail Unsafe {} }
+    .{ status: out.status, stdout: move stdout, stderr: "" }
 }
 
-priv fn query(path: str, args: [str], optional: bool = false) -> str needs { std.sys.Process } fails { Unsafe } {
+fn query(path: str, args: [str], optional: bool = false) -> str needs { std.sys.Process } fails { Unsafe } {
     let out = inspect_command(path, args)?
     if optional && out.status == .Code(1) { return "" }
     if out.status != .Code(0) { fail Unsafe {} }
@@ -55,7 +57,7 @@ priv fn query(path: str, args: [str], optional: bool = false) -> str needs { std
 // Global and system configuration are disabled in git_command. Read the
 // effective local configuration including conditional includes and the
 // per-worktree config. Only exit 1 means no unsafe key matched.
-priv fn safe_config(path: str) -> bool needs { std.sys.Process } {
+priv fn fallback_config(path: str) -> bool needs { std.sys.Process } {
     let pattern = "^(filter[.].*[.](clean|smudge|process)|diff[.].*[.]textconv|core[.]sshcommand)$"
     let local = inspect_command(path, ["config", "--local", "--includes", "--name-only",
                                        "--get-regexp", "$pattern|^extensions[.]worktreeconfig$"]) catch {
@@ -74,10 +76,17 @@ priv fn safe_config(path: str) -> bool needs { std.sys.Process } {
     effective.status == .Code(1) && effective.stdout.is_empty()
 }
 
-priv fn porcelain(path: str) -> str needs { std.sys.Process } fails { Unsafe } {
-    if !safe_config(path) { fail Unsafe {} }
-    query(path, ["status", "--porcelain=v1", "-z", "--ignored=matching",
+priv fn porcelain(path: str) -> Status needs { std.sys.Process } fails { Unsafe } {
+    if !fallback_config(path) { fail Unsafe {} }
+    let raw = query(path, ["status", "--porcelain=v1", "-z", "--ignored=matching",
                  "--ignore-submodules=none", "--untracked-files=normal"])?
+    let status = Status {}
+    for record in std.text.split_views(raw, "\0") {
+        if record.is_empty() { continue }
+        if !record.starts_with("!! ") { return .{ dirty: true } }
+        status.ignored.push(record[3..record.len()].clone())
+    }
+    move status
 }
 
 priv fn hidden_edits(path: str) -> bool needs { std.sys.Process } fails { Unsafe } {
@@ -170,15 +179,13 @@ priv fn anchored(dir: std.os.DirFd, name: str, rules: [bprune.shared.Rule]) -> b
 
 // Git may report just a directory with a trailing slash. Expand such
 // entries until a manifest-anchored output or an unknown leaf is reached.
-priv fn ignored(mut result: Inspection, path: str, status: str, cancel: std.sync.Atomic<bool>) -> bool
+priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path: str, paths: [str], cancel: std.sync.Atomic<bool>) -> bool
                 needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, std.Malformed, Unsafe } {
     let pending = Vec.new<str>()
     let rules = bprune.shared.rules()
     let queued = Set.new<str>()
-    for record in std.text.split(status, "\0") {
-        if record.is_empty() { continue }
-        if !record.starts_with("!! ") { fail Unsafe {} }
-        let rel = std.path.trim_dir_in(.Posix, record[3..record.len()].clone())
+    for ignored_path in paths {
+        let rel = std.path.trim_dir_in(.Posix, ignored_path)
         if rel.is_empty() || rel is "." | ".." || rel.starts_with("../") ||
            std.path.is_abs(rel) || std.path.normalize(rel) != rel { fail Unsafe {} }
         // A glob such as target/* reports individual files. Collapse them
@@ -208,13 +215,13 @@ priv fn ignored(mut result: Inspection, path: str, status: str, cancel: std.sync
         defer std.os.DirFd.close_quiet(move parent)
         let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
         if std.sys.stat_meta(st).kind == .Dir {
-            if result.size.env_dirs.contains(file_id(st)) {
+            if size.env_dirs.contains(file_id(st)) {
                 result.has_env = true
                 return true
             }
             if anchored(parent, name, rules) {
                 let rel = item[path.len()+1..item.len()]
-                if !query(path, ["--literal-pathspecs", "ls-files", "--", rel.clone()])?.is_empty() {
+                if !data.untracked(path, rel)? {
                     unknown = true
                     continue
                 }
@@ -244,65 +251,87 @@ priv fn blocked(gitdir: str, common: str) -> Option<bprune.shared.WorktreeStatus
     .None
 }
 
-priv fn classify(mut result: Inspection, path: str, cwd: str, counted: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>)
-                 -> bprune.shared.WorktreeStatus needs { std.os.Libc, std.sys.Fs, std.sys.Process }
-                 fails { std.os.Errno, std.sys.IoError, std.Malformed, Stop, Unsafe } {
+priv fn classify(mut result: Inspection, mut cache: GitCache, path: str, cwd: str, size: Measurement,
+                 cancel: std.sync.Atomic<bool>) -> bprune.shared.WorktreeStatus
+                 needs { std.os.Libc, std.sys.Fs, std.sys.Process }
+                 fails { std.os.Errno, std.sys.IoError, std.Malformed, Unsafe } {
     let (parent, name) = open_parent_dir_nofollow(path)?
     defer std.os.DirFd.close_quiet(move parent)
     let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
-    if std.sys.stat_meta(st).kind != .Dir { fail Unsafe {} }
+    if std.sys.stat_meta(st).kind != .Dir || mount_at(parent, name)? { fail Unsafe {} }
     let inside = contains_cwd(path, cwd, file_id(st))?
     let target: Option<str> = try pointer("$path/.git", path, "gitdir: ")
     let gitdir = target ?? ""
     let registry = std.path.parent(gitdir) ?? ""
     let common = std.path.parent(registry) ?? ""
     let linked = !common.is_empty() && registry == "$common/worktrees"
-    if !linked && gitdir.contains("/modules/") && !query(path, ["rev-parse", "--show-superproject-working-tree"])?.is_empty() {
-        result.submodule = true
-        return .Orphan
-    }
-    // Keep a known block reason even when measuring the protected checkout
-    // fails. Its allocated size is useful for display only.
-    if inside { result.status = .Cwd }
-    else if linked && blocked(gitdir, common)? is .Some(reason) { result.status = reason }
-    result.size.measure(parent, name, st, counted, Set.new<std.sys.FileId>(), cancel, true)?
-    if result.status != .Orphan { return result.status }
-    if result.size.nested { return .NestedRepo }
+    if cache.submodule(path)? { result.submodule = true; return .Orphan }
+    if inside { return .Cwd }
     if !linked { return .Orphan }
+    if blocked(gitdir, common)? is .Some(reason) { return reason }
+    if size.nested { return .NestedRepo }
+    if size.protected { return .Orphan }
     if pointer("$gitdir/commondir", gitdir, "")? != common ||
        pointer("$gitdir/gitdir", gitdir, "")? != "$path/.git" ||
+       std.sys.stat_meta(std.os.lstat("$gitdir/HEAD")?).kind != .File ||
        std.sys.stat_meta(std.os.lstat("$common/HEAD")?).kind != .File ||
        std.sys.stat_meta(std.os.lstat("$common/objects")?).kind != .Dir { fail Unsafe {} }
-    // All three paths must match and the superproject query must add no
-    // fourth line. A submodule or a redirected checkout cannot be removed.
-    let paths = query(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir",
-                             "--git-common-dir", "--show-superproject-working-tree"])?
-    if paths != "$path\n$gitdir\n$common\n" { fail Unsafe {} }
+    let cfg = cache.safe_config(common, gitdir)
+    if !cfg.safe { fail Unsafe {} }
+    let repo = git.open(path) catch { _ => fail Unsafe {} }
+    if repo.root != path || repo.git_dir != gitdir || repo.common_dir != common || repo.bare { fail Unsafe {} }
     result.common = common.clone()
-    let status = porcelain(path)?
-    if hidden_edits(path)? { return .Dirty }
-    for record in std.text.split_views(status, "\0") {
-        if !record.is_empty() && !record.starts_with("!! ") { return .Dirty }
-    }
-    if !status.is_empty() && ignored(mut result, path, status, cancel)? { return .UnknownIgnored }
-    ancestry(path)?
+    cache.load(repo)
+    let .Some(data) = cache.indexes.get_view(gitdir) else { fail Unsafe {} }
+    if data.hidden { return .Dirty }
+    let external_refs = cfg.fallback || present("$common/shallow")? || present("$common/info/grafts")? ||
+        present("$common/refs/replace")? || present("$common/objects/pack/multi-pack-index")?
+    let status = if external_refs || size.fallback || data.fallback || data.unsupported || present("$common/info/attributes")? {
+        porcelain(path)?
+    } else { native_status(repo) catch { _ => porcelain(path)? } }
+    if status.dirty || (data.unsupported && hidden_edits(path)?) { return .Dirty }
+    result.clean_status = status.ignored.is_empty()
+    if !result.clean_status && ignored(mut result, size, data, path, status.ignored, cancel)? { return .UnknownIgnored }
+    if external_refs { return ancestry(path)? }
+    native_ancestry(repo) catch { _ => ancestry(path)? }
 }
 
-pub layer LiveGitInspect: GitInspect needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    fn inspect(path: str, cwd: str, counted: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> Inspection {
-        let result = Inspection {}
-        let status = classify(mut result, path, cwd, counted, cancel) catch {
-            std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | Stop.Protected |
-            Stop.Changed | Stop.Cancelled | Unsafe {} => result.status,
-        }
-        result.status = status
-        result
+priv fn inspect_tree(mut cache: GitCache, path: str, cwd: str, size: Measurement, cancel: std.sync.Atomic<bool>)
+                     -> Inspection needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    let result = Inspection {}
+    let status = classify(mut result, mut cache, path, cwd, size, cancel) catch {
+        Unsafe {} | std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } => .Orphan,
+    }
+    result.status = status
+    result
+}
+
+pub layer LiveGitInspect: GitInspect needs { std.os.Libc, walk.DarwinBulkSys, std.sys.Fs, std.sys.Process } {
+    fn inspect(mut cache: GitCache, path: str, cwd: str, size: Measurement, cancel: std.sync.Atomic<bool>) -> Inspection {
+        inspect_tree(mut cache, path, cwd, size, cancel)
     }
 
-    fn untracked(project: str, name: str) -> bool fails { std.sys.IoError, std.sys.Nonzero } {
-        if !safe_config(project) { return false }
-        let out = std.sys.Process.run(git_command(project, ["ls-files", "--", name.clone()]))?
-        out.stdout.is_empty() && out.stderr.is_empty()
+    fn recheck(path: str, entry: bprune.shared.EntryId, cancel: std.sync.Atomic<bool>) -> Inspection {
+        if !same_entry(path, entry, true) { return .{} }
+        let (parent, name) = open_parent_dir_nofollow(path) catch { std.os.Errno { .. } => return .{} }
+        defer std.os.DirFd.close_quiet(move parent)
+        let dir = parent.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return .{} }
+        defer std.os.DirFd.close_quiet(move dir)
+        let size = Measurement {}
+        size.walk_tree(mut dir, entry, Set.new<std.sys.FileId>(), cancel, .Recheck) catch {
+            std.os.Errno { .. } | std.Malformed { .. } | Stop.Protected | Stop.Cancelled | Stop.Changed => return .{},
+        }
+        let cache = GitCache {}
+        inspect_tree(mut cache, path, ".", size, cancel)
+    }
+
+    fn untracked(mut cache: GitCache, project: str, name: str) -> bool fails { std.sys.IoError, Unsafe } {
+        let repo = git.discover(project) catch { _ => fail Unsafe {} }
+        if std.sys.Fs.lstat("${repo.root}/.git")?.kind == .Symlink ||
+           !cache.safe_config(repo.common_dir, repo.git_dir).safe { return false }
+        cache.load(repo)
+        let .Some(data) = cache.indexes.get_view(repo.git_dir) else { fail Unsafe {} }
+        data.untracked(repo.root, "${repo.prefix}$name")?
     }
 }
 
@@ -310,16 +339,16 @@ pub layer LiveGitRemove: GitRemove needs { GitInspect, std.os.Libc, std.sys.Fs, 
     fn remove(path: str, entry: bprune.shared.EntryId, force: bool, expected_status: bprune.shared.WorktreeStatus,
               cancel: std.sync.Atomic<bool>) -> bool {
         if !same_entry(path, entry, true) { return false }
-        let check = GitInspect.inspect(path, ".", Set.new<std.sys.FileId>(), cancel)
-        if check.status != expected_status || check.common.is_empty() || !safe_config(check.common) { return false }
+        let check = GitInspect.recheck(path, entry, cancel)
+        let cache = GitCache {}
+        if check.status != expected_status || check.common.is_empty() || !cache.safe_config(check.common, check.common).safe { return false }
         if force {
             if expected_status.tier() != .Confirm { return false }
         } else {
             if expected_status != .Merged { return false }
             // All allowed outputs have already been drained. Even a fresh
             // ignored output at this point invalidates the removal.
-            let final_status = porcelain(path) catch { Unsafe {} => return false }
-            if !final_status.is_empty() { return false }
+            if !check.clean_status || !check.outputs.is_empty() { return false }
         }
         if cancel.load(.Relaxed) || !same_entry(path, entry, true) { return false }
         let cmd = git_command(check.common, ["worktree", "remove"])

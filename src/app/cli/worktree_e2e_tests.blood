@@ -18,7 +18,7 @@ priv fn repository(root: str, branches: [str]) needs { std.sys.Fs, std.sys.Proce
 }
 
 priv fn inventory(root: str, cwd: str) -> bprune.shared.ScanReport needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, bprune.shared.sys.DiskSpace,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, bprune.shared.sys.DiskSpace,
 } {
     provide { bprune.shared.sys.LiveGitInspect } {
         bprune.features.scan.scan(.{ roots: [root.clone(), "$root/trees"], cwd: cwd.clone() })
@@ -26,7 +26,7 @@ priv fn inventory(root: str, cwd: str) -> bprune.shared.ScanReport needs {
 }
 
 priv fn work(mut state: bprune.features.prune.State) needs {
-    std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    std.sys.Fs, std.sys.Process, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, terminal.TermWakeCtlSys, terminal.TermWakeSys,
 } {
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -45,7 +45,7 @@ priv fn work(mut state: bprune.features.prune.State) needs {
 test "merged worktree owns all three builds and yes unregisters it exactly once" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -92,7 +92,7 @@ test "merged worktree owns all three builds and yes unregisters it exactly once"
 test "caution worktrees survive yes and require explicit live confirmation on the same row" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -158,7 +158,7 @@ test "caution worktrees survive yes and require explicit live confirmation on th
 test "hard blocks override dirty status and cannot be approved in either live mode or yes" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -205,7 +205,7 @@ test "hard blocks override dirty status and cannot be approved in either live mo
 
 test "post-scan tracked edits fail stale before draining any build or unregistering the worktree" {
     provide {
-        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -244,7 +244,7 @@ test "post-scan tracked edits fail stale before draining any build or unregister
 
 test "a live merged parent waits for a child drain and absorbs its measured bytes once" {
     provide {
-        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -278,7 +278,7 @@ test "a live merged parent waits for a child drain and absorbs its measured byte
 test "default branch, detached HEAD and non-build secrets require confirmation and build scope preserves checkouts" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -319,7 +319,7 @@ test "default branch, detached HEAD and non-build secrets require confirmation a
 
 test "relative pointers, ignored globs and a lock acquired after live confirmation" {
     provide {
-        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -360,7 +360,7 @@ test "relative pointers, ignored globs and a lock acquired after live confirmati
 }
 
 test "submodule registration, hidden index flags and unsafe local Git settings" {
-    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace } {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -393,5 +393,59 @@ test "submodule registration, hidden index flags and unsafe local Git settings" 
         assert inventory(root, root).items[0].tier() == .Blocked
         let _ = bprune.shared.sys.fixture_git(wt, ["config", "--worktree", "--unset", "filter.local.clean"])?
         assert inventory(root, root).items[0].status == .Merged
+    }
+}
+
+test "ordinary linked checkouts classify with native process spawning disabled" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["merged", "ahead", "staged", "secret"])?
+        let base = "$root/trees/project"
+        let _ = bprune.shared.sys.fixture_git("$base/ahead", ["commit", "--allow-empty", "-qm", "ahead"])?
+        let _ = bprune.shared.sys.fixture_git("$root/repo", ["commit", "--allow-empty", "-qm", "advance"])?
+        std.sys.write_text("$base/staged/source", "staged change")?
+        let _ = bprune.shared.sys.fixture_git("$base/staged", ["add", "source"])?
+        for dir in ["merged/target", "merged/packages/web/node_modules", "secret/target/sub", "staged/target"] {
+            std.sys.Fs.make_dir_all("$base/$dir")?
+            std.sys.write_text("$base/$dir/file", "cache")?
+        }
+        std.sys.write_text("$base/secret/target/sub/.ENV.local", "secret")?
+        let _ = bprune.shared.sys.fixture_git("$base/staged", ["add", "-f", "target/file"])?
+        let _ = bprune.shared.sys.fixture_git("$root/repo", ["pack-refs", "--all"])?
+        // run_bytes, used by every Git fallback, fails Denied on Process.Test.
+        provide { std.sys.Process.Test, bprune.shared.sys.LiveGitInspect } {
+            let scan = bprune.features.scan.scan(.{ roots: [base.clone()], cwd: root.clone() }, .Some(.{ free: 0, total: 0 }))
+            assert !scan.incomplete && scan.items.len() == 6
+            for c in scan.items {
+                match c.name {
+                    "merged" => assert c.status == .Merged,
+                    "ahead" => assert c.status == .Unmerged,
+                    "staged" => assert c.status == .Dirty,
+                    "secret" => assert c.status == .UnknownIgnored && c.has_env,
+                    "target" | "node_modules" => assert c.root.starts_with("$base/merged/"),
+                    _ => assert false,
+                }
+            }
+        }
+    }
+}
+
+test "matching ignores retain empty unknown directories and case-folded secrets" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["empty", "case"])?
+        let _ = bprune.shared.sys.fixture_git("$root/repo", ["config", "core.ignorecase", "true"])?
+        let base = "$root/trees/project"
+        std.sys.Fs.make_dir_all("$base/empty/private")?
+        std.sys.write_text("$base/case/.ENV.local", "keep")?
+        let report = inventory(root, root)
+        assert !report.incomplete && report.items.len() == 2
+        for c in report.items {
+            assert c.status == .UnknownIgnored && c.has_env == (c.name == "case")
+        }
     }
 }

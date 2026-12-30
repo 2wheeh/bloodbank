@@ -44,6 +44,10 @@ struct Scanner {
     incomplete: bool = false,
     items: Vec<bprune.shared.Candidate> = [],
     gitignore: walk.Ignore,
+    cache: bprune.shared.sys.GitCache = .{},
+    jobs: Vec<Output> = [],
+    in_tree: bool = false,
+    tree: bprune.shared.sys.Measurement = .{},
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
@@ -83,95 +87,81 @@ priv fn covered(root: str, dev: u64, walked: Set<std.sys.FileId>, ignored: Set<s
     }
 }
 
-priv fn Scanner.collect(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, rule: bprune.shared.Rule,
-                        st: std.sys.CStat, repo: bool, age: u64)
-                        needs { std.os.Libc, bprune.shared.sys.GitInspect } {
-    let target = std.path.join(path, rule.name)
-    let id = bprune.shared.sys.file_id(st)
-    if within(plan.cwd, target) || s.protected.contains(id) || age < plan.older_hours || !s.seen.insert(id) { return }
-    // A whole-tree operation must also protect exclusions below the target.
-    for skip in plan.ignore {
-        if within(skip, target) { return }
-    }
-    if repo {
-        let allowed = bprune.shared.sys.GitInspect.untracked(path, rule.name) catch {
-            std.sys.IoError { .. } | std.sys.Nonzero { .. } => { s.incomplete = true; return },
-        }
-        if !allowed { return }
-    }
-    let m = bprune.shared.sys.Measurement {}
-    m.measure(dir, rule.name, st, s.counted, s.ignored, plan.cancelled) catch {
-        bprune.shared.sys.Stop.Protected | bprune.shared.sys.Stop.Cancelled => return,
-        std.os.Errno { .. } | std.Malformed { .. } | bprune.shared.sys.Stop.Changed => { s.incomplete = true; return },
-    }
-    if plan.cancelled.load(.Relaxed) { return }
-    let entry = bprune.shared.sys.identity(st)
-    if !bprune.shared.sys.same_entry(target, entry, true) { s.incomplete = true; return }
-    let _ = plan.found.fetch_add(1, .Relaxed)
-    let _ = plan.found_bytes.fetch_add(m.bytes, .Relaxed)
-    for link in m.links.items_view() { let _ = s.counted.insert(link) }
-    s.items.push(.{
-        root: if path == "/" { "/" } else { "$path/" }, name: rule.name.clone(), kind: .Build(rule.kind),
-        bytes: m.bytes, age_hours: age, entry: .Some(entry),
-    })
-}
-
-// A Git-ignored container (for example .worktrees/) can contain independent
-// checkouts. Search it for pointers without collecting its own files or
-// builds. Explicit --ignore exclusions still prune the entire subtree.
+// Search at most two levels below a Git-ignored container. At the
+// boundary a pointer probe is sufficient, even for a huge vendor tree.
 @derive(Copy)
-priv enum WalkMode { Source, Search, Checkout, Orphan }
+priv enum WalkMode { Source, Search(u64), Checkout }
 
-// Return the newest source timestamp to the parent. Discover outputs before
-// applying gitignore, since most manifests deliberately ignore those outputs.
 priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, rel: str,
-                      dev: u64, in_git: bool, mode: WalkMode = .Source) -> Option<i64>
-                      needs { std.os.Libc, std.sys.Fs, bprune.shared.sys.GitInspect } {
+                      dev: u64, in_git: bool, mode: WalkMode = .Source, depth: u64 = 0) -> Option<i64>
+                      needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect } {
     let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
     if !bprune.shared.sys.resident(opened, dev) { return .None }
     if !rel.is_empty() {
         let mounted = bprune.shared.sys.mount_root(dir) catch { std.os.Errno { .. } => return .None }
         if mounted { return .None }
     }
-    let entries = bprune.shared.sys.names(dir, mut s.scratch, plan.cancelled) catch {
+    let linked = false
+    if mode is .Search(level) {
+        linked = try {
+            std.sys.stat_meta(dir.fstatat(".git", std.os.AT_SYMLINK_NOFOLLOW)?).kind == .File
+        } catch { std.os.Errno { code } if code == std.os.ENOENT => false, std.os.Errno { .. } => return .None }
+        if !linked && level >= 2 { return .Some(std.i64.MIN) }
+    }
+    let listing: bprune.shared.sys.Listing = if mode is .Search(_) && !linked { .Search } else { .Source }
+    let entries = bprune.shared.sys.listing(dir, dev, mut s.scratch, plan.cancelled, listing) catch {
         std.os.Errno { .. } | std.Malformed { .. } => return .None,
     }
-    let first = s.items.len()
-    let linked = false
-    if mode is .Source | .Search && entries.contains(".git") {
-        let marker = dir.fstatat(".git", std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return .None }
-        linked = std.sys.stat_meta(marker).kind == .File
+    if mode is .Source {
+        for child in entries {
+            if child.name == ".git" && child.kind == .File { linked = true; break }
+        }
     }
-    let wt: Option<bprune.shared.sys.Inspection> = if linked { s.worktree(plan, path, opened) } else { .None }
-    // Submodules can have their own independent builds, but never become
-    // candidates for removal via git worktree.
-    if wt is .Some(check) && check.submodule { wt = .None }
-    let next_mode: WalkMode = if wt is .Some(check) && check.status == .Orphan { .Orphan }
-        else if linked { .Checkout } else { mode }
-    let searching = next_mode is .Search
+    let checkout = linked && s.worktree(plan, path, opened)
+    if checkout {
+        s.flush(plan)
+        s.in_tree = true
+        s.tree = .{ bytes: bprune.shared.sys.allocated(opened) }
+    }
+    // Discard unfinished work on cancellation or a failed descent.
+    defer {
+        if checkout && s.in_tree { s.jobs.clear(); s.in_tree = false }
+    }
+    let next_mode: WalkMode = if linked { .Checkout } else { mode }
+    let searching = next_mode is .Search(_)
     let mark = s.gitignore.mark()
     defer s.gitignore.rewind(mark)
     let complete = true
     let files = Map.new<str, i64>()
     let repo = in_git
-    let dirs = Vec.new<str>()
-    for entry in entries {
+    let dirs = Vec.new<u64>()
+    if s.in_tree && (entries.is_empty() || depth >= 128) { s.tree.fallback = true }
+    for i in 0..entries.len() {
         if plan.cancelled.load(.Relaxed) { return .None }
-        if entry == ".swiftpm" { continue }
-        if std.text.eq_ignore_ascii_case(entry, ".git") { repo = true; continue }
-        let child = std.path.join(path, entry)
-        if excluded(child, plan.ignore) { continue }
-        let st = dir.fstatat(entry, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => { complete = false; continue } }
-        if !bprune.shared.sys.resident(st, dev) || s.ignored.contains(bprune.shared.sys.file_id(st)) { continue }
-        let mounted = bprune.shared.sys.mount_at(dir, entry) catch { std.os.Errno { .. } => { complete = false; continue } }
-        if mounted { continue }
-        match std.sys.stat_meta(st).kind {
-            .Dir => dirs.push(entry.clone()),
+        let child = entries[i]
+        let entry = child.name
+        let marker = std.text.eq_ignore_ascii_case(entry, ".git")
+        if marker { repo = true }
+        if child.protected || (child.kind == .Dir && s.ignored.contains(child.id)) ||
+           (!plan.ignore.is_empty() && excluded(std.path.join(path, entry), plan.ignore)) {
+            if s.in_tree { s.tree.protected = true }
+            continue
+        }
+        if s.in_tree {
+            if marker && !(checkout && entry == ".git") { s.tree.nested = true }
+            if entry == ".gitattributes" || child.kind == .Other { s.tree.fallback = true }
+            if bprune.shared.sys.env_name(entry) { let _ = s.tree.env_dirs.insert(bprune.shared.sys.file_id(opened)) }
+            if child.kind != .Dir { s.tree.add(child) }
+        }
+        if marker && !(s.in_tree && child.kind == .Dir) { continue }
+        if entry == ".swiftpm" && !s.in_tree { continue }
+        match child.kind {
+            .Dir => dirs.push(i),
             .File => {
-                if searching { continue }
-                files.insert(entry.clone(), std.sys.stat_mtime(st).sec)
+                if searching || entry == ".swiftpm" { continue }
+                files.insert(entry.clone(), child.mtime)
                 if entry == ".gitignore" {
-                    let .Ok(data) = walk.read_ignore_file_fs(child) else { return .None }
+                    let .Ok(data) = walk.read_ignore_file_fs(std.path.join(path, entry)) else { return .None }
                     s.gitignore.add_bytes_tiered(rel, .UnderRoot, data.view_of(), .Gitignore)
                 }
             },
@@ -183,35 +173,43 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         if s.gitignore.ignored(std.path.join(rel, name), .File) { continue }
         newest = std.num.max(newest, files.get(name) ?? s.now)
     }
-    let outputs = Vec.new<u64>()
-    for name in dirs {
+    let outputs = Vec.new<(u64, Option<u64>)>()
+    for index in dirs {
         if plan.cancelled.load(.Relaxed) { return .None }
-        let prune = false
+        let child = entries[index]
+        let name = child.name
+        let prune = name == ".swiftpm" || std.text.eq_ignore_ascii_case(name, ".git")
+        let anchor: Option<u64> = .None
         for i in 0..s.rules.len() {
             let rule = s.rules[i]
             if rule.name != name { continue }
-            // Only an unanchored Gradle "build" may contain ordinary sources.
             prune = rule.kind != .GradleBuild
-            for anchor in rule.markers {
-                if files.contains(anchor) { prune = true; outputs.push(i); break }
+            for marker in rule.markers {
+                if files.contains(marker) { prune = true; anchor = .Some(i); break }
             }
             break
         }
-        if prune { continue }
         let sub = std.path.join(rel, name)
         let hidden = searching || s.gitignore.ignored(sub, .Dir)
-        if hidden && next_mode is .Checkout | .Orphan { continue }
+        if prune || (hidden && next_mode is .Checkout) {
+            if s.in_tree || anchor.is_some() { outputs.push((index, anchor)) }
+            continue
+        }
         let fd = dir.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => { complete = false; continue } }
-        // Borrow the same descriptor slot down the source tree too.
-        // An ascent must recover this exact parent before scanning siblings.
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move fd))
+        let actual = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+        if bprune.shared.sys.file_id(actual) != child.id { return .None }
+        if s.in_tree { s.tree.add(child) }
         let child_path = std.path.join(path, name)
         let result = if hidden && !searching {
             let outer = std.mem.replace(mut s.gitignore, walk.Ignore.empty())
-            let stamp = s.visit(plan, mut dir, child_path, sub, dev, repo, .Search)
+            let stamp = s.visit(plan, mut dir, child_path, sub, dev, repo, .Search(0), depth+1)
             s.gitignore = move outer
             stamp
-        } else { s.visit(plan, mut dir, child_path, sub, dev, repo, next_mode) }
+        } else {
+            let next: WalkMode = if next_mode is .Search(level) { .Search(level+1) } else { next_mode }
+            s.visit(plan, mut dir, child_path, sub, dev, repo, next, depth+1)
+        }
         let up = dir.open_dir_at_nofollow("..") catch { std.os.Errno { .. } => return .None }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
         let recovered = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
@@ -219,28 +217,21 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         let .Some(stamp) = result else { complete = false; continue }
         if !hidden { newest = std.num.max(newest, stamp) }
     }
-    if !complete {
-        if plan.older_hours == 0 && wt is .Some(check) && check.status.tier() == .Blocked {
-            s.record(plan, path, opened, first, 0, check)
-        }
-        return .None
-    }
+    if !complete { return .None }
     let age = if newest == std.i64.MIN || newest >= s.now { 0u64 } else { s.now.saturating_sub(newest).to_u64() / 3600 }
-    for i in outputs {
-        if !plan.builds || next_mode is .Orphan | .Search { break }
-        if plan.cancelled.load(.Relaxed) { return .None }
-        let rule = s.rules[i].clone()
-        let st = dir.fstatat(rule.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
-        if bprune.shared.sys.resident(st, dev) && std.sys.stat_meta(st).kind == .Dir {
-            s.collect(plan, dir, path, rule, st, repo, age)
-        }
+    for (index, anchor) in outputs {
+        if plan.cancelled.load(.Relaxed) || !s.queue(plan, dir, path, entries[index], anchor, repo, age) { return .None }
     }
-    if age >= plan.older_hours && wt is .Some(check) { s.record(plan, path, opened, first, age, check) }
+    if s.in_tree {
+        let final_st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+        if !bprune.shared.sys.matches_entry(final_st, bprune.shared.sys.identity(opened), true) { return .None }
+        if checkout { s.finish_tree(plan, path, opened, age) }
+    } else if s.jobs.len() >= 64 { s.flush(plan) }
     .Some(newest)
 }
 
 pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -> bprune.shared.ScanReport needs {
-    std.os.Libc, std.sys.Fs, bprune.shared.sys.GitInspect, std.sys.Clock, bprune.shared.sys.DiskSpace,
+    std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } {
     plan.found.store(0, .Relaxed)
     plan.found_bytes.store(0, .Relaxed)
@@ -276,5 +267,6 @@ pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -
             if bprune.shared.sys.file_id(opened) != bprune.shared.sys.file_id(st) || s.visit(plan, mut fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
         }
     }
+    s.flush(plan)
     bprune.shared.ScanReport { disk, items: s.ordered(), incomplete: s.incomplete || plan.cancelled.load(.Relaxed) }
 }

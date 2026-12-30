@@ -1,0 +1,102 @@
+namespace bprune.shared.sys
+
+// Both readers return a complete, no-follow snapshot or fail the directory.
+// Identity listings omit mtime. Directory frames take it from the opened fd.
+pub struct Child {
+    name: str,
+    kind: std.sys.FileKind,
+    id: std.sys.FileId,
+    mtime: i64,
+    bytes: u64,
+    linked: bool,
+    protected: bool,
+}
+
+priv fn stat_child(dir: std.os.DirFd, name: str, dev: u64, sizing: bool) -> Child
+                   needs { std.os.Libc } fails { std.os.Errno } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let meta = std.sys.stat_meta(st)
+    .{ name: name.clone(), kind: meta.kind, id: file_id(st), mtime: std.sys.stat_mtime(st).sec,
+       bytes: if sizing { allocated(st) } else { 0 }, linked: meta.nlink > 1,
+       protected: !resident(st, dev) || mount_at(dir, name)? }
+}
+
+priv const CHUNK: u64 = 65536
+// pkg/walk keeps these ATTR_* bits private. bulk_decode_rec exposes the
+// common and file masks, but the directory mask lives at header offset 12.
+priv const DEVICE_FLAGS: u32 = 0x0004_0002
+priv const MOUNT_ALLOC: u32 = 0x0000_000c
+
+priv fn bulk(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, cancel: std.sync.Atomic<bool>,
+             want: walk.BulkWant, search: bool, sizing: bool) -> Option<Vec<Child>>
+             needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed } {
+    let .Count(count) = walk.bulk_try_first_chunk(dir, want, mut scratch, CHUNK)? else { return .None }
+    let result = Vec.new<Child>()
+    while count > 0 {
+        let raw = scratch.view_range(0, CHUNK)
+        let offset = 0u64
+        for _ in 0..count.to_u64() {
+            if cancel.load(.Relaxed) { fail std.os.Errno { code: std.os.ECANCELED } }
+            match walk.bulk_decode_rec(raw, offset, dev) {
+                .DotSkip { rec_end } => offset = rec_end,
+                .Malformed { .. } | .Truncated => return .None,
+                .Entry { rec_end, noff, raw_len, entry_err, ret_cmn, has_objtype, objtype, has_fileid,
+                         ret_file, dev: device, ino, nlink, mtime_sec, st_fl, mnt_status, dsize, .. } => {
+                    let ret_dir = std.bytes.load_u32_le(raw, offset + 12)
+                    offset = rec_end
+                    let name = std.text.from_utf8_slice(raw[noff..noff+raw_len])?
+                    let kind = walk.darwin_objtype_kind(objtype)
+                    if search && has_objtype && entry_err == 0 && kind != .Dir && name != ".git" { continue }
+                    if entry_err != 0 || !has_objtype || !has_fileid || (ret_cmn & DEVICE_FLAGS) != DEVICE_FLAGS ||
+                       (want is .Metadata && (ret_cmn & walk.DARWIN_ATTR_CMN_MODTIME) == 0) ||
+                       (kind == .Dir && (ret_dir & MOUNT_ALLOC) != MOUNT_ALLOC) ||
+                       (kind != .Dir && (ret_file & walk.DARWIN_FILE_ATTRS_REQUIRED) != walk.DARWIN_FILE_ATTRS_REQUIRED) {
+                        let child = stat_child(dir, name, dev, sizing)?
+                        child.protected = child.protected || mnt_status != 0 || (st_fl & 0x4000_0000) != 0
+                        result.push(move child)
+                        continue
+                    }
+                    // In 0.0.28 dsize is FILE/DIR_ALLOCSIZE in bytes, asize is DATALENGTH.
+                    result.push(.{ name: move name, kind, id: .{ dev: device, low: ino }, mtime: mtime_sec,
+                                   bytes: if sizing { dsize } else { 0 }, linked: nlink > 1,
+                                   protected: device != dev || mnt_status != 0 || (st_fl & 0x4000_0000) != 0 })
+                },
+            }
+        }
+        count = walk.bulk_read_dir_chunk(dir, want, mut scratch, CHUNK)?
+    }
+    .Some(move result)
+}
+
+@derive(Copy)
+pub enum Listing { Source, Search, Size, Recheck }
+
+pub fn listing(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, cancel: std.sync.Atomic<bool>,
+               mode: Listing) -> Vec<Child>
+               needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed } {
+    let want: walk.BulkWant = if mode is .Source | .Search { .Metadata } else { .Identity }
+    let search = mode is .Search
+    let sizing = !(mode is .Recheck)
+    if std.os.macos() {
+        if bulk(dir, dev, mut scratch, cancel, want, search, sizing)? is .Some(entries) { return move entries }
+        // A malformed record may have advanced the kernel cursor by a full
+        // chunk. Reopen "." for a fresh offset, never resume a partial list.
+        let fresh = dir.open_dir_at_nofollow(".")?
+        defer std.os.DirFd.close_quiet(move fresh)
+        return portable(fresh, dev, mut scratch, cancel, search, sizing)?
+    }
+    portable(dir, dev, mut scratch, cancel, search, sizing)?
+}
+
+priv fn portable(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, cancel: std.sync.Atomic<bool>,
+                 search: bool, sizing: bool) -> Vec<Child> needs { std.os.Libc } fails { std.os.Errno, std.Malformed } {
+    let result = Vec.new<Child>()
+    let cursor = std.os.DirCursor.new()
+    while cursor.next(dir, mut scratch, CHUNK)? is .Some(ent) {
+        if cancel.load(.Relaxed) { fail std.os.Errno { code: std.os.ECANCELED } }
+        let name = std.text.from_utf8_slice(scratch.view_range(ent.name_off, ent.name_off + ent.name_len))?
+        if search && ent.dtype != 0 && ent.dtype != 4 && name != ".git" { continue }
+        result.push(stat_child(dir, name, dev, sizing)?)
+    }
+    result
+}

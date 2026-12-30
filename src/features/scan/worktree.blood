@@ -1,21 +1,35 @@
 namespace bprune.features.scan
 
-// Take the parent's allocation snapshot before collecting its children.
-// Publish the hardlinks afterwards so each child also has an independent
-// estimate when selected alone. The parent owns the whole subtree in batch.
-fn Scanner.worktree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat)
-                    -> Option<bprune.shared.sys.Inspection> needs { bprune.shared.sys.GitInspect } {
+fn Scanner.worktree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat) -> bool {
     let id = bprune.shared.sys.file_id(opened)
-    if !plan.worktrees || s.excluded_parents.contains(id) || path == "/" { return .None }
-    if !s.seen.insert(id) { return .None }
+    if !plan.worktrees || s.excluded_parents.contains(id) || path == "/" { return false }
     for skip in plan.ignore {
-        if std.path.is_under_in(.Posix, skip, path) { return .None }
+        if std.path.is_under_in(.Posix, skip, path) { return false }
     }
-    .Some(bprune.shared.sys.GitInspect.inspect(path, plan.cwd, s.counted, plan.cancelled))
+    s.seen.insert(id)
 }
 
-fn Scanner.record(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, first: u64, age: u64,
-                  wt: bprune.shared.sys.Inspection) needs { std.os.Libc } {
+// Source entries were accumulated during discovery. Fold the disjoint
+// pruned subtrees into that snapshot before publishing any child links.
+fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, age: u64)
+                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, bprune.shared.sys.GitInspect } {
+    let results = s.sizes(plan)
+    let size = std.mem.replace(mut s.tree, bprune.shared.sys.Measurement {})
+    s.in_tree = false
+    for result in results {
+        if result is .Sized(m) { size.include(m) }
+        else {
+            size.protected = true
+            if result is .Failed { s.incomplete = true }
+        }
+    }
+    if plan.cancelled.load(.Relaxed) { s.jobs.clear(); return }
+    let wt = bprune.shared.sys.GitInspect.inspect(mut s.cache, path, plan.cwd, size, plan.cancelled)
+    let bytes = size.total(s.counted)
+    let first = s.items.len()
+    if wt.status == .Orphan && !wt.submodule { s.jobs.clear() }
+    else { s.publish(plan, results) }
+    if wt.submodule || age < plan.older_hours || plan.cancelled.load(.Relaxed) { return }
     let entry = bprune.shared.sys.identity(opened)
     if !bprune.shared.sys.same_entry(path, entry, true) { s.incomplete = true; return }
     let name = std.path.file_name(path) catch { NotFound {} => return }
@@ -29,12 +43,12 @@ fn Scanner.record(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, 
     let _ = plan.found.fetch_add(1, .Relaxed)
     if wt.status.tier() != .Blocked {
         // Child builds have already published their allocations.
-        let _ = plan.found_bytes.fetch_add(wt.size.bytes.saturating_sub(children), .Relaxed)
-        for link in wt.size.links.items_view() { let _ = s.counted.insert(link) }
+        let _ = plan.found_bytes.fetch_add(bytes.saturating_sub(children), .Relaxed)
+        for link in size.links.keys_view() { let _ = s.counted.insert(link) }
     }
     s.items.push(.{
         root: move root, name: move name, kind: .Worktree, entry: .Some(entry),
-        status: wt.status, has_env: wt.has_env, bytes: wt.size.bytes, age_hours: age,
+        status: wt.status, has_env: wt.has_env, bytes, age_hours: age,
     })
 }
 

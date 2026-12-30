@@ -1,6 +1,6 @@
 namespace bprune.shared.sys
 
-priv fn allocated(st: std.sys.CStat) -> u64 {
+pub fn allocated(st: std.sys.CStat) -> u64 {
     std.num.max(0i64, std.sys.stat_blocks(st)).to_u64().saturating_mul(512)
 }
 
@@ -9,56 +9,72 @@ pub fn file_id(st: std.sys.CStat) -> std.sys.FileId {
 }
 
 pub fn env_name(name: str) -> bool {
-    let bytes: [u8] = name
-    bytes.len >= 4 && bytes[0] == '.' && std.text.ascii_lower(bytes[1]) == 'e' &&
-        std.text.ascii_lower(bytes[2]) == 'n' && std.text.ascii_lower(bytes[3]) == 'v'
+    name.len() >= 4 && std.bytes.eq_ignore_ascii_case(name, 0, 4, ".env")
 }
 
 @derive(Copy)
 pub enum Stop { Protected, Changed, Cancelled }
 
-// Only publish the newly counted hardlinks after the entire tree is eligible.
-// A rejected tree may share files with a later, eligible output.
+// Only the scanner publishes links, in discovery order, after eligibility
+// is known. Workers retain the allocation of each shared inode separately.
 pub struct Measurement {
     nested: bool = false,
-    // Git may collapse an entire ignored build directory to one record.
-    // Remember which directories contain secrets during the allocation walk.
+    protected: bool = false,
+    fallback: bool = false,
     env_dirs: Set<std.sys.FileId> = Set.new(),
-    links: Set<std.sys.FileId> = Set.new(),
+    links: Map<std.sys.FileId, u64> = Map.new(),
     bytes: u64 = 0,
+}
+
+pub fn Measurement.add(mut m: Measurement, child: Child) {
+    if child.kind != .Dir && child.linked { m.links.insert(child.id, child.bytes) }
+    else { m.bytes = m.bytes.saturating_add(child.bytes) }
+}
+
+pub fn Measurement.include(mut m: Measurement, child: Measurement) {
+    m.bytes = m.bytes.saturating_add(child.bytes)
+    m.nested = m.nested || child.nested
+    m.fallback = m.fallback || child.fallback
+    for id in child.env_dirs.items_view() { let _ = m.env_dirs.insert(id) }
+    for id in child.links.keys_view() { m.links.insert(id, child.links.get(id) ?? 0) }
+}
+
+pub fn Measurement.total(m: Measurement, counted: Set<std.sys.FileId>) -> u64 {
+    let bytes = m.bytes
+    for id in m.links.keys_view() {
+        if !counted.contains(id) { bytes = bytes.saturating_add(m.links.get(id) ?? 0) }
+    }
+    bytes
 }
 
 priv struct Frame {
     entry: bprune.shared.EntryId,
-    names: Vec<str>,
+    children: Vec<Child>,
 }
 
-priv fn frame(dir: std.os.DirFd, st: std.sys.CStat, mut scratch: std.bytes.Bytes, cancelled: std.sync.Atomic<bool>)
-              -> Frame needs { std.os.Libc } fails { std.os.Errno, std.Malformed, Stop } {
-    let entry = identity(st)
-    if !matches_entry(dir.borrow().fstat()?, entry, true) { fail .Changed }
+priv fn frame(dir: std.os.DirFd, id: std.sys.FileId, mut scratch: std.bytes.Bytes, cancelled: std.sync.Atomic<bool>,
+              mode: Listing) -> Frame needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
+    let st = dir.borrow().fstat()?
+    if file_id(st) != id || !resident(st, id.dev) { fail .Changed }
     if mount_root(dir)? { fail .Protected }
-    .{ entry, names: names(dir, mut scratch, cancelled)? }
+    .{ entry: identity(st), children: listing(dir, id.dev, mut scratch, cancelled, mode)? }
 }
 
-// Keep only the current descriptor and its replacement open. On ascent
-// verify ".." against the original parent before using its saved names.
-pub fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, st: std.sys.CStat,
-                       counted: Set<std.sys.FileId>, ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>,
-                       worktree: bool = false)
-                       needs { std.os.Libc } fails { std.os.Errno, std.Malformed, Stop } {
-    if mount_at(parent, name)? { fail .Protected }
-    let dir = parent.open_dir_at_nofollow(name)?
-    defer std.os.DirFd.close_quiet(move dir)
-    let dev = std.sys.stat_dev(st)
+// On ascent verify ".." against the original parent before using its saved
+// children. The pre-delete pass checks secrets and boundaries only.
+fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: bprune.shared.EntryId,
+                         ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>, mode: Listing)
+                         needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
     let scratch = std.bytes.Bytes.new()
     let stack = Vec.new<Frame>()
-    stack.push(frame(dir, st, mut scratch, cancelled)?)
-    m.bytes = allocated(st)
+    stack.push(frame(dir, .{ dev: entry.dev, low: entry.ino }, mut scratch, cancelled, mode)?)
+    if stack[0].entry != entry { fail .Changed }
+    // pkg/git omits empty ignored directories, unlike --ignored=matching.
+    if stack[0].children.is_empty() { m.fallback = true }
     loop {
         if cancelled.load(.Relaxed) { fail .Cancelled }
         let top = stack.len() - 1
-        let .Ok(leaf) = try stack[top].names.pop() else {
+        let .Ok(child) = try stack[top].children.pop() else {
             if !matches_entry(dir.borrow().fstat()?, stack[top].entry, true) { fail .Changed }
             if top == 0 { return }
             stack.truncate(top)
@@ -67,26 +83,35 @@ pub fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, 
             if !matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) { fail .Changed }
             continue
         }
-        if env_name(leaf) {
-            if !worktree { fail .Protected }
+        if child.protected || (child.kind == .Dir && ignored.contains(child.id)) { fail .Protected }
+        if env_name(child.name) {
             for ancestor in stack {
                 let _ = m.env_dirs.insert(.{ dev: ancestor.entry.dev, low: ancestor.entry.ino })
             }
         }
-        if std.text.eq_ignore_ascii_case(leaf, ".git") {
-            if !worktree { fail .Protected }
-            if top != 0 { m.nested = true }
+        if std.text.eq_ignore_ascii_case(child.name, ".git") && !(mode is .Recheck && top == 0 && child.name == ".git") {
+            m.nested = true
         }
-        let child = dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !resident(child, dev) || mount_at(dir, leaf)? { fail .Protected }
-        let id = file_id(child)
-        let meta = std.sys.stat_meta(child)
-        if meta.kind == .Dir {
-            if ignored.contains(id) { fail .Protected }
-            let next = dir.open_dir_at_nofollow_bytes(leaf)?
+        if child.name == ".gitattributes" || child.kind == .Other || top >= 127 { m.fallback = true }
+        if mode is .Size { m.add(child) }
+        if child.kind == .Dir {
+            let next = dir.open_dir_at_nofollow(child.name)?
             std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
-            stack.push(frame(dir, child, mut scratch, cancelled)?)
-        } else if meta.nlink > 1 && (counted.contains(id) || !m.links.insert(id)) { continue }
-        m.bytes = m.bytes.saturating_add(allocated(child))
+            stack.push(frame(dir, child.id, mut scratch, cancelled, mode)?)
+            if stack[top+1].children.is_empty() { m.fallback = true }
+        }
     }
+}
+
+pub fn measure(path: str, entry: bprune.shared.EntryId, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>)
+               -> Measurement needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
+    let (parent, leaf) = open_parent_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move parent)
+    if mount_at(parent, leaf)? { fail .Protected }
+    let dir = parent.open_dir_at_nofollow(leaf)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let m = Measurement { bytes: allocated(dir.borrow().fstat()?) }
+    m.walk_tree(mut dir, entry, ignored, cancel, .Size)?
+    if !same_entry(path, entry, true) { fail .Changed }
+    move m
 }

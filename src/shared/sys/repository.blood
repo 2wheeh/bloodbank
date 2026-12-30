@@ -1,0 +1,187 @@
+namespace bprune.shared.sys
+
+// A scan owns its cache. Every destructive recheck starts with a fresh one.
+// Keep the index projection used by both output checks and classification.
+pub struct GitCache {
+    configs: Map<str, Config> = Map.new(),
+    indexes: Map<str, Snapshot> = Map.new(),
+}
+
+@derive(Copy)
+struct Config {
+    safe: bool = true,
+    worktree: bool = false,
+    fallback: bool = false,
+}
+
+struct Snapshot {
+    tracked: Set<str> = Set.new(),
+    gitlinks: Set<str> = Set.new(),
+    hidden: bool = false,
+    fallback: bool = false,
+    unsupported: bool = false,
+}
+
+fn parse_config(raw: [u8]) -> Config fails { std.Malformed } {
+    let cfg = Config {}
+    let section = ""
+    let value = Vec.new<u8>()
+    let at = 0u64
+    while git.config.next_item(raw, mut at)? is .Some(item) {
+        let key = ""
+        match item {
+            .Section(header) => {
+                section = std.text.lower(std.text.from_utf8_slice(raw[header.from..header.to])?)
+                if section is "include" | "includeif" { return .{ safe: false } }
+                continue
+            },
+            .Key { from, to } => {
+                key = std.text.lower(std.text.from_utf8_slice(raw[from..to])?)
+                if section == "extensions" && key == "worktreeconfig" {
+                    git.config.scan_value_into(raw, mut at, mut value)?
+                    let setting = std.text.lower(std.text.from_utf8_slice(value)?)
+                    cfg.worktree = !(setting is "" | "no" | "false" | "off" | "0")
+                    continue
+                }
+                git.config.skip_value(raw, mut at)?
+            },
+            .BareKey { from, to } => key = std.text.lower(std.text.from_utf8_slice(raw[from..to])?),
+        }
+        if section.is_empty() || (section == "filter" && key is "clean" | "smudge" | "process") ||
+           (section == "diff" && key == "textconv") || (section == "core" && key is "sshcommand" | "worktree") {
+            return .{ safe: false }
+        }
+        // Check the per-worktree file even for an unfamiliar boolean spelling.
+        if section == "extensions" && key == "worktreeconfig" { cfg.worktree = true }
+        else if (section == "extensions" && key != "objectformat") ||
+                (section == "core" && key is "excludesfile" | "attributesfile" | "autocrlf" | "sparsecheckout") {
+            cfg.fallback = true
+        }
+    }
+    cfg
+}
+
+priv fn GitCache.config(mut cache: GitCache, path: str, optional: bool) -> Config needs { std.sys.Fs } {
+    if (try cache.configs.get(path)) is .Ok(cfg) { return cfg }
+    let cfg = try {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, 1_048_576)?
+        parse_config(data.view_of())?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } if optional => Config {},
+        std.sys.IoError { .. } | std.Malformed { .. } => Config { safe: false },
+    }
+    cache.configs.insert(path.clone(), cfg)
+    cfg
+}
+
+fn GitCache.safe_config(mut cache: GitCache, common: str, dir: str) -> Config needs { std.sys.Fs } {
+    let cfg = cache.config("$common/config", false)
+    if cfg.safe && cfg.worktree {
+        let extra = cache.config("$dir/config.worktree", true)
+        cfg.safe = extra.safe
+        cfg.fallback = cfg.fallback || extra.fallback
+    }
+    cfg
+}
+
+priv fn snapshot(repo: git.Repo) -> Snapshot needs { std.sys.Fs } {
+    let parsed: Option<(git.Repo, git.index.Index)> = try git.index.open_with(repo.root, git.index.Options.all())
+    let .Some((opened, ix)) = move parsed else { return .{ unsupported: true } }
+    if opened.git_dir != repo.git_dir || opened.common_dir != repo.common_dir { return .{ unsupported: true } }
+    let data = Snapshot { fallback: ix.has_gitlinks(), hidden: ix.has_conflicts() }
+    for i in 0..ix.len() {
+        let .Some(entry) = ix.entry(i) else { return .{ unsupported: true } }
+        if (entry.flags & 0x8000) != 0 || entry.skip_worktree() { data.hidden = true }
+        let path = std.text.from_utf8_slice(entry.path(ix)) catch { std.Malformed { .. } => return .{ unsupported: true } }
+        let folded = std.text.lower(path)
+        if (entry.mode & 0xf000) == git.index.MODE_GITLINK { let _ = data.gitlinks.insert(folded.clone()) }
+        if folded == ".gitattributes" || folded.ends_with("/.gitattributes") { data.fallback = true }
+        // Insert only whole components. Once a parent was visited its own
+        // ancestors are already present. Case aliases must never get pruned.
+        while data.tracked.insert(folded.clone()) {
+            let .Ok(slash) = try folded.rfind("/") else { break }
+            folded = folded[0..slash].clone()
+        }
+    }
+    move data
+}
+
+fn GitCache.load(mut cache: GitCache, repo: git.Repo) needs { std.sys.Fs } {
+    if !cache.indexes.contains(repo.git_dir) { cache.indexes.insert(repo.git_dir.clone(), snapshot(repo)) }
+}
+
+fn Snapshot.untracked(data: Snapshot, root: str, rel: str) -> bool needs { std.sys.Process } fails { Unsafe } {
+    let clean = std.path.trim_dir_in(.Posix, rel)
+    if clean.is_empty() { return false }
+    if data.unsupported {
+        return query(root, ["ls-files", "-z", "--", ":(icase,literal)$clean"])?.is_empty()
+    }
+    let folded = std.text.lower(clean)
+    if data.tracked.contains(folded) { return false }
+    for link in data.gitlinks.items_view() {
+        if folded.starts_with("$link/") { return false }
+    }
+    true
+}
+
+fn GitCache.submodule(mut cache: GitCache, path: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Unsafe } {
+    let parent = std.path.parent(path) ?? "/"
+    let repo = git.discover(parent) catch { git.Error.NotARepo => return false, _ => fail Unsafe {} }
+    cache.load(repo)
+    let .Some(data) = cache.indexes.get_view(repo.git_dir) else { fail Unsafe {} }
+    let rel = std.path.relative_in(.Posix, repo.root, path)
+    if data.unsupported {
+        if !cache.safe_config(repo.common_dir, repo.git_dir).safe { fail Unsafe {} }
+        let records = query(repo.root, ["ls-files", "--stage", "-z", "--", ":(icase,literal)$rel"])?
+        for record in std.text.split_views(records, "\0") {
+            if record.starts_with("160000 ") { return true }
+        }
+        return false
+    }
+    data.gitlinks.contains(std.text.lower(rel))
+}
+
+fn native_ancestry(repo: git.Repo) -> bprune.shared.WorktreeStatus
+                   needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let .Some(branch) = git.refs.head_branch(repo)? else { return .Unmerged }
+    if branch is "main" | "master" { return .Clean }
+    let prefix = "refs/remotes/origin/"
+    let remote = ""
+    let origin: Option<git.refs.Ref> = try {
+        .Some(git.refs.read_ref(repo, "refs/remotes/origin/HEAD")?)
+    } catch { git.Error.RefNotFound => .None, _ => ? }
+    if origin is .Some(r) && r.target is .Symbolic(target) {
+        if !target.starts_with(prefix) { fail git.Error.BadRef }
+        remote = target.clone()
+    }
+    let head = git.refs.resolve_ref(repo, "HEAD")?
+    for ref in [remote.clone(), "refs/heads/main", "refs/heads/master"] {
+        if ref.is_empty() { continue }
+        let base = git.refs.resolve_ref(repo, ref) catch { git.Error.RefNotFound => continue, _ => ? }
+        if ref == "$prefix$branch" { return .Clean }
+        if head == base { return .Merged }
+        let store = git.object.Store.open(repo)?
+        return if git.rev.merge_base(mut store, head, base)? == .Some(head) { .Merged } else { .Unmerged }
+    }
+    .Unmerged
+}
+
+struct Status {
+    dirty: bool = false,
+    ignored: Vec<str> = [],
+}
+
+fn native_status(repo: git.Repo) -> Status needs { std.sys.Fs } fails { git.Error, std.sys.IoError, Unsafe } {
+    let entries = git.status.status(repo, .{
+        include_untracked: true, include_ignored: true, respect_ignore: true, recurse_untracked_dirs: false,
+    })?
+    let status = Status {}
+    for item in entries {
+        // pkg/git ignores core.ignorecase. An untracked .ENV can actually
+        // be ignored by a lowercase .env* pattern on a folded filesystem.
+        if item.worktree == .Untracked && env_name(std.path.file_name(item.path) ?? "") { fail Unsafe {} }
+        if item.conflict != .None || item.index != .Unchanged || item.worktree != .Ignored { return .{ dirty: true } }
+        status.ignored.push(item.path.clone())
+    }
+    move status
+}

@@ -9,7 +9,7 @@ Blood-native terminal pruner for linked Git worktrees and build artifacts — li
 - **Git worktrees**: linked checkouts under scanned roots and `~/.t3/worktrees` (override via `BPRUNE_WORKTREES_DIR` / `--worktrees-dir`, skip with `--no-default-worktrees`).
 - **Build outputs**: JS/TS (`node_modules`, `.next`, `.turbo`), Rust (`target`), Swift (`.build`), Kotlin/Gradle (`build`, `.gradle`).
 
-Repeat `--root PATH` to scan multiple trees and `--ignore PATH` to exclude absolute or root-relative paths. Scans stay on each root's filesystem.
+Repeat `--root PATH` to scan multiple trees and `--ignore PATH` to exclude absolute or root-relative paths. Scans stay on each root's filesystem. Inside Git-ignored containers, discovery looks for linked worktrees up to two levels deep. Use a separate scan rooted at a deeper checkout to inspect it.
 
 ## Build & run
 
@@ -49,7 +49,8 @@ When stdin or stdout is piped, bprune defaults to a TOON dry run. Only `--yes` d
 
 ## Safety
 
-- Tracked build outputs are skipped. Streaming `DirFd` traversal opens directories without following symlinks and checks `same_entry` (device, inode, type, mtime) before removal.
-- `/usr/bin/git` runs with an isolated environment, disabled hooks/fsmonitor, and config/status rechecks before `git worktree remove`. `RECLAIMED` counts allocated bytes without double-counting nested builds; `DISK FREE` samples the first root's filesystem.
+- Tracked build outputs are skipped. Descriptor-relative `DirFd` traversal opens directories without following symlinks and checks `same_entry` (device, inode, type, mtime) before removal.
+- Blood reads Git indexes, status and history in-process. Unsupported layouts and ambiguous status results use isolated Git checks or are blocked. Config includes are blocked. Removal rechecks identity, config and status before running `/usr/bin/git worktree remove` with hooks and fsmonitor disabled.
+- `RECLAIMED` counts allocated bytes without double-counting nested builds; `DISK FREE` samples the first root's filesystem.
 
 [MIT License](LICENSE)

@@ -295,17 +295,15 @@ priv fn collection(s: bprune.features.prune.State, t: bprune.features.prune.Tota
 
 priv fn panel(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bprune.features.prune.Msg>) {
     let width = if right { l.panel } else { l.width }
-    let bar = if l.ascii { "|" } else { "│" }
-    let side = "${std.text.repeat("$bar\n", l.body.to_u64()-3)}$bar"
     v.col(width: .Fixed(width), height: .Fill) { mut v =>
         top(s, t, l, right, mut v)
         v.row(width: .Fill, height: .Fill) { mut v =>
-            v.text(side, width: .Fixed(1), height: .Fill, foreground: bprune.shared.ui.LINE)
+            v.divider(axis: .Vertical, foreground: bprune.shared.ui.LINE)
             v.col(width: .Fill, height: .Fill, padding: .x(l.pad_x)) { mut v =>
                 if right { collection(s, t, l, mut v) }
                 else { sources(s, t, l, mut v) }
             }
-            v.text(side, width: .Fixed(1), height: .Fill, foreground: bprune.shared.ui.LINE)
+            v.divider(axis: .Vertical, foreground: bprune.shared.ui.LINE)
         }
         let rule = std.text.repeat(if l.ascii { "-" } else { "─" }, width.to_u64() - 2)
         v.text(if l.ascii { "+$rule+" } else { "└$rule┘" }, foreground: bprune.shared.ui.LINE)

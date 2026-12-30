@@ -63,7 +63,7 @@ priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> 
     let entry = cmd.entry
     if !bprune.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
     if !cmd.force {
-        let wt = bprune.shared.sys.GitInspect.inspect(cmd.path, ".", Set.new<std.sys.FileId>(), cancel)
+        let wt = bprune.shared.sys.GitInspect.recheck(cmd.path, entry, cancel)
         if wt.status != .Merged || !bprune.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
         for output in wt.outputs {
             let child = DeleteCmd { id, path: output.path.clone(), entry: output.entry }

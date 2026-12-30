@@ -6,3 +6,12 @@ pub fn fixture_git(root: str, args: [str]) -> str needs { std.sys.Process } fail
     let out = std.sys.Process.run(cmd)?
     move out.stdout
 }
+
+test "Git config safety covers mixed case, legacy subsections, includes and malformed values" {
+    for text in ["[FiLtEr.driver]\nSmUdGe = cat", "[DIFF \"a.b\"] textconv = cat",
+                 "[core] sshCommand = ssh", "[includeIf \"gitdir:*/x\"]\npath = x", "[include]\npath = other"] {
+        assert !parse_config(text)?.safe
+    }
+    assert (try parse_config("[core]\nfileMode = \"unterminated")).is_err()
+    assert parse_config("[extensions]\nworktreeConfig = true")?.worktree
+}

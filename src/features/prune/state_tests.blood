@@ -30,3 +30,27 @@ test "parent takes ownership of active and completed child bytes exactly once" {
         assert s.totals().reclaimed == 82_600_000_000 && s.totals().done == 3
     }
 }
+
+test "live requests never queue a blocked or unconfirmed worktree" {
+    verify.property(seed: 6, trials: 128) { mut t =>
+        let states: Vec<bprune.shared.WorktreeStatus> = [
+            .Clean, .Unmerged, .Dirty, .UnknownIgnored, .Locked, .InProgressGit, .Cwd, .NestedRepo, .Orphan,
+        ]
+        let status = states[t.draw<u64>() % states.len()]
+        let item = tree("checkout", 1, 1, status)
+        item.entry = .Some(.{ dev: 1, ino: 2, mtime_sec: 3, mtime_nsec: 4 })
+        let s = State { items: [], jobs: [] }
+        s.loaded(.{ items: [move item] })
+        for _ in 0..12 {
+            let action: Msg = match t.draw<u8>() % 5 {
+                0 => .Pick(0), 1 => .Space, 2 => .Accept(1), 3 => .Escape, _ => .Sort,
+            }
+            s.update(action)
+            if !s.pending.is_empty() || s.jobs[0].status != .Idle { return false }
+        }
+        s.update(.Pick(0))
+        s.update(.Accept(0))
+        if status.tier() == .Blocked { s.pending.is_empty() && s.jobs[0].status == .Idle }
+        else { s.pending.len() == 1 && s.pending[0].force }
+    }
+}

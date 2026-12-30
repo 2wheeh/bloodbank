@@ -1,7 +1,7 @@
 namespace bprune.features.scan
 
 test "polyglot manifests, Gradle modules and overlapping roots yield each anchored output once" {
-    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -29,7 +29,7 @@ test "polyglot manifests, Gradle modules and overlapping roots yield each anchor
 }
 
 test "allocation counts a hardlink once and guards exclude symlinks, cwd and tracked builds" {
-    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -54,7 +54,7 @@ test "allocation counts a hardlink once and guards exclude symlinks, cwd and tra
 }
 
 test "source age excludes recent outputs and gitignored files but includes nested sources" {
-    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -81,7 +81,7 @@ test "source age excludes recent outputs and gitignored files but includes neste
 }
 
 test "a checkout subdirectory protects nested repositories, tracked files and exclusions before counting shared links" {
-    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let repo = tmp.path()
@@ -110,5 +110,21 @@ test "a checkout subdirectory protects nested repositories, tracked files and ex
         assert ignored.items.len() == 1 && ignored.items[0].name == ".next"
         let missing = scan(.{ roots: ["$root/missing"], cwd: repo.clone() })
         assert missing.incomplete && missing.items.is_empty()
+    }
+}
+
+test "ignored container probe stops after two levels while finding shallow pointers" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.write_text("$root/.gitignore", "vendor/\n")?
+        for path in ["one/shallow", "one/two/deep"] {
+            std.sys.Fs.make_dir_all("$root/vendor/$path")?
+            std.sys.write_text("$root/vendor/$path/.git", "gitdir: missing\n")?
+        }
+        let report = scan(.{ roots: [root.clone()], cwd: root.clone() })
+        assert !report.incomplete && report.items.len() == 1
+        assert report.items[0].name == "shallow" && report.items[0].status == .Orphan
     }
 }

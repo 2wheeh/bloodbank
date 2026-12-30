@@ -2,7 +2,7 @@ namespace bprune.app
 
 // Keep the command boundary in app. Feature tests never need to import the CLI.
 priv fn invoke(root: str, flags: [str], status: u8 = 0) -> str needs {
-    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
+    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } fails { std.Malformed } {
     provide { std.sys.Stdio.Capture, std.sys.Random.Fixed } {
@@ -17,7 +17,7 @@ priv fn invoke(root: str, flags: [str], status: u8 = 0) -> str needs {
 test "non-TTY previews, formats, envelopes and errors run against an isolated root" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -98,7 +98,7 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
 test "yes prunes all build outputs across formats and honors preview filters" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -153,7 +153,7 @@ test "yes prunes all build outputs across formats and honors preview filters" {
 test "yes reports permission failures without stopping sibling drains" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -183,7 +183,7 @@ test "yes reports permission failures without stopping sibling drains" {
 test "incomplete discovery blocks all pruning and tracked Gradle caches remain protected" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -213,7 +213,7 @@ test "incomplete discovery blocks all pruning and tracked Gradle caches remain p
 test "300 levels scan and drain with bounded descriptors and shared hardlinks count once across jobs" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?

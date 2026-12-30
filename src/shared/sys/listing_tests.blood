@@ -1,0 +1,33 @@
+namespace bprune.shared.sys
+
+test "multi-chunk sizing and discovery agree with no-follow stat on identities and allocated bytes" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/sub")?
+        std.sys.write_text("$root/original", "small")?
+        std.os.link("$root/original", "$root/alias")?
+        std.os.symlink("sub", "$root/link")?
+        for i in 0..800 { std.sys.write_text("$root/file-$i", "")? }
+        let dev = std.sys.stat_dev(std.os.lstat(root)?)
+        let cancel = std.sync.Atomic.new(false)
+        let scratch = std.bytes.Bytes.new()
+        for mode in [Listing.Source, Listing.Size, Listing.Recheck] {
+            let dir = std.os.DirFd.open_dir_nofollow(root)?
+            defer std.os.DirFd.close_quiet(move dir)
+            let entries = listing(dir, dev, mut scratch, cancel, mode)?
+            assert entries.len() == 804
+            let seen = Set.new<str>()
+            for child in entries {
+                assert seen.insert(child.name.clone())
+                let st = dir.fstatat(child.name, std.os.AT_SYMLINK_NOFOLLOW)?
+                assert child.id == file_id(st) && child.kind == std.sys.stat_meta(st).kind
+                assert !child.protected
+                if child.kind == .File { assert child.linked == (std.sys.stat_meta(st).nlink > 1) }
+                if mode is .Source { assert child.mtime == std.sys.stat_mtime(st).sec }
+                assert child.bytes == if mode is .Recheck { 0 } else { allocated(st) }
+            }
+        }
+    }
+}
