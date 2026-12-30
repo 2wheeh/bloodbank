@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>bprune</title>
+  <rect width="16" height="16" rx="3.5" fill="#0d151e"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#ec143c" d="M7 1h2v2h1v2h1v1h1v2h1v4h-1v2h-2v1H6v-1H4v-2H3V8h1V6h1V5h1V3h1Z"/>
+    <path fill="#a50629" d="M4 13h2v1h4v-1h2v1h-2v1H6v-1H4Z"/>
+    <path fill="#ff6976" d="M7 3h1v2H7zM5 6h1v2H5z"/>
+    <path fill="#ffefdf" d="M7 7h2v2h2v2H9v2H7v-2H5V9h2Z"/>
+  </g>
+</svg>
