@@ -1,0 +1,69 @@
+namespace bprune.pages.live
+
+priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
+                page: i64) -> Option<bprune.features.prune.Msg> {
+    if code == terminal.KEY_ESCAPE { return .Some(.Escape) }
+    if code == terminal.KEY_ENTER && !repeat { return .Some(.Enter) }
+    if s.editing {
+        if code == terminal.KEY_BACKSPACE { return .Some(.Backspace) }
+        if code >= 32 && (code < 57344 || code > 63743) && std.text.Char.check(code) is .Some(ch) {
+            return .Some(.Type(ch))
+        }
+        return .None
+    }
+    if code == terminal.KEY_DOWN || code == 'j' { return .Some(.Move(1)) }
+    if code == terminal.KEY_UP || code == 'k' { return .Some(.Move(-1)) }
+    if code == terminal.KEY_PAGE_DOWN { return .Some(.Move(page)) }
+    if code == terminal.KEY_PAGE_UP { return .Some(.Move(-page)) }
+    if code == terminal.KEY_HOME { return .Some(.Move(-s.visible.len().to_i64())) }
+    if code == terminal.KEY_END { return .Some(.Move(s.visible.len().to_i64())) }
+    if repeat { return .None }
+    match code {
+        ' ' => .Some(.Space),
+        'y' => .Some(.Accept),
+        's' => .Some(.Sort),
+        'a' => .Some(.Age),
+        '/' => .Some(.Search),
+        _ => .None,
+    }
+}
+
+// Tab belongs to the page even while the search input owns widget focus.
+pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.features.prune.State,
+             ev: terminal.Event) -> bool {
+    let page = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii).count
+    let msg: Option<bprune.features.prune.Msg> = .None
+    if ev is .Key { code, mods, kind, .. } {
+        if kind == terminal.KEY_RELEASE { return false }
+        if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) || code == 3 { return true }
+        if mods != 0 && mods != terminal.MOD_SHIFT { return false }
+        if code == 'q' && !s.editing { return true }
+        if code == terminal.KEY_TAB {
+            if kind != terminal.KEY_REPEAT { msg = .Some(.Scope(mods == terminal.MOD_SHIFT)) }
+        } else {
+            msg = key_msg(s, code, kind == terminal.KEY_REPEAT, page.to_i64())
+        }
+    } else if rt.route_event(ev) is .Some(ix) {
+        msg = rt.msg_at(ix)
+    } else if ev is .Mouse { kind, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { msg = .Some(.Move(-1)) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { msg = .Some(.Move(1)) }
+    }
+    if msg is .Some(m) {
+        s.update(m)
+        s.fit(page)
+        rt.mark_dirty()
+    }
+    false
+}
+
+pub fn render(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, now: u64) {
+    let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
+    let mono = rt.caps.color == .Mono
+    s.fit(l.count)
+    let t = s.totals()
+    let _ = rt.render_with_canvas(now,
+        { mut v => draw(s, t, l, mut v) },
+        { d, laid, mut g => after_paint(s, t, mono, d, laid, mut g) },
+    )
+}

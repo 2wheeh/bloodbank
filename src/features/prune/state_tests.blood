@@ -1,0 +1,55 @@
+namespace bprune.features.prune
+
+test "caution needs a different key on the same row" {
+    for id in [4u64, 6u64, 11u64] {
+        let s = demo(.{})
+        s.cursor = id
+        s.update(.Space)
+        s.update(.Space)
+        assert s.asking == .Some(id) && s.jobs[id].status == .Idle
+        s.update(.Move(1))
+        s.update(.Enter)
+        assert s.asking is .None && s.jobs[id].status == .Idle
+        s.update(.Move(-1))
+        s.update(.Space)
+        s.update(.Escape)
+        s.update(.Accept)
+        assert s.asking is .None && s.jobs[id].status == .Idle
+        s.update(.Space)
+        s.update(if id == 6 { .Enter } else { .Accept })
+        assert s.jobs[id].status == .Deleting && s.asking is .None
+    }
+}
+
+test "blocked worktrees have no approval path" {
+    let s = demo(.{})
+    for status in [bprune.shared.WorktreeStatus.Cwd, .Locked, .InProgressGit, .NestedRepo, .Orphan] {
+        s.items[2] = tree("protected", 114, 48, status)
+        s.update(.Space)
+        assert s.asking is .None
+        s.update(.Accept)
+        s.update(.Enter)
+        assert s.jobs[2].status == .Idle
+    }
+}
+
+test "parent takes ownership of active and completed child bytes exactly once" {
+    for ms in [1000u64, 6000u64] {
+        let s = demo(.{})
+        s.update(.Move(1))
+        s.update(.Space)
+        s.tick(ms)
+        let before = s.totals()
+        let child = s.jobs[3].cleared
+        assert child > 0
+        s.update(.Move(-1))
+        s.update(.Space)
+        assert s.included(3) && s.jobs[3].status == .Idle
+        assert s.jobs[2].cleared == child && s.totals().reclaimed == before.reclaimed
+        assert s.totals().requested == before.requested + s.items[2].bytes - s.items[3].bytes
+        s.update(.Move(1))
+        s.update(.Space)
+        s.tick(6000)
+        assert s.totals().reclaimed == 82_600_000_000 && s.totals().done == 3
+    }
+}

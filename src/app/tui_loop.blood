@@ -1,0 +1,156 @@
+namespace bprune.app
+
+// An idle demo has no deadline. With motion disabled the next frame is a job
+// completion, while input and terminal reports can still wake the host.
+priv fn deadline(s: bprune.features.prune.State, last: u64) -> u64 {
+    let totals = s.totals()
+    if totals.active == 0 { return 0 }
+    if !s.no_anim { return last + 65_000_000 }
+    let wait = std.u64.MAX
+    for i in 0..s.jobs.len() {
+        let job = s.jobs[i]
+        if job.status == .Deleting {
+            let bytes = (s.items[i].bytes - job.cleared).to_f64()
+            let ms = 1000.0 * bytes / (job.bytes_per_second * totals.share)
+            wait = std.num.min(wait, ms.to_u64() + 1)
+        }
+    }
+    last + wait * 1_000_000
+}
+
+// A single simulated clock drives all jobs. Park the producer between bursts
+// and close its control channel before joining, including on terminal loss.
+priv fn clock(control: std.sync.Channel<bool>, inbox: std.sync.Channel<bprune.features.prune.Msg>,
+              waker: terminal.Waker) needs { terminal.TermWakeSys } {
+    let active = false
+    let last = 0u64
+    while true {
+        if !active {
+            active = control.recv() catch { std.sync.ChannelClosed {} => return }
+            last = std.perf.now_ns()
+            continue
+        }
+        match control.recv_timeout(65_000_000) {
+            .Ok(on) => active = on,
+            .Err(.Closed) => return,
+            .Err(.Timeout) => {
+                let ms = (std.perf.now_ns() - last) / 1_000_000
+                if inbox.try_send(.Tick(ms)).is_ok() {
+                    last += ms * 1_000_000
+                    let _ = waker.wake()
+                }
+            },
+        }
+    }
+}
+
+priv fn run(options: Options) -> u8 needs {
+    std.tasks.Tasks, terminal.TermWakeSys,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env,
+} {
+    let cfg = tui.RunConfig { title: "bprune" }
+    let caps = terminal.caps_from_env()
+    if options.ascii { caps.glyphs = .Ascii; caps.glyph_override = true }
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    if !wake.is_open() { return 2 }
+    let inbox = std.sync.Channel.new<bprune.features.prune.Msg>(16)
+    defer std.sync.Channel.release(inbox)
+    let control = std.sync.Channel.new<bool>(2)
+    defer std.sync.Channel.release(control)
+    if options.no_anim || std.tasks.Tasks.width() == 1 {
+        return session(options, cfg, caps, wake, inbox, control, false)
+    }
+    let waker = wake.waker()
+    scope {
+        let producer = fork { clock(control, inbox, waker) }
+        let result = session(options, cfg, caps, wake, inbox, control, true)
+        control.close()
+        std.tasks.Task.join_ok(move producer)
+        result
+    }
+}
+
+priv fn session(options: Options, cfg: tui.RunConfig, caps: terminal.Caps, wake: terminal.WakeChannel,
+                inbox: std.sync.Channel<bprune.features.prune.Msg>, control: std.sync.Channel<bool>,
+                threaded: bool) -> u8 needs {
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env,
+} {
+    let host = tui.open_host(cfg)
+    defer { let _ = host.close() }
+    if !host.is_tty() { return 2 }
+    let size = host.size()
+    let rt = tui.Runtime.new<bprune.features.prune.Msg>(size.ws_col, size.ws_row, .Dark, caps, cfg)
+    let state = bprune.features.prune.demo(.{
+        scope: options.scope, dry_run: options.dry_run,
+        older_hours: options.older_hours, no_anim: options.no_anim,
+    })
+    let scratch: [u8; 4096] = [0; 4096]
+    let events = Vec.with_capacity<terminal.Event>(64)
+    let last = host.now()
+    let ticking = false
+    while host.is_tty() {
+        while inbox.try_recv() is .Ok(msg) {
+            state.update(msg)
+            rt.mark_dirty()
+        }
+        if rt.is_dirty() {
+            bprune.pages.live.render(mut rt, mut state, host.now())
+            if !rt.flush(mut host) { return 2 }
+        }
+        let active = state.totals().active > 0
+        if threaded && active != ticking && control.try_send(active).is_ok() { ticking = active }
+        let next = if threaded { 0u64 } else { deadline(state, last) }
+        let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now() + 1_000_000 } else { next })
+        rt.compact_rx()
+        if rt.poll_host(mut host, wake, until, mut scratch) < 0 { return 2 }
+        let now = host.now()
+        events.clear()
+        rt.step_bytes(b"", now, mut events)
+        host.sync_input_deadline(rt.keys.deadline)
+        // Account for elapsed work before a key can start another job.
+        if next != 0 && (now >= next || !events.is_empty()) {
+            let ms = (now - last) / 1_000_000
+            if ms > 0 {
+                state.update(.Tick(ms))
+                rt.mark_dirty()
+                last += ms * 1_000_000
+            }
+        } else if next == 0 { last = now }
+        for ev in events {
+            if bprune.pages.live.route(mut rt, mut state, ev) { return 0 }
+        }
+    }
+    2
+}
+
+pub fn start() -> u8 needs {
+    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys,
+} {
+    let options = parse(std.os.args()) catch {
+        Error.Invalid(message) => {
+            std.sys.Stdio.eprintln("bprune: ${terminal.sanitize_visible(message)}. Try --help.")
+            return 2
+        },
+    }
+    if options.help || options.llms {
+        std.sys.Stdio.write_out(if options.llms { MANIFEST } else { HELP }) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bprune: cannot write help")
+                return 2
+            },
+        }
+        return 0
+    }
+    if !options.demo {
+        std.sys.Stdio.eprintln("bprune: scanning is unavailable in this build. Try --demo or --help.")
+        return 2
+    }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.eprintln("bprune: --demo requires an interactive terminal.")
+        return 2
+    }
+    let result = run(options)
+    if result != 0 { std.sys.Stdio.eprintln("bprune: terminal session failed.") }
+    result
+}

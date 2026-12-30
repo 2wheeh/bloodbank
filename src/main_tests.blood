@@ -1,5 +1,0 @@
-namespace bprune
-
-test "banner returns app name" {
-    assert banner() == "bprune"
-}

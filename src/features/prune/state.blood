@@ -1,0 +1,219 @@
+namespace bprune.features.prune
+
+@derive(Copy)
+pub enum Msg {
+    Move(i64), Scope(bool), Sort, Age, Search, Escape, Space, Accept, Enter,
+    Type(std.text.Char), Backspace, Tick(u64),
+    Select(bprune.shared.Scope), Pick(u64), Order(bprune.shared.SortOrder),
+}
+
+pub struct State {
+    items: Vec<bprune.shared.Candidate>,
+    jobs: Vec<bprune.shared.DeleteJob>,
+    visible: Vec<u64> = [],
+    scope: bprune.shared.Scope = .All,
+    order: bprune.shared.SortOrder = .Size,
+    older_hours: u64 = 0,
+    cursor: u64 = 0,
+    first: u64 = 0,
+    asking: Option<u64> = .None,
+    editing: bool = false,
+    query: str = "",
+    dry_run: bool = false,
+    scanning: bool = false,
+    no_anim: bool = false,
+    capacity: u64 = 0,
+    disk: bprune.shared.DiskStats = .{ free: 38_600_000_000, total: 926_000_000_000 },
+    elapsed_ms: u64 = 0,
+    energy: f64 = 0.0,
+    wave_phase: f64 = 0.0,
+    drip_phase: f64 = 0.0,
+}
+
+fn State.reset(mut s: State) {
+    s.asking = .None
+    s.first = 0
+    s.cursor = 0
+    let query = std.text.lower(s.query)
+    let ids = Vec.new<u64>()
+    for i in 0..s.items.len() {
+        let c = s.items[i]
+        if c.age_hours < s.older_hours { continue }
+        if s.scope == .Worktrees && c.kind is .Build(_) { continue }
+        if s.scope == .Build && c.kind is .Worktree { continue }
+        if !query.is_empty() && !std.text.lower("${c.root}${c.name} ${c.badge()}").contains(query) { continue }
+        ids.push(i)
+    }
+    ids.sort_by { a, b =>
+        let x = s.items[a]
+        let y = s.items[b]
+        let order = if s.order == .Age { y.age_hours.cmp(x.age_hours) } else { y.bytes.cmp(x.bytes) }
+        if order is .Equal { a.cmp(b) } else { order }
+    }
+    s.visible = move ids
+}
+
+pub fn State.fit(mut s: State, height: u64) {
+    let n = s.visible.len()
+    let h = std.num.max(height, 1u64)
+    if s.cursor < s.first { s.first = s.cursor }
+    if s.cursor >= s.first + h { s.first = s.cursor + 1 - h }
+    if s.first + h > n { s.first = if n > h { n - h } else { 0 } }
+}
+
+pub fn State.included(s: State, id: u64) -> bool {
+    if s.items[id].parent is .Some(p) { return s.jobs[p].status != .Idle }
+    false
+}
+
+pub fn State.available(s: State, id: u64) -> bool {
+    s.jobs[id].status == .Idle && !s.included(id) && s.items[id].tier() != .Blocked
+}
+
+fn State.start(mut s: State, id: u64, initial: u64) {
+    if !s.available(id) { return }
+    // Only one job owns any allocation, even when the child finished first.
+    let cleared = initial
+    for i in 0..s.items.len() {
+        if s.items[i].parent == .Some(id) {
+            cleared += s.jobs[i].cleared
+            s.jobs[i] = bprune.shared.DeleteJob {}
+        }
+    }
+    let remaining = (s.items[id].bytes - cleared).to_f64()
+    let duration = 3.0 + 1.9 * (1.0 - std.f64.exp(-remaining / 5_500_000_000.0))
+    s.jobs[id] = bprune.shared.DeleteJob {
+        status: if remaining == 0.0 { .Done } else { .Deleting },
+        cleared, bytes_per_second: remaining / duration,
+    }
+}
+
+priv fn State.act(mut s: State, approve: bool) {
+    if s.visible.is_empty() { return }
+    let id = s.visible[s.cursor]
+    if !s.available(id) { return }
+    if approve {
+        if s.asking != .Some(id) { return }
+        s.asking = .None
+    } else if s.items[id].tier() == .Confirm {
+        s.asking = .Some(id)
+        return
+    }
+    s.start(id, 0)
+}
+
+pub fn State.update(mut s: State, msg: Msg) {
+    match msg {
+        .Tick(ms) => s.tick(ms),
+        .Select(scope) => { s.scope = scope; s.editing = false; s.reset() },
+        .Order(order) => { s.order = order; s.editing = false; s.reset() },
+        .Pick(id) => {
+            if s.editing { return }
+            for i in 0..s.visible.len() {
+                if s.visible[i] == id {
+                    s.cursor = i
+                    s.asking = .None
+                    s.act(false)
+                    break
+                }
+            }
+        },
+        .Scope(back) => {
+            s.editing = false
+            s.scope = match s.scope {
+                .All => if back { .Build } else { .Worktrees },
+                .Worktrees => if back { .All } else { .Build },
+                .Build => if back { .Worktrees } else { .All },
+            }
+            s.reset()
+        },
+        .Escape => {
+            if s.asking is .Some(_) { s.asking = .None; return }
+            if !s.editing { s.older_hours = 0 }
+            s.editing = false
+            s.query = ""
+            s.reset()
+        },
+        .Enter if s.editing => { s.editing = false; s.reset() },
+        .Type(ch) if s.editing => { s.query.push_char(ch); s.reset() },
+        .Backspace if s.editing && !s.query.is_empty() => {
+            s.query = s.query[0..s.query.floor_char_boundary(s.query.len() - 1)].clone()
+            s.reset()
+        },
+        _ if s.editing => (),
+        .Move(delta) => {
+            s.asking = .None
+            if !s.visible.is_empty() {
+                s.cursor = std.num.clamp(s.cursor.to_i64() + delta, 0i64, s.visible.len().to_i64() - 1).to_u64()
+            }
+        },
+        .Sort => { s.order = if s.order == .Age { .Size } else { .Age }; s.reset() },
+        .Age => {
+            s.older_hours = match s.older_hours {
+                0 => 336, 336 => 720, 720 => 2160, _ => 0,
+            }
+            s.reset()
+        },
+        .Search => { s.asking = .None; s.editing = true },
+        .Space => s.act(false),
+        .Accept | .Enter => s.act(true),
+        .Type(_) | .Backspace => (),
+    }
+}
+
+@derive(Copy)
+pub struct Totals {
+    active: u64 = 0, done: u64 = 0, worktrees: u64 = 0,
+    requested: u64 = 0, reclaimed: u64 = 0,
+    rate: f64 = 0.0, share: f64 = 1.0,
+}
+
+pub fn State.totals(s: State) -> Totals {
+    let t = Totals {}
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        match j.status {
+            .Idle | .Failed => continue,
+            .Deleting => { t.active += 1; t.rate += j.bytes_per_second },
+            .Done => {
+                t.done += 1
+                if s.items[i].kind is .Worktree { t.worktrees += 1 }
+            },
+        }
+        t.requested += s.items[i].bytes
+        t.reclaimed += j.cleared
+    }
+    if t.rate > 12_000_000_000.0 {
+        t.share = 12_000_000_000.0 / t.rate
+        t.rate = 12_000_000_000.0
+    }
+    t
+}
+
+pub fn State.tick(mut s: State, dt_ms: u64) {
+    let t = s.totals()
+    if t.active == 0 { return }
+    let dt = dt_ms.to_f64() / 1000.0
+    s.elapsed_ms += dt_ms
+    for i in 0..s.jobs.len() {
+        let job = s.jobs[i]
+        if job.status != .Deleting { continue }
+        let delta = (dt * t.share * job.bytes_per_second).to_u64()
+        let size = s.items[i].bytes
+        if delta >= size - job.cleared {
+            s.jobs[i] = bprune.shared.DeleteJob { status: .Done, cleared: size }
+        } else {
+            s.jobs[i] = bprune.shared.DeleteJob { cleared: job.cleared + delta, ..job }
+        }
+    }
+    let now = s.totals()
+    // Host samples exclude blocks that remain shared on disk.
+    s.disk.free = 38_600_000_000 + now.reclaimed * 952 / 1000
+    if s.no_anim || now.active == 0 { s.energy = 0.0; return }
+    let workers = std.num.min(now.active, 3u64).to_f64()
+    s.energy += (workers - s.energy) * (1.0 - std.f64.exp(-dt * 8.0))
+    let wave = s.wave_phase + dt * s.energy * 0.45
+    let drip = s.drip_phase + dt * s.energy * 1.05
+    s.wave_phase = wave - std.f64.floor(wave)
+    s.drip_phase = drip - std.f64.floor(drip)
+}

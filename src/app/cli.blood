@@ -1,0 +1,131 @@
+namespace bprune.app
+
+pub const HELP: str = r#"Usage: bprune --demo [options]
+
+Simulate parallel cleanup in a terminal. No files are scanned or deleted.
+  --scope all|worktrees|build    Initial tab
+  --older DURATION              Minimum age (14d, 30d, 3M, 1y)
+  --dry-run                     Show the dry-run indicator
+  --no-anim                     Disable motion
+  --ascii                       Use ASCII glyphs
+  --llms                        Print the Markdown command manifest
+  -h, --help                    Show help
+
+Space deletes a simulated item. Confirm prompts with y or Enter.
+Tab changes scope, / searches, Esc cancels, q quits.
+
+Reserved for scanning and batch mode (unavailable in this build)
+  --root PATH (repeatable)      --ignore PATH (repeatable)
+  --worktrees-dir PATH          --no-default-worktrees
+  --yes                         --full-output
+  --format toon|json|jsonl       --json (shorthand for --format json)
+"#
+
+pub const MANIFEST: str = r#"# bprune
+
+## Commands
+- `bprune --demo` runs a simulated cleanup in a TTY. It never reads or deletes project files.
+- `--scope all|worktrees|build` selects the tab. `--older N[h|d|w|M|y]` sets the minimum age. Use a positive integer. Months count as 30 days and years as 365.
+- `--dry-run` shows the preview label. `--no-anim` disables motion. `--ascii` selects ASCII glyphs.
+- `--help` or `-h` prints usage. `--llms` prints this manifest.
+
+## Reserved for scanning and batch output
+This build has no scanner or batch execution. These flags are parsed only.
+- `--root PATH` and `--ignore PATH` are repeatable. `--worktrees-dir PATH` and `--no-default-worktrees` control worktree discovery.
+- `--dry-run` previews candidates. `--yes` applies only to Tier 1.
+- `--format toon|json|jsonl` defaults to `toon`. `--json` means `--format json`. `--full-output` includes the `{ ok, data, meta }` envelope.
+
+## Input rules
+- Tier 1. Space immediately starts a build or a clean merged worktree with only recognized build artifacts ignored.
+- Tier 2. Clean non-merged, unmerged, dirty or unknown ignored files require Space then y or Enter. Moving or Esc cancels. Repeating Space never confirms.
+- Blocked. Current directory, locked, Git operation in progress, nested repository or orphan. No override.
+
+## Exit codes
+- 0 for success, help or this manifest.
+- 1 reserved for partial cleanup failures.
+- 2 for invalid arguments, unavailable scanning or terminal errors.
+"#
+
+@derive(Copy, Eq)
+pub enum Format { Toon, Json, Jsonl }
+
+pub struct Options {
+    demo: bool = false,
+    help: bool = false,
+    dry_run: bool = false,
+    yes: bool = false,
+    format: Format = .Toon,
+    full_output: bool = false,
+    llms: bool = false,
+    roots: Vec<str> = [],
+    worktrees_dir: Option<str> = .None,
+    no_default_worktrees: bool = false,
+    scope: bprune.shared.Scope = .All,
+    older_hours: u64 = 0,
+    ignore: Vec<str> = [],
+    no_anim: bool = false,
+    ascii: bool = false,
+}
+
+pub enum Error { Invalid { message: str } }
+
+pub fn duration_hours(value: str) -> u64 fails { Error } {
+    let unit = if value.ends_with("h") { 1u64 }
+        else if value.ends_with("d") { 24u64 }
+        else if value.ends_with("w") { 168u64 }
+        else if value.ends_with("M") { 720u64 }
+        else if value.ends_with("y") { 8760u64 }
+        else { fail .Invalid("expected a duration such as 14d, 3M or 1y") }
+    let digits = value[0..value.len() - 1]
+    let n = std.num.parse_u64(digits) catch { _ => fail .Invalid("expected a positive integer before the duration unit") }
+    if n == 0 || n > std.u64.MAX / unit { fail .Invalid("duration out of range") }
+    n * unit
+}
+
+pub fn parse(args: [str]) -> Options fails { Error } {
+    let o = Options {}
+    let i = 0u64
+    while i < args.len {
+        let flag = args[i]
+        i += 1
+        match flag {
+            "--help" | "-h" => o.help = true,
+            "--demo" => o.demo = true,
+            "--dry-run" => o.dry_run = true,
+            "--yes" => o.yes = true,
+            "--json" => o.format = .Json,
+            "--full-output" => o.full_output = true,
+            "--llms" => o.llms = true,
+            "--no-default-worktrees" => o.no_default_worktrees = true,
+            "--no-anim" => o.no_anim = true,
+            "--ascii" => o.ascii = true,
+            "--root" | "--ignore" | "--worktrees-dir" | "--scope" | "--older" | "--format" => {
+                if i == args.len || args[i].is_empty() || args[i].starts_with("-") {
+                    fail .Invalid("$flag requires a value")
+                }
+                let value = args[i]
+                i += 1
+                match flag {
+                    "--root" => o.roots.push(value.clone()),
+                    "--ignore" => o.ignore.push(value.clone()),
+                    "--worktrees-dir" => o.worktrees_dir = .Some(value.clone()),
+                    "--older" => o.older_hours = duration_hours(value)?,
+                    "--format" => o.format = match value {
+                        "toon" => .Toon,
+                        "json" => .Json,
+                        "jsonl" => .Jsonl,
+                        _ => fail .Invalid("--format expects toon, json or jsonl"),
+                    },
+                    _ => o.scope = match value {
+                        "all" => .All,
+                        "worktrees" => .Worktrees,
+                        "build" => .Build,
+                        _ => fail .Invalid("--scope expects all, worktrees or build"),
+                    },
+                }
+            },
+            _ => fail .Invalid("unknown argument '$flag'"),
+        }
+    }
+    o
+}

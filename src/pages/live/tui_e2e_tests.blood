@@ -1,0 +1,104 @@
+namespace bprune.pages.live
+
+priv fn frame(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State) {
+    render(mut a.rt, mut s, a.now_ns)
+    assert tui.lint_layout(a.rt.view.decl, a.rt.laid).is_empty()
+}
+
+priv fn input(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, bytes: [u8]) {
+    for ev in a.feed_bytes(bytes) {
+        assert !route(mut a.rt, mut s, ev)
+    }
+    frame(mut a, mut s)
+}
+
+priv fn advance(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, ms: u64) {
+    a.tick(ms * 1_000_000)
+    s.tick(ms)
+    frame(mut a, mut s)
+}
+
+test "live screen keeps one cursor column, routes scope before focus and filters in place" {
+    for (cols, rows) in [(140u16,40u16), (112,32), (80,24)] {
+        let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
+        let s = bprune.features.prune.demo(.{})
+        frame(mut a, mut s)
+        let l = layout(cols, rows, false)
+        assert !a.contains("LIVE") && a.contains("[All]") && a.contains("-- 71.2 GB")
+        assert a.contains("+56.2 GB") && a.contains(">>>") && a.row(6).contains("done")
+        for i in 0..l.count {
+            let mark = terminal.cell_text(a.rt.grid, 3, 6 + i*l.stride.to_u64())
+            assert mark == if i == 2 { "❯" } else { " " }
+        }
+        let dim = terminal.cell_style(a.rt.grid, 5, 6).fg
+        assert dim == terminal.hex_color(0x788e9f)
+        input(mut a, mut s, b"\t")
+        assert a.contains("[Worktrees]") && !a.contains("forge/target")
+        input(mut a, mut s, b"\t")
+        assert a.contains("[Build]") && !a.contains("[merged]")
+        input(mut a, mut s, b"/\x1b[Z")
+        assert a.contains("[Worktrees]") && !s.editing
+        input(mut a, mut s, b"/dirty")
+        assert a.contains("[Enter] Apply") && a.contains("[dirty]") && s.visible.len() == 1
+        input(mut a, mut s, b"\r  ")
+        assert a.contains("Delete? [y/Enter]") && a.contains("[Esc] Cancel")
+        input(mut a, mut s, b"y")
+        assert a.contains("2 active") && !a.contains("Delete?")
+        input(mut a, mut s, b"/")
+        input(mut a, mut s, b"\x1b")
+        advance(mut a, mut s, 100)
+        input(mut a, mut s, b"\x1b[Zsa")
+        assert a.contains("[All]") && a.contains("Age ↓") && a.contains("14d+")
+        input(mut a, mut s, b"aa")
+        assert a.contains("90d+")
+        input(mut a, mut s, b"as")
+        advance(mut a, mut s, 6000)
+        assert a.contains("Size ↓") && a.contains("3 done") && !a.contains(">>>")
+        assert a.row(6 + l.stride.to_u64()).contains("done")
+        assert terminal.cell_style(a.rt.grid, 5, 6 + l.stride.to_u64()).fg == dim
+    }
+}
+
+priv fn sprite(a: tui.TestApp<bprune.features.prune.Msg>) -> str {
+    let .Some(area) = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")) else { return "" }
+    let text = ""
+    for y in area.y.to_u64()..area.bottom() {
+        for x in area.x.to_u64()..area.right() {
+            text.push(terminal.cell_text(a.rt.grid, x, y))
+        }
+    }
+    text
+}
+
+test "canvas follows the worker clock, settles at idle and respects glyph and motion settings" {
+    for glyphs in [terminal.Glyphs.Octant, .Block, .Ascii] {
+        let a = tui.TestApp.new<bprune.features.prune.Msg>(112, 32)
+        a.rt.grid.glyphs = glyphs
+        let s = bprune.features.prune.demo(.{})
+        frame(mut a, mut s)
+        let first = sprite(a)
+        assert !first.trim().is_empty()
+        for ch in first.chars() {
+            if glyphs == .Ascii { assert ch < 128 }
+            if glyphs == .Block { assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f) }
+        }
+        advance(mut a, mut s, 250)
+        assert s.energy == 1.0 && s.wave_phase > 0.1 && s.drip_phase > 0.25
+        input(mut a, mut s, b" jjj ")
+        advance(mut a, mut s, 350)
+        assert s.totals().active == 3 && s.energy > 2.8 && sprite(a) != first
+        advance(mut a, mut s, 6000)
+        let idle = sprite(a)
+        assert s.energy == 0.0 && !a.contains("active") && a.contains("1 worktree")
+        advance(mut a, mut s, 500)
+        assert sprite(a) == idle && s.totals().requested == s.totals().reclaimed
+    }
+    let mono = tui.TestApp.new_mono<bprune.features.prune.Msg>(80, 24)
+    let still = bprune.features.prune.demo(.{ no_anim: true, dry_run: true })
+    advance(mut mono, mut still, 500)
+    assert still.energy == 0.0 && still.wave_phase == 0.0 && still.drip_phase == 0.0
+    assert mono.contains("DRY RUN") && !sprite(mono).trim().is_empty()
+    mono.resize(70, 20)
+    frame(mut mono, mut still)
+    assert sprite(mono).is_empty() && mono.contains("RECLAIMED")
+}

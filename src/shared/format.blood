@@ -1,0 +1,10 @@
+namespace bprune.shared
+
+pub fn gb(bytes: u64) -> str {
+    let n = (bytes + 50_000_000) / 100_000_000
+    "${n / 10}.${n % 10} GB"
+}
+
+pub fn age(hours: u64) -> str {
+    if hours % 24 == 0 { "${hours / 24}d" } else { "${hours}h" }
+}

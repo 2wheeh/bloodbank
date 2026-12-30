@@ -1,0 +1,315 @@
+namespace bprune.pages.live
+
+priv const BG: u32 = 0x0d151e
+priv const LINE: u32 = 0x344958
+priv const PAPER: u32 = 0xe6edf3
+priv const QUIET: u32 = 0x93aabd
+priv const CYAN: u32 = 0x84e0e4
+priv const RED: u32 = 0xff4564
+priv const AMBER: u32 = 0xf2b576
+priv const MUTED: u32 = 0x788e9f
+
+priv fn ink(hex: u32) -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(hex) }
+
+@derive(Copy)
+struct Layout {
+    ascii: bool, width: u16, panel: u16, bag_height: u16,
+    body: u16, stride: u16, count: u64,
+}
+
+fn layout(cols: u16, rows: u16, ascii: bool) -> Layout {
+    let (panel, bag_height) = if cols >= 140 && rows >= 40 { (50u16, 21u16) }
+        else if cols >= 112 && rows >= 32 { (34u16, 14u16) }
+        else if cols >= 80 && rows >= 24 { (26u16, 10u16) }
+        else { (0u16, 0u16) }
+    let reserved = if panel == 0 { 8u16 } else { 7u16 }
+    let body = std.num.max(rows, reserved + 6) - reserved
+    let stride = if rows >= 32 { 2u16 } else { 1u16 }
+    let width = std.num.max(cols, 40u16) - 2 - if panel == 0 { 0u16 } else { panel + 2 }
+    Layout { ascii, width, panel, bag_height, body, stride, count: ((body - 5) / stride).to_u64() }
+}
+
+priv fn meter(mut v: tui.View<bprune.features.prune.Msg>, value: u64, total: u64, color: u32, ascii: bool) {
+    let bars = (value * 16 + total / 2) / total
+    v.rich { mut v =>
+        v.span(std.text.repeat(if ascii { "#" } else { "▮" }, bars), foreground: ink(color))
+        v.span(std.text.repeat(if ascii { "-" } else { "▮" }, 16 - bars), foreground: ink(LINE), dim: true)
+    }
+}
+
+priv fn header(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    v.row(width: .Fill, height: .Fixed(3), align: .Center, gap: 1) { mut v =>
+        if l.ascii { v.text("+", foreground: ink(RED), bold: true) }
+        else { v.canvas("drop", width: .Fixed(3), height: .Fixed(2)) }
+        v.text("bprune", foreground: ink(CYAN), bold: true)
+        if s.scanning || s.dry_run {
+            v.text(if s.scanning { "SCANNING" } else { "DRY RUN" }, foreground: ink(AMBER))
+        }
+        v.text("", width: .Fill)
+        v.text("DISK FREE", foreground: ink(QUIET))
+        if l.panel > 0 || l.width >= 65 { meter(mut v, s.disk.free, s.disk.total, CYAN, l.ascii) }
+        v.text(bprune.shared.gb(s.disk.free), foreground: ink(PAPER))
+        if l.panel > 0 || l.width >= 48 {
+            v.text("/ ${s.disk.total / 1_000_000_000} GB", foreground: ink(QUIET))
+        }
+    }
+}
+
+priv fn tab(mut v: tui.View<bprune.features.prune.Msg>, name: str, scope: bprune.shared.Scope, selected: bool) {
+    v.text(if selected { "[$name]" } else { name.clone() }, foreground: ink(if selected { CYAN } else { QUIET }), bold: selected)
+    v.on_click(.Select(scope))
+}
+
+priv fn top(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bprune.features.prune.Msg>) {
+    let width = if right { l.panel } else { l.width }
+    let dash = if l.ascii { "-" } else { "─" }
+    let corner = if l.ascii { "+" } else { "┌" }
+    let end = if l.ascii { "+" } else { "┐" }
+    v.row(width: .Fill, height: .Fixed(1)) { mut v =>
+        let compact = right && width == 26
+        v.text(if compact { "$corner " } else { "$corner$dash " }, foreground: ink(LINE))
+        if right {
+            v.text("COLLECTION ", foreground: ink(CYAN), bold: true)
+            let target = if t.active > 0 { "-- ${bprune.shared.gb(t.requested)} " } else { "" }
+            let used = (if compact { 14u64 } else { 15u64 }) + target.len()
+            let rest = std.num.max(width.to_u64(), used) - used
+            if rest > 0 { v.text("${std.text.repeat(dash, rest-1)} ", foreground: ink(LINE)) }
+            v.text(target, foreground: ink(0xff8795))
+        } else {
+            tab(mut v, "All", .All, s.scope == .All)
+            v.text("  ")
+            tab(mut v, "Worktrees", .Worktrees, s.scope == .Worktrees)
+            v.text("  ")
+            tab(mut v, "Build", .Build, s.scope == .Build)
+            let n = s.visible.len()
+            let sep = if l.ascii { "-" } else { "–" }
+            let range = if n == 0 { "0 / 0" } else { "${s.first+1}$sep${std.num.min(s.first+l.count,n)} / $n" }
+            let used = 30 + range.str_width()
+            v.text(" ${std.text.repeat(dash, std.num.max(width.to_u64(), used) - used)} ", foreground: ink(LINE))
+            v.text("$range ", foreground: ink(QUIET))
+        }
+        v.text(end, foreground: ink(LINE))
+    }
+}
+
+priv fn rule(mut v: tui.View<bprune.features.prune.Msg>, width: u16) {
+    v.text(std.text.repeat("- ", (width.to_u64()-2)/2), foreground: ink(LINE), height: .Fixed(1))
+}
+
+priv fn columns(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    let arrow = if l.ascii { "v" } else { "↓" }
+    let size = s.order == .Size
+    v.row(width: .Fill, height: .Fixed(2), padding: .{ left: 3, right: 1 }, gap: 1) { mut v =>
+        v.text("Source", width: .Fill, foreground: ink(QUIET))
+        v.text(if size { "Size $arrow" } else { "Size" }, width: .Fixed(8), align: .End, foreground: ink(if size { CYAN } else { QUIET }))
+        v.on_click(.Order(.Size))
+        v.text(if size { "Age" } else { "Age $arrow" }, width: .Fixed(5), align: .End, foreground: ink(if size { QUIET } else { CYAN }))
+        v.on_click(.Order(.Age))
+    }
+}
+
+priv fn flow(s: bprune.features.prune.State, id: u64, mut v: tui.View<bprune.features.prune.Msg>) {
+    let phase = (s.elapsed_ms + id*105) / 225
+    v.rich(width: .Fixed(5), align: .End) { mut v =>
+        for i in 0u64..3 {
+            let bright = s.no_anim || (phase + 4 - i) % 4 < 2
+            v.span(">", foreground: ink(if bright { CYAN } else { 0x48747d }), bold: bright)
+        }
+    }
+}
+
+priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui.View<bprune.features.prune.Msg>) {
+    let id = s.visible[index]
+    let c = s.items[id]
+    let status = s.jobs[id].status
+    let focused = index == s.cursor
+    let ask = s.asking == .Some(id)
+    let done = status == .Done
+    let included = s.included(id)
+    let blocked = c.tier() == .Blocked
+    let nested = index > s.first && c.parent == .Some(s.visible[index-1])
+    let fg = if done { MUTED } else if included || blocked { 0x869cafu32 } else { PAPER }
+    let root = if done { MUTED } else if focused { 0xc5e1e4u32 } else { QUIET }
+    let bg = if ask { 0x362729u32 } else if focused { 0x16383du32 } else { BG }
+    let badge = if included { "included" } else if c.kind is .Worktree { "[${c.badge()}]" } else { "" }
+    let note = if done || included { fg } else if blocked && !focused { 0xa3b3c0u32 }
+        else if c.tier() == .Instant { 0x60debeu32 } else { AMBER }
+    let marker = if !focused { " " } else if l.ascii { ">" } else { "❯" }
+    v.row(width: .Fill, height: .Fixed(1), background: ink(bg), padding: .x(1), gap: 1) { mut v =>
+        v.text(marker, width: .Fixed(1), foreground: ink(if ask { AMBER } else { CYAN }))
+        v.row(width: .Fill, height: .Fixed(1)) { mut v =>
+            let prefix = if nested { if l.ascii { "+- " } else { "└─ " } }
+                else if l.width < 60 { "" } else { c.root.clone() }
+            let name = if nested { std.path.file_name(c.name) ?? c.name.clone() } else { c.name.clone() }
+            v.text_untrusted(prefix, foreground: ink(root))
+            v.text_untrusted(name, foreground: ink(fg), dim: done && v.color_depth() == .Mono)
+            if !badge.is_empty() { v.text(" $badge", foreground: ink(note)) }
+        }
+        if ask {
+            v.text("Delete? [y/Enter]", foreground: ink(0xff94a2), bold: true)
+            v.on_click(.Accept)
+        } else {
+            v.text(bprune.shared.gb(c.bytes), width: .Fixed(8), align: .End, foreground: ink(fg))
+            if status == .Deleting { flow(s, id, mut v) }
+            else {
+                let age = if done { "done" } else { bprune.shared.age(c.age_hours) }
+                v.text(age, width: .Fixed(5), align: .End, foreground: ink(if done { 0x60a89eu32 } else { root }))
+            }
+        }
+    }
+    v.on_click(.Pick(id))
+}
+
+priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    rule(mut v, l.width)
+    v.row(width: .Fill, height: .Fixed(2), gap: 1, padding: .x(1), justify: .SpaceBetween) { mut v =>
+        if s.editing {
+            let text = terminal.sanitize(s.query)
+            let pos = text.str_width().to_u32()
+            let limit = l.width.to_u32() - 7
+            v.text("/", foreground: ink(CYAN))
+            v.input_box("query", if text.is_empty() { "Search" } else { text.clone() },
+                foreground: ink(PAPER), placeholder_color: ink(QUIET), is_placeholder: text.is_empty(),
+                cursor_col: pos, scroll_x: std.num.max(pos, limit) - limit, height: .Fixed(1))
+        } else {
+            v.text("${t.done} done", foreground: ink(CYAN))
+            if s.older_hours > 0 {
+                let age = "${bprune.shared.age(s.older_hours)}+"
+                v.text(age, foreground: ink(CYAN))
+                v.on_click(.Age)
+            }
+            if !s.query.is_empty() {
+                v.text_untrusted("/${s.query}", width: .Fill, align: .End, cut: .Left, foreground: ink(CYAN))
+                v.on_click(.Escape)
+            } else {
+                let blocked = 0u64
+                for id in s.visible { if s.items[id].tier() == .Blocked { blocked += 1 } }
+                v.text("$blocked blocked", foreground: ink(QUIET))
+            }
+        }
+    }
+}
+
+priv fn sources(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    columns(s, l, mut v)
+    v.col(width: .Fill, height: .Fill, gap: (l.stride-1).to_u8()) { mut v =>
+        for index in s.first..std.num.min(s.first + l.count, s.visible.len()) {
+            source(s, l, index, mut v)
+        }
+        if s.visible.is_empty() { v.text("No matches", width: .Fill, align: .Center, foreground: ink(QUIET)) }
+    }
+    footer(s, t, l, mut v)
+}
+
+priv fn summary(t: bprune.features.prune.Totals, ascii: bool, mut v: tui.View<bprune.features.prune.Msg>) {
+    let dot = if ascii { " / " } else { " · " }
+    v.rich(width: .Fill, align: .Center, foreground: ink(QUIET)) { mut v =>
+        if t.active > 0 {
+            v.span("${t.active} active", foreground: ink(CYAN))
+            v.span("$dot${bprune.shared.gb(t.rate.to_u64())}/s")
+        } else {
+            let builds = t.done - t.worktrees
+            let w = if t.worktrees == 1 { "worktree" } else { "worktrees" }
+            let b = if builds == 1 { "build" } else { "builds" }
+            v.span("${t.worktrees} $w$dot$builds $b")
+        }
+    }
+}
+
+priv fn collection(t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
+        v.canvas("bag", width: .Fill, height: .Fixed(l.bag_height))
+        v.text("", height: .Fixed(1))
+        v.text("+${bprune.shared.gb(t.reclaimed)}", foreground: ink(RED), bold: true)
+        v.text("RECLAIMED", foreground: ink(QUIET))
+    }
+    rule(mut v, l.panel)
+    v.row(width: .Fill, height: .Fixed(2)) { mut v => summary(t, l.ascii, mut v) }
+}
+
+priv fn panel(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bprune.features.prune.Msg>) {
+    let width = if right { l.panel } else { l.width }
+    let bar = if l.ascii { "|" } else { "│" }
+    let side = "${std.text.repeat("$bar\n", l.body.to_u64()-1)}$bar"
+    v.col(width: .Fixed(width), height: .Fill) { mut v =>
+        top(s, t, l, right, mut v)
+        v.row(width: .Fill, height: .Fill) { mut v =>
+            v.text(side, width: .Fixed(1), height: .Fill, foreground: ink(LINE))
+            v.col(width: .Fill, height: .Fill) { mut v =>
+                if right { collection(t, l, mut v) }
+                else { sources(s, t, l, mut v) }
+            }
+            v.text(side, width: .Fixed(1), height: .Fill, foreground: ink(LINE))
+        }
+        let rule = std.text.repeat(if l.ascii { "-" } else { "─" }, width.to_u64() - 2)
+        v.text(if l.ascii { "+$rule+" } else { "└$rule┘" }, foreground: ink(LINE))
+    }
+}
+
+priv fn hint(mut v: tui.View<bprune.features.prune.Msg>, key: str, action: str, msg: bprune.features.prune.Msg) {
+    v.rich { mut v =>
+        v.span("[$key]", foreground: ink(CYAN))
+        v.span(" $action", foreground: ink(0xbdcbd7))
+    }
+    v.on_click(msg)
+}
+
+priv fn keys(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    v.row(width: .Fill, height: .Fixed(2), align: .Center, gap: 2) { mut v =>
+        if s.editing {
+            hint(mut v, "Enter", "Apply", .Enter)
+            hint(mut v, "Esc", "Clear", .Escape)
+        } else {
+            if l.panel == 0 && l.width < 68 {
+                v.text("[jk] [Tab] [s] [a] [/] ", foreground: ink(CYAN))
+            } else {
+                hint(mut v, if l.ascii { "jk" } else { "↑↓" }, "Move", .Move(1))
+                hint(mut v, "Tab", "Scope", .Scope(false))
+                hint(mut v, "s", "Sort", .Sort)
+                hint(mut v, "a", "Age", .Age)
+                hint(mut v, "/", "Search", .Search)
+            }
+            v.text("", width: .Fill)
+            if s.asking is .Some(_) { hint(mut v, "Esc", "Cancel", .Escape) }
+            else { hint(mut v, "Space", "Delete", .Space) }
+        }
+    }
+}
+
+fn draw(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    if v.width() < 42 || v.height() < 14 {
+        v.text("bprune - enlarge terminal", width: .Fill)
+        return
+    }
+    v.col(width: .Fill, height: .Fill, background: ink(BG), padding: .x(1)) { mut v =>
+        header(s, l, mut v)
+        v.row(width: .Fill, height: .Fill, gap: 2) { mut v =>
+            panel(s, t, l, false, mut v)
+            if l.panel > 0 { panel(s, t, l, true, mut v) }
+        }
+        if l.panel == 0 {
+            v.row(width: .Fill, height: .Fixed(1), gap: 1) { mut v =>
+                meter(mut v, t.reclaimed, s.capacity, RED, l.ascii)
+                v.text("+${bprune.shared.gb(t.reclaimed)} RECLAIMED", foreground: ink(RED))
+                if l.width >= 62 { summary(t, l.ascii, mut v) }
+            }
+        }
+        keys(s, l, mut v)
+    }
+}
+
+fn after_paint(s: bprune.features.prune.State, t: bprune.features.prune.Totals, mono: bool,
+               d: tui.engine.Decl, laid: tui.engine.Laid, mut g: terminal.Grid) {
+    tui.paint_canvas(d, laid, tui.ROOT_ID.child("bag"), mut g) { area, mut grid =>
+        bag(s, t, area, mut grid, mono)
+    }
+    tui.paint_canvas(d, laid, tui.ROOT_ID.child("drop"), mut g) { a, mut grid =>
+        let style = terminal.style_fg_bg(terminal.hex_color(0xec143c), terminal.hex_color(BG))
+        for i in 0u64..3 {
+            let x = a.x.to_u64()+i
+            let y = a.y.to_u64()
+            terminal.put_octant(mut grid, x, y, if i == 1 { 255 } else if i == 0 { 128 } else { 64 }, style)
+            terminal.put_octant(mut grid, x, y+1, if i == 1 { 255 } else if i == 0 { 47 } else { 31 }, style)
+        }
+    }
+}

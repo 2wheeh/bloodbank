@@ -1,0 +1,71 @@
+namespace bprune.shared
+
+@derive(Copy, Eq)
+pub enum BuildKind { NodeModules, CargoTarget, Next, Turbo, SwiftBuild, GradleBuild, GradleCache }
+
+@derive(Copy, Eq)
+pub enum CandidateKind { Worktree, Build { tool: BuildKind } }
+
+@derive(Copy, Eq)
+pub enum WorktreeStatus {
+    Merged, Clean, Unmerged, Dirty, UnknownIgnored,
+    Locked, InProgressGit, Cwd, NestedRepo, Orphan,
+}
+
+@derive(Copy, Eq)
+pub enum InputTier { Instant, Confirm, Blocked }
+
+@derive(Copy, Eq)
+pub enum Scope { All, Worktrees, Build }
+
+@derive(Copy, Eq)
+pub enum SortOrder { Size, Age }
+
+pub struct Candidate {
+    root: str,
+    name: str,
+    kind: CandidateKind,
+    status: WorktreeStatus = .Clean,
+    bytes: u64,
+    age_hours: u64,
+    // Stable index into the unfiltered inventory. Parent bytes include this allocation.
+    parent: Option<u64> = .None,
+}
+
+pub fn Candidate.tier(c: Candidate) -> InputTier {
+    if c.kind is .Build(_) { return .Instant }
+    match c.status {
+        .Merged => .Instant,
+        .Clean | .Unmerged | .Dirty | .UnknownIgnored => .Confirm,
+        .Locked | .InProgressGit | .Cwd | .NestedRepo | .Orphan => .Blocked,
+    }
+}
+
+pub fn Candidate.badge(c: Candidate) -> str {
+    if c.kind is .Build(_) { return "" }
+    match c.status {
+        .Merged => "merged",
+        .Clean => "clean",
+        .Unmerged => "unmerged",
+        .Dirty => "dirty",
+        .UnknownIgnored => ".env",
+        .Locked => "locked",
+        .InProgressGit => "rebasing",
+        .Cwd => "cwd",
+        .NestedRepo => "nested",
+        .Orphan => "orphan",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DeleteStatus { Idle, Deleting, Done, Failed }
+
+@derive(Copy)
+pub struct DeleteJob {
+    status: DeleteStatus = .Idle,
+    cleared: u64 = 0,
+    bytes_per_second: f64 = 0.0,
+}
+
+@derive(Copy)
+pub struct DiskStats { free: u64, total: u64 }

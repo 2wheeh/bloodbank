@@ -1,0 +1,96 @@
+namespace bprune.features.prune
+
+priv const TREES: str = "~/.t3/worktrees/"
+
+priv fn tree(name: str, size: u64, days: u64, status: bprune.shared.WorktreeStatus,
+             root: str = TREES) -> bprune.shared.Candidate {
+    bprune.shared.Candidate {
+        name: name.clone(), root: root.clone(), kind: .Worktree, status,
+        bytes: size * 100_000_000, age_hours: if days == 0 { 2 } else { days * 24 },
+    }
+}
+
+priv fn build(name: str, size: u64, days: u64, tool: bprune.shared.BuildKind,
+              parent: Option<u64> = .None) -> bprune.shared.Candidate {
+    bprune.shared.Candidate {
+        name: name.clone(), root: if parent is .Some(_) { TREES } else { "~/Projects/" },
+        kind: .Build(tool), bytes: size * 100_000_000, age_hours: days * 24, parent,
+    }
+}
+
+@derive(Copy)
+pub struct DemoOptions {
+    scope: bprune.shared.Scope = .All,
+    older_hours: u64 = 0,
+    dry_run: bool = false,
+    no_anim: bool = false,
+}
+
+// Sizes in tenths of a decimal GB, in stable discovery order.
+pub fn demo(options: DemoOptions) -> State {
+    let items: Vec<bprune.shared.Candidate> = [
+        build("forge/target", 496, 72, .CargoTarget),
+        build("web/node_modules", 216, 63, .NodeModules),
+        tree("app-auth", 114, 48, .Merged),
+        build("app-auth/target", 101, 48, .CargoTarget, .Some(2)),
+        tree("billing", 74, 0, .Dirty),
+        build("reader/.build", 47, 35, .SwiftBuild),
+        tree("sync-v2", 41, 5, .Unmerged),
+        build("android/build", 39, 32, .GradleBuild),
+        tree("cli-fix", 35, 18, .Locked),
+        build("docs/.next", 24, 28, .Next),
+        build("studio/.gradle", 18, 21, .GradleCache),
+        tree("api-keys", 17, 9, .UnknownIgnored),
+        build("shell/.turbo", 16, 6, .Turbo),
+        build("events/target", 16, 124, .CargoTarget),
+        build("ios/.build", 15, 1, .SwiftBuild),
+        build("store/node_modules", 15, 52, .NodeModules),
+        build("editor/.next", 14, 74, .Next),
+        tree("login-v3", 14, 31, .Cwd),
+        build("app/.gradle", 13, 108, .GradleCache),
+        build("client/build", 13, 51, .GradleBuild),
+        build("preview/node_modules", 12, 11, .NodeModules),
+        tree("infra", 12, 2, .InProgressGit),
+        build("cache/target", 12, 67, .CargoTarget),
+        build("mobile/.build", 12, 145, .SwiftBuild),
+        build("relay/target", 11, 33, .CargoTarget),
+        build("console/.next", 11, 16, .Next),
+        build("studio/build", 11, 21, .GradleBuild),
+        tree("metrics", 10, 48, .Merged),
+        build("sim/.build", 10, 3, .SwiftBuild),
+        build("sdk/target", 10, 8, .CargoTarget),
+        build("studio/node_modules", 10, 21, .NodeModules),
+        tree("parser", 9, 96, .Unmerged, "~/linked/"),
+        build("shop/.turbo", 9, 38, .Turbo),
+        build("mono/node_modules", 9, 14, .NodeModules),
+        build("agent/target", 8, 110, .CargoTarget),
+        build("portal/.next", 8, 2, .Next),
+        tree("toolbar", 8, 75, .Merged),
+        build("swift-ui/.build", 8, 28, .SwiftBuild),
+        build("kit/.gradle", 7, 106, .GradleCache),
+        build("desktop/build", 7, 17, .GradleBuild),
+        build("feeds/.next", 7, 5, .Next),
+        build("lab/node_modules", 6, 22, .NodeModules),
+        build("demo/.turbo", 6, 31, .Turbo),
+        tree("diff", 6, 12, .NestedRepo, "~/linked/"),
+        build("hub/target", 5, 83, .CargoTarget),
+        build("docs/.turbo", 5, 28, .Turbo),
+        build("icons/node_modules", 4, 53, .NodeModules),
+        build("sync/build", 3, 4, .GradleBuild),
+    ]
+    let s = State {
+        jobs: Vec.filled(items.len(), bprune.shared.DeleteJob {}), items: move items,
+        scope: options.scope, older_hours: options.older_hours,
+        dry_run: options.dry_run, no_anim: options.no_anim,
+    }
+    for c in s.items {
+        if c.parent is .None && c.tier() != .Blocked { s.capacity += c.bytes }
+    }
+    s.reset()
+    if s.scope == .All && s.older_hours == 0 { s.cursor = 2 }
+    s.start(0, s.items[0].bytes)
+    s.start(1, 6_600_000_000)
+    s.tick(0)
+    if !s.no_anim { s.energy = 1.0 }
+    s
+}
