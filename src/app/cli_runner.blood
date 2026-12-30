@@ -1,0 +1,193 @@
+namespace bprune.app
+
+priv const VERSION: str = "0.1.0"
+
+@derive(Copy, std.Json)
+priv struct Disk { free_bytes: u64, total_bytes: u64 }
+@derive(Copy, std.Json)
+priv struct Summary { candidates: u64, reclaimable_bytes: u64 }
+@derive(std.Json)
+priv struct Item { path: str, kind: str, state: str, size_bytes: u64, age_hours: u64 }
+@derive(std.Json)
+priv struct Next { command: str, description: str }
+@derive(std.Json)
+priv struct Data { mode: str, disk: Disk, summary: Summary, items: Vec<Item>, next: Vec<Next> }
+@derive(std.Json)
+priv struct Problem { code: str, message: str }
+
+priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
+    // Keep suggested previews confined to the same roots and exclusions.
+    let command = "bprune --dry-run"
+    for root in o.roots { command.push(" --root=${std.os.shell_quote(root)}") }
+    for skip in o.ignore { command.push(" --ignore=${std.os.shell_quote(skip)}") }
+    if o.no_default_worktrees { command.push(" --no-default-worktrees") }
+    if o.worktrees_dir is .Some(path) { command.push(" --worktrees-dir=${std.os.shell_quote(path)}") }
+    let items = Vec.new<Item>()
+    let bytes = 0u64
+    for c in report.items {
+        bytes = bytes.saturating_add(c.bytes)
+        items.push(.{ path: "${c.root}${c.name}", kind: c.name.clone(), state: "ready", size_bytes: c.bytes, age_hours: c.age_hours })
+    }
+    Data {
+        mode: "dry-run", disk: .{ free_bytes: report.disk.free, total_bytes: report.disk.total },
+        summary: .{ candidates: items.len(), reclaimable_bytes: bytes }, items: move items,
+        next: [
+            .{ command: "$command --older 30d", description: "Preview builds inactive for 30 days" },
+            .{ command: "$command --json", description: "Inspect build candidates as JSON" },
+        ],
+    }
+}
+
+priv fn cell(value: str) -> str {
+    if value.is_empty() || value.trim() != value { return std.json.encode(value) }
+    for ch in value.chars() {
+        if ch < 32 || ch is ',' | '"' | '\\' | ':' | '[' | ']' | '{' | '}' { return std.json.encode(value) }
+    }
+    value.clone()
+}
+
+priv fn toon(data: Data) -> str {
+    let out = "mode: ${data.mode}\ndisk:\n  free_bytes: ${data.disk.free_bytes}\n  total_bytes: ${data.disk.total_bytes}\n"
+    out.push("summary:\n  candidates: ${data.summary.candidates}\n  reclaimable_bytes: ${data.summary.reclaimable_bytes}\n")
+    out.push("items[${data.items.len()}]{path,kind,state,size_bytes,age_hours}:\n")
+    for i in data.items {
+        out.push("  ${cell(i.path)},${i.kind},${i.state},${i.size_bytes},${i.age_hours}\n")
+    }
+    out.push("next[${data.next.len()}]{command,description}:\n")
+    for n in data.next { out.push("  ${cell(n.command)},${cell(n.description)}\n") }
+    out
+}
+
+priv fn wrap(o: Options, body: str, ok: bool) -> str {
+    if !o.full_output { return body.clone() }
+    let mode = if ok { "dry-run" } else { "error" }
+    if o.format == .Toon {
+        let out = "ok: $ok\ndata:\n"
+        for line in body.lines() { out.push("  $line\n") }
+        out.push("meta:\n  version: $VERSION\n  mode: $mode\n  format: toon\n")
+        return out
+    }
+    let format = if o.format == .Json { "json" } else { "jsonl" }
+    "{\"ok\":$ok,\"data\":$body,\"meta\":{\"version\":\"$VERSION\",\"mode\":\"$mode\",\"format\":\"$format\"}}"
+}
+
+priv fn record(o: Options, tag: str, object: str) -> str {
+    let body = "{\"type\":\"$tag\",${object[1..object.len()]}"
+    "${wrap(o, body, tag != "error")}\n"
+}
+
+priv fn render(o: Options, data: Data) -> str {
+    match o.format {
+        .Toon => wrap(o, toon(data), true),
+        .Json => "${wrap(o, std.json.encode(data), true)}\n",
+        .Jsonl => {
+            let summary = "{\"mode\":\"dry-run\",\"disk\":${std.json.encode(data.disk)},\"summary\":${std.json.encode(data.summary)}}"
+            let out = record(o, "summary", summary)
+            for item in data.items { out.push(record(o, "item", std.json.encode(item))) }
+            for n in data.next { out.push(record(o, "next", std.json.encode(n))) }
+            out
+        },
+    }
+}
+
+priv fn write(text: str, status: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out_no_sigpipe(text) catch { std.sys.IoError { .. } => return 2 }
+    status
+}
+
+priv fn problem(o: Options, code: str, message: str) -> u8 needs { std.sys.Stdio } {
+    let error = Problem { code: code.clone(), message: message.clone() }
+    let text = match o.format {
+        .Toon => wrap(o, "code: $code\nmessage: ${cell(message)}\n", false),
+        .Json => "${wrap(o, std.json.encode(error), false)}\n",
+        .Jsonl => record(o, "error", std.json.encode(error)),
+    }
+    write(text, 2)
+}
+
+// Preserve the requested error format even when parsing stopped at an earlier flag.
+priv fn error_options(args: [str]) -> Options {
+    let o = Options {}
+    for i in 0..args.len {
+        let flag = args[i]
+        if flag == "--full-output" { o.full_output = true }
+        if flag == "--json" || flag == "--format=json" { o.format = .Json }
+        if flag == "--format=jsonl" { o.format = .Jsonl }
+        if flag == "--format=toon" { o.format = .Toon }
+        if flag == "--format" && i + 1 < args.len {
+            if args[i+1] == "json" { o.format = .Json }
+            if args[i+1] == "jsonl" { o.format = .Jsonl }
+            if args[i+1] == "toon" { o.format = .Toon }
+        }
+    }
+    o
+}
+
+// Only build outputs are collected here. Classifying worktrees themselves
+// belongs to the later worktree scanner.
+priv fn worktrees_dir(o: Options) -> Option<str> needs { std.sys.Env } {
+    if o.worktrees_dir.is_some() { return o.worktrees_dir.clone() }
+    if o.no_default_worktrees { return .None }
+    if std.sys.Env.var("BPRUNE_WORKTREES_DIR") is .Some(path) && !path.is_empty() { return .Some(path) }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    if home.is_empty() { return .None }
+    .Some(std.path.join(home, ".t3/worktrees"))
+}
+
+priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan.Plan needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let plan = bprune.features.scan.Plan {
+        // Interactive filters can be changed after discovery.
+        roots: [], cwd: cwd.clone(), builds: interactive || o.scope != .Worktrees,
+        older_hours: if interactive { 0 } else { o.older_hours },
+    }
+    let roots: Vec<str> = if o.roots.is_empty() { [cwd.clone()] } else { o.roots.clone() }
+    if plan.builds && worktrees_dir(o) is .Some(extra) {
+        if o.worktrees_dir.is_some() || (std.sys.Fs.exists(std.path.join(cwd, extra)) ?? false) {
+            roots.push(move extra)
+        }
+    }
+    for input in roots {
+        let path = std.sys.Fs.resolve(std.path.join(cwd, input)) catch { std.sys.IoError { .. } => fail .Invalid("cannot resolve root '$input'") }
+        let stat = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => fail .Invalid("cannot access root '$input'") }
+        if stat.kind != .Dir { fail .Invalid("root is not a directory '$input'") }
+        if plan.roots.contains(path) { continue }
+        for skip in o.ignore {
+            let resolved = std.sys.Fs.resolve(std.path.join(path, skip)) catch { std.sys.IoError { .. } => fail .Invalid("cannot resolve exclusion '$skip'") }
+            plan.ignore.push(move resolved)
+        }
+        plan.roots.push(move path)
+    }
+    plan
+}
+
+fn execute(args: [str], cwd: str) -> u8 needs {
+    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+} {
+    let o = parse(args) catch { Error.Invalid(message) => return problem(error_options(args), "invalid_args", message) }
+    if o.help || o.llms { return write(if o.llms { MANIFEST } else { HELP }, 0) }
+    if o.yes { return problem(o, "deletion_unavailable", "Deletion is unavailable. Use --dry-run to preview.") }
+    let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    if o.demo {
+        if !tty { return problem(o, "tty_required", "--demo requires an interactive terminal") }
+        return run(o, .None)
+    }
+    let interactive = tty && !o.dry_run && !o.batch
+    let plan = prepare(o, cwd, interactive) catch { Error.Invalid(message) => return problem(o, "invalid_root", message) }
+    if !interactive {
+        let report = bprune.features.scan.scan(plan)
+        return write(render(o, preview(o, report)), 0)
+    }
+    run(o, .Some(move plan))
+}
+
+pub fn start() -> u8 needs {
+    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+} {
+    let args = std.os.args()
+    let cwd = std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { .. } => return problem(error_options(args), "invalid_cwd", "Cannot resolve working directory"),
+    }
+    execute(args, cwd)
+}

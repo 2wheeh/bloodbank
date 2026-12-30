@@ -1,11 +1,6 @@
 namespace bprune.app
 
-test "inline and separate values preserve paths and reject overflowing ages and demo batch flags" {
-    let options = parse(["--root=a=b", "--root", "c", "--scope=build", "--format=json", "--older=30d"]) catch {
-        Error.Invalid(_) => { assert false; return },
-    }
-    assert options.roots == ["a=b", "c"] && options.scope == .Build && options.format == .Json
-    assert options.older_hours == 720
+test "duration overflow boundary and demo batch conflicts" {
     assert (try duration_hours("768614336404564650d")).is_ok()
     assert (try duration_hours("768614336404564651d")).is_err()
     for arg in ["--format=toon", "--yes", "--json", "--full-output", "--older=18446744073709551615d", "--older="] {

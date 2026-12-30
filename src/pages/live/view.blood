@@ -168,7 +168,7 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
         v.text(marker, width: .Fixed(1), foreground: ink(if ask { AMBER } else { CYAN }))
         v.row(width: .Fill, height: .Fixed(1)) { mut v =>
             let prefix = if nested { if l.ascii { "+- " } else { "└─ " } }
-                else if l.width < 60 { "" } else { c.root.clone() }
+                else if l.width < 60 && !s.preview { "" } else { c.root.clone() }
             let name = if nested { std.path.file_name(c.name) ?? c.name.clone() } else { c.name.clone() }
             let label = if badge.is_empty() { "" } else { " $badge" }
             let note_width = label.str_width()
@@ -213,7 +213,7 @@ priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, 
                 foreground: ink(PAPER), placeholder_color: ink(QUIET), is_placeholder: text.is_empty(),
                 cursor_col: pos, scroll_x: std.num.max(pos, limit) - limit, height: .Fixed(1))
         } else {
-            let done = "${t.done} done"
+            let done = if s.preview { "${s.visible.len()} found" } else { "${t.done} done" }
             let age = if s.older_hours > 0 { "${bprune.shared.age(s.older_hours)}+" } else { "" }
             v.text(done, foreground: ink(CYAN))
             if !age.is_empty() {
@@ -226,6 +226,8 @@ priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, 
                 let query = single_line("/${s.query}", l.ascii)
                 v.text_untrusted(fit(query, room, l.ascii), width: .Fill, align: .End, foreground: ink(CYAN))
                 v.on_click(.ClearQuery)
+            } else if s.preview {
+                v.text(bprune.shared.size(s.capacity), foreground: ink(QUIET))
             } else {
                 let blocked = 0u64
                 for id in s.visible { if s.items[id].tier() == .Blocked { blocked += 1 } }
@@ -241,7 +243,7 @@ priv fn sources(s: bprune.features.prune.State, t: bprune.features.prune.Totals,
         for index in s.first..std.num.min(s.first + l.count, s.visible.len()) {
             source(s, l, index, mut v)
         }
-        if s.visible.is_empty() { v.text("No matches", width: .Fill, align: .Center, foreground: ink(QUIET)) }
+        if s.visible.is_empty() && !s.scanning { v.text("No matches", width: .Fill, align: .Center, foreground: ink(QUIET)) }
     }
     footer(s, t, l, mut v)
 }
@@ -261,15 +263,19 @@ priv fn summary(t: bprune.features.prune.Totals, ascii: bool, mut v: tui.View<bp
     }
 }
 
-priv fn collection(t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn collection(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
         v.canvas("bag", width: .Fill, height: .Fixed(l.bag_height))
         v.text("", height: .Fixed(1))
-        v.text("+${bprune.shared.size(t.reclaimed)}", foreground: ink(RED), bold: true)
-        v.text("RECLAIMED", foreground: ink(QUIET))
+        let amount = if s.preview { bprune.shared.size(s.capacity) } else { "+${bprune.shared.size(t.reclaimed)}" }
+        v.text(amount, foreground: ink(RED), bold: true)
+        v.text(if s.preview { "RECLAIMABLE" } else { "RECLAIMED" }, foreground: ink(QUIET))
     }
     rule(mut v, l.panel)
-    v.row(width: .Fill, height: .Fixed(2)) { mut v => summary(t, l.ascii, mut v) }
+    v.row(width: .Fill, height: .Fixed(2)) { mut v =>
+        if s.preview { v.text("Preview only", width: .Fill, align: .Center, foreground: ink(QUIET)) }
+        else { summary(t, l.ascii, mut v) }
+    }
 }
 
 priv fn panel(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bprune.features.prune.Msg>) {
@@ -281,7 +287,7 @@ priv fn panel(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l
         v.row(width: .Fill, height: .Fill) { mut v =>
             v.text(side, width: .Fixed(1), height: .Fill, foreground: ink(LINE))
             v.col(width: .Fill, height: .Fill) { mut v =>
-                if right { collection(t, l, mut v) }
+                if right { collection(s, t, l, mut v) }
                 else { sources(s, t, l, mut v) }
             }
             v.text(side, width: .Fixed(1), height: .Fill, foreground: ink(LINE))
@@ -315,7 +321,8 @@ priv fn keys(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.f
                 hint(mut v, "/", "Search", .Search)
             }
             v.text("", width: .Fill)
-            if s.asking is .Some(_) { hint(mut v, "Esc", "Cancel", .Escape) }
+            if s.preview { v.text("[q] Quit", foreground: ink(CYAN)) }
+            else if s.asking is .Some(_) { hint(mut v, "Esc", "Cancel", .Escape) }
             else if s.visible.is_empty() || !s.available(s.visible[s.cursor]) {
                 v.text("[Space] Delete", foreground: ink(MUTED), dim: true)
             } else { hint(mut v, "Space", "Delete", .Space) }

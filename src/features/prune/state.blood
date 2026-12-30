@@ -20,6 +20,7 @@ pub struct State {
     editing: bool = false,
     query: str = "",
     dry_run: bool = false,
+    preview: bool = false,
     scanning: bool = false,
     no_anim: bool = false,
     capacity: u64 = 0,
@@ -30,18 +31,28 @@ pub struct State {
     drip_phase: f64 = 0.0,
 }
 
+pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
+    s.scanning = false
+    s.disk = report.disk
+    s.items = move report.items
+    s.jobs = Vec.filled(s.items.len(), bprune.shared.DeleteJob {})
+    s.reset()
+}
+
 fn State.reset(mut s: State) {
     s.asking = .None
     s.first = 0
     s.cursor = 0
     let query = std.text.lower(s.query)
     let ids = Vec.new<u64>()
+    if s.preview { s.capacity = 0 }
     for i in 0..s.items.len() {
         let c = s.items[i]
         if c.age_hours < s.older_hours { continue }
         if s.scope == .Worktrees && c.kind is .Build(_) { continue }
         if s.scope == .Build && c.kind is .Worktree { continue }
         if !query.is_empty() && !std.text.lower("${c.root}${c.name} ${c.badge()}").contains(query) { continue }
+        if s.preview { s.capacity = s.capacity.saturating_add(c.bytes) }
         ids.push(i)
     }
     ids.sort_by { a, b =>
@@ -67,7 +78,7 @@ pub fn State.included(s: State, id: u64) -> bool {
 }
 
 pub fn State.available(s: State, id: u64) -> bool {
-    if s.jobs[id].status != .Idle || s.included(id) || s.items[id].tier() == .Blocked { return false }
+    if s.preview || s.jobs[id].status != .Idle || s.included(id) || s.items[id].tier() == .Blocked { return false }
     if s.items[id].kind is .Worktree {
         for child in s.items {
             if child.parent == .Some(id) && child.tier() == .Blocked { return false }

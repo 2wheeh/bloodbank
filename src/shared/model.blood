@@ -21,7 +21,16 @@ pub enum Scope { All, Worktrees, Build }
 @derive(Copy, Eq)
 pub enum SortOrder { Size, Age }
 
+@derive(Copy, Eq)
+pub struct EntryId {
+    dev: u64,
+    ino: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+}
+
 pub struct Candidate {
+    entry: Option<EntryId> = .None,
     root: str,
     name: str,
     kind: CandidateKind,
@@ -69,3 +78,8 @@ pub struct DeleteJob {
 
 @derive(Copy)
 pub struct DiskStats { free: u64, total: u64 }
+
+pub struct ScanReport {
+    items: Vec<Candidate> = [],
+    disk: DiskStats = .{ free: 0, total: 0 },
+}

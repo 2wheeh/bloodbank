@@ -1,0 +1,59 @@
+namespace bprune.app
+
+// Keep the command boundary in app. Feature tests never need to import the CLI.
+priv fn invoke(root: str, flags: [str], status: u8 = 0) -> str needs {
+    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
+    terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+} fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let args: Vec<str> = ["--root", root.clone(), "--no-default-worktrees"]
+        for flag in flags { args.push(flag.clone()) }
+        std.sys.Stdio.Capture.set_tty(false)
+        assert execute(args, root) == status
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+test "non-TTY previews, formats, envelopes and errors run against an isolated root" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let sub = "$root/a=b,\"c\nd"
+        std.sys.Fs.make_dir_all("$sub/target")?
+        std.sys.write_text("$sub/Cargo.toml", "")?
+        std.sys.Env.Test.set("BPRUNE_WORKTREES_DIR", sub)
+        assert worktrees_dir(.{}) == .Some(sub.clone())
+        assert worktrees_dir(.{ worktrees_dir: .Some(root.clone()) }) == .Some(root.clone())
+        assert worktrees_dir(.{ no_default_worktrees: true }).is_none()
+        let auto = invoke(root, [])?
+        assert auto.starts_with("mode: dry-run\n") && auto.contains("next[2]")
+        assert auto.contains(std.json.encode("$sub/target"))
+        assert invoke(root, ["--dry-run"])?.contains("items[1]")
+        assert invoke(root, ["--scope=worktrees"])?.contains("items[0]")
+        assert invoke(root, ["--older=30d"])?.contains("items[0]")
+        assert invoke(root, ["--ignore", "other", "--ignore", sub.clone()])?.contains("items[0]")
+        let data = std.json.decode<Data>(invoke(root, ["--root=$sub", "--scope=build", "--json", "-x"])?)?
+        assert data.items.len() == 1 && data.items[0].path == "$sub/target"
+        assert data.summary.candidates == 1 && data.mode == "dry-run"
+        let json = invoke(root, ["--format=json", "--full-output"])?
+        assert std.json.Cursor.new(json).field("ok")?.as_bool()?
+        assert std.json.Cursor.new(json).field("data")?.field("summary")?.field("candidates")?.as_u64()? == 1
+        let records = invoke(root, ["--format", "jsonl", "--full-output"])?.lines()
+        assert records.len() == 4
+        for i in 0..records.len() {
+            let record = std.json.Cursor.new(records[i])
+            let tag = record.field("data")?.field("type")?.as_str()?
+            assert tag == if i == 0 { "summary" } else if i == 1 { "item" } else { "next" }
+        }
+        assert invoke(root, ["--full-output"])?.starts_with("ok: true\ndata:\n  mode: dry-run")
+        for (flag, code) in [("--root=missing", "invalid_root"), ("--yes", "deletion_unavailable"), ("--bad", "invalid_args")] {
+            let error = std.json.decode<Problem>(invoke(root, [flag.clone(), "--json"], 2)?)?
+            assert error.code == code && !error.message.is_empty()
+        }
+    }
+}

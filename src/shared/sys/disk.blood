@@ -1,0 +1,28 @@
+namespace bprune.shared.sys
+
+pub shareable service DiskSpace {
+    fn stats(path: str) -> bprune.shared.DiskStats
+}
+
+priv fn parse_df(text: str) -> Option<bprune.shared.DiskStats> {
+    let lines = text.lines()
+    if lines.len() < 2 { return .None }
+    let fields = std.text.split_whitespace(lines[1])
+    if fields.len() < 6 { return .None }
+    let total = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let free = std.num.parse_u64(fields[3]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if free > total || total > std.u64.MAX / 1024 { return .None }
+    .Some(.{ free: free * 1024, total: total * 1024 })
+}
+
+pub layer LiveDiskSpace: DiskSpace needs { std.sys.Process } {
+    fn stats(path: str) -> bprune.shared.DiskStats {
+        let empty = bprune.shared.DiskStats { free: 0, total: 0 }
+        let cmd = std.sys.argv_command(["/bin/df", "-kP", path.clone()])
+        cmd.stdout = .Capture
+        cmd.env = .Some(["LC_ALL=C"])
+        cmd.timeout_ns = 5_000_000_000
+        let result = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return empty }
+        parse_df(result.stdout) ?? empty
+    }
+}

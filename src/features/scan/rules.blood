@@ -1,0 +1,23 @@
+namespace bprune.features.scan
+
+struct Rule {
+    name: str,
+    kind: bprune.shared.BuildKind,
+    markers: Vec<str>,
+}
+
+fn rules() -> Vec<Rule> {
+    [
+        .{ name: "node_modules", kind: .NodeModules, markers: ["package.json"] },
+        .{ name: ".next", kind: .Next, markers: [
+            "package.json", "next.config.js", "next.config.mjs", "next.config.cjs", "next.config.ts", "next.config.mts",
+        ] },
+        .{ name: ".turbo", kind: .Turbo, markers: ["turbo.json", "package.json"] },
+        .{ name: "target", kind: .CargoTarget, markers: ["Cargo.toml"] },
+        .{ name: ".build", kind: .SwiftBuild, markers: ["Package.swift"] },
+        .{ name: "build", kind: .GradleBuild, markers: ["build.gradle", "build.gradle.kts"] },
+        .{ name: ".gradle", kind: .GradleCache, markers: [
+            "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+        ] },
+    ]
+}

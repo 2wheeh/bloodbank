@@ -1,0 +1,86 @@
+namespace bprune.features.scan
+
+priv fn fixture_git(root: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL="])
+    cmd.timeout_ns = 6_000_000_000
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let _ = std.sys.Process.run(cmd)?
+}
+
+test "polyglot manifests, Gradle modules and overlapping roots yield each anchored output once" {
+    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for dir in ["node_modules/pkg/target", ".next", ".turbo", "target", ".build", ".swiftpm",
+                    "build", ".gradle", "app/build", "core/build", "orphan/build", ".git/target", "skip/target"] {
+            std.sys.Fs.make_dir_all("$root/$dir")?
+        }
+        for name in ["package.json", "next.config.mts", "turbo.json", "Cargo.toml", "Package.swift",
+                     "build.gradle.kts", "settings.gradle", "app/build.gradle", "core/build.gradle.kts",
+                     "node_modules/pkg/Cargo.toml", ".git/Cargo.toml", "skip/Cargo.toml"] {
+            std.sys.write_text("$root/$name", "")?
+        }
+        fixture_git(root, ["init", "-q"])?
+        let result = scan(.{ roots: [root.clone(), "$root/app"], cwd: root.clone(), ignore: ["$root/skip"] })
+        let paths = Set.new<str>()
+        for c in result.items {
+            assert c.entry.is_some()
+            assert paths.insert("${c.root}${c.name}")
+        }
+        assert paths.len() == 9
+        for path in ["node_modules", ".next", ".turbo", "target", ".build", "build", ".gradle", "app/build", "core/build"] {
+            assert paths.contains("$root/$path")
+        }
+    }
+}
+
+test "allocation counts a hardlink once and guards exclude symlinks, cwd and tracked builds" {
+    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        for dir in ["target", "build", ".next/cache"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+        for name in ["Cargo.toml", "package.json", "build.gradle", "build/source", "target/file"] {
+            std.sys.write_text("$root/$name", "content")?
+        }
+        std.os.link("$root/target/file", "$root/target/other")?
+        std.os.symlink("$root/target", "$root/node_modules")?
+        std.os.symlink("$root/build", "$root/target/link")?
+        fixture_git(root, ["init", "-q"])?
+        fixture_git(root, ["add", "-f", "build/source"])?
+        let result = scan(.{ roots: [root.clone()], cwd: "$root/.next/cache" })
+        assert result.items.len() == 1
+        let c = result.items[0]
+        let st = std.os.lstat("$root/target")?
+        let file = std.os.lstat("$root/target/file")?
+        assert c.kind == .Build(.CargoTarget) && c.entry == .Some(identity(st))
+        assert std.sys.stat_blocks(file) > 0
+        assert c.bytes == (std.sys.stat_blocks(st) + std.sys.stat_blocks(file)).to_u64() * 512
+    }
+}
+
+test "source age excludes recent outputs and gitignored files but includes nested sources" {
+    provide { std.sys.Host, std.os.Libc, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("$root/target")?
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/.gitignore", "target/\n*.log\n")?
+        let old = std.os.Timespec { sec: 1_600_000_000, nsec: 0 }
+        for name in ["Cargo.toml", "src/lib.rs", "src/current.log", "target/fresh"] {
+            std.sys.write_text("$root/$name", "")?
+        }
+        for name in ["Cargo.toml", ".gitignore", "src/lib.rs"] {
+            std.os.utimens("$root/$name", .{ access: old, modified: old }, 0)?
+        }
+        let plan = Plan { roots: [root.clone()], cwd: root.clone(), older_hours: 720 }
+        let report = scan(plan)
+        assert report.items.len() == 1 && report.items[0].age_hours >= 720
+        std.sys.write_text("$root/src/lib.rs", "changed")?
+        assert scan(plan).items.is_empty()
+    }
+}
