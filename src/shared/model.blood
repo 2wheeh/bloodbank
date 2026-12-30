@@ -44,7 +44,11 @@ pub struct Candidate {
 
 pub fn Candidate.tier(c: Candidate) -> InputTier {
     if c.kind is .Build(_) { return .Instant }
-    match c.status {
+    c.status.tier()
+}
+
+pub fn WorktreeStatus.tier(status: WorktreeStatus) -> InputTier {
+    match status {
         .Merged => .Instant,
         .Clean | .Unmerged | .Dirty | .UnknownIgnored => .Confirm,
         .Locked | .InProgressGit | .Cwd | .NestedRepo | .Orphan => .Blocked,

@@ -22,7 +22,9 @@ fn Scanner.record(mut s: Scanner, path: str, opened: std.sys.CStat, first: u64, 
     let root = path[0..path.len()-name.len()].clone()
     let parent = s.items.len()
     for i in first..parent { s.items[i].parent = .Some(parent) }
-    for link in wt.size.links.items_view() { let _ = s.counted.insert(link) }
+    if wt.status.tier() != .Blocked {
+        for link in wt.size.links.items_view() { let _ = s.counted.insert(link) }
+    }
     s.items.push(.{
         root: move root, name: move name, kind: .Worktree, entry: .Some(entry),
         status: wt.status, has_env: wt.has_env, bytes: wt.size.bytes, age_hours: age,

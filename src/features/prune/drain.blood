@@ -6,6 +6,7 @@ pub struct DeleteCmd {
     entry: bprune.shared.EntryId,
     worktree: bool = false,
     force: bool = false,
+    expected_status: bprune.shared.WorktreeStatus = .Merged,
     bytes: u64 = 0,
     prior: u64 = 0,
 }
@@ -108,7 +109,7 @@ priv fn Drain.enter(mut d: Drain, parent: std.os.DirFd, dir: std.os.DirFd, move 
         _ => ?,
     }
     for name in names {
-        if std.text.eq_ignore_ascii_case(name, ".git") { fail .Protected }
+        if std.text.eq_ignore_ascii_case(name, ".git") || bprune.shared.sys.env_name(name) { fail .Protected }
     }
     // Verify the name is still bound to the opened directory after listing.
     verify(parent.fstatat_bytes(frame.dir.name, std.os.AT_SYMLINK_NOFOLLOW)?, frame.dir.entry, true)?

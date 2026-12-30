@@ -6,6 +6,7 @@ pub struct Inspection {
     status: bprune.shared.WorktreeStatus = .Orphan,
     common: str = "",
     has_env: bool = false,
+    submodule: bool = false,
     outputs: Vec<Artifact> = [],
     size: Measurement = .{},
 }
@@ -16,7 +17,8 @@ pub shareable service GitInspect {
 }
 
 pub shareable service GitRemove {
-    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, cancel: std.sync.Atomic<bool>) -> bool
+    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, expected_status: bprune.shared.WorktreeStatus,
+              cancel: std.sync.Atomic<bool>) -> bool
 }
 
 // Replace the environment entirely. In particular an inherited GIT_DIR,
@@ -50,9 +52,47 @@ priv fn query(path: str, args: [str], optional: bool = false) -> str needs { std
     move out.stdout
 }
 
+// Global and system configuration are disabled in git_command. Read the
+// effective local configuration including conditional includes and the
+// per-worktree config. Only exit 1 means no unsafe key matched.
+priv fn safe_config(path: str) -> bool needs { std.sys.Process } {
+    let pattern = "^(filter[.].*[.](clean|smudge|process)|diff[.].*[.]textconv|core[.]sshcommand)$"
+    let local = inspect_command(path, ["config", "--local", "--includes", "--name-only",
+                                       "--get-regexp", "$pattern|^extensions[.]worktreeconfig$"]) catch {
+        Unsafe {} => return false,
+    }
+    if local.status == .Code(1) { return local.stdout.is_empty() }
+    if local.status != .Code(0) { return false }
+    // Git rejects --worktree unless the extension is enabled. When it is
+    // configured, check the combined local and per-worktree settings.
+    for key in local.stdout.lines() {
+        if key != "extensions.worktreeconfig" { return false }
+    }
+    let effective = inspect_command(path, ["config", "--includes", "--name-only", "--get-regexp", pattern]) catch {
+        Unsafe {} => return false,
+    }
+    effective.status == .Code(1) && effective.stdout.is_empty()
+}
+
+priv fn porcelain(path: str) -> str needs { std.sys.Process } fails { Unsafe } {
+    if !safe_config(path) { fail Unsafe {} }
+    query(path, ["status", "--porcelain=v1", "-z", "--ignored=matching",
+                 "--ignore-submodules=none", "--untracked-files=normal"])?
+}
+
+priv fn hidden_edits(path: str) -> bool needs { std.sys.Process } fails { Unsafe } {
+    let index = query(path, ["ls-files", "-v", "-z"])?
+    for record in std.text.split_views(index, "\0") {
+        let bytes: [u8] = record
+        if bytes.len > 0 && (std.text.is_ascii_lower(bytes[0]) || bytes[0] == 'S') { return true }
+    }
+    false
+}
+
 priv fn ancestry(path: str) -> bprune.shared.WorktreeStatus needs { std.sys.Process } fails { Unsafe } {
     let branch = query(path, ["branch", "--show-current"])?.trim()
     if branch.is_empty() { return .Unmerged }
+    if branch is "main" | "master" { return .Clean }
     let remote = query(path, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], true)?.trim()
     let prefix = "refs/remotes/origin/"
     if !remote.is_empty() && !remote.starts_with(prefix) { fail Unsafe {} }
@@ -88,7 +128,9 @@ priv fn pointer(path: str, base: str, prefix: str) -> str needs { std.os.Libc, s
     if n == 0 || n.to_i64() != std.sys.stat_size(st) { fail Unsafe {} }
     let text = std.text.from_utf8_slice(buf[0..n])?
     if !text.starts_with(prefix) || text.contains("\0") { fail Unsafe {} }
-    let value = text[prefix.len()..text.len()].trim()
+    let end = text.len()
+    while end > prefix.len() && (text.byte(end-1) == '\r' || text.byte(end-1) == '\n') { end -= 1 }
+    let value = text[prefix.len()..end].clone()
     if value.is_empty() || value.contains("\n") { fail Unsafe {} }
     let joined = std.path.join(base, value)
     let resolved = std.sys.Fs.resolve(joined)?
@@ -137,7 +179,8 @@ priv fn ignored(mut result: Inspection, path: str, status: str, cancel: std.sync
         if record.is_empty() { continue }
         if !record.starts_with("!! ") { fail Unsafe {} }
         let rel = std.path.trim_dir_in(.Posix, record[3..record.len()].clone())
-        if rel.is_empty() || std.path.is_abs(rel) || std.path.normalize(rel) != rel { fail Unsafe {} }
+        if rel.is_empty() || rel is "." | ".." || rel.starts_with("../") ||
+           std.path.is_abs(rel) || std.path.normalize(rel) != rel { fail Unsafe {} }
         // A glob such as target/* reports individual files. Collapse them
         // only at a real, anchored build directory with no tracked files.
         let item = "$path/$rel"
@@ -165,6 +208,10 @@ priv fn ignored(mut result: Inspection, path: str, status: str, cancel: std.sync
         defer std.os.DirFd.close_quiet(move parent)
         let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
         if std.sys.stat_meta(st).kind == .Dir {
+            if result.size.env_dirs.contains(file_id(st)) {
+                result.has_env = true
+                return true
+            }
             if anchored(parent, name, rules) {
                 let rel = item[path.len()+1..item.len()]
                 if !query(path, ["--literal-pathspecs", "ls-files", "--", rel.clone()])?.is_empty() {
@@ -181,9 +228,20 @@ priv fn ignored(mut result: Inspection, path: str, status: str, cancel: std.sync
             if !children.is_empty() { continue }
         }
         unknown = true
-        if name.starts_with(".env") { result.has_env = true }
+        if env_name(name) { result.has_env = true }
     }
     unknown
+}
+
+priv fn blocked(gitdir: str, common: str) -> Option<bprune.shared.WorktreeStatus>
+                needs { std.os.Libc } fails { std.os.Errno } {
+    if present("$gitdir/locked")? { return .Some(.Locked) }
+    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "BISECT_START",
+                   "REBASE_HEAD", "rebase-apply", "rebase-merge", "sequencer", "index.lock"] {
+        if present("$gitdir/$marker")? { return .Some(.InProgressGit) }
+    }
+    if present("$common/index.lock")? { return .Some(.InProgressGit) }
+    .None
 }
 
 priv fn classify(mut result: Inspection, path: str, cwd: str, counted: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>)
@@ -194,33 +252,35 @@ priv fn classify(mut result: Inspection, path: str, cwd: str, counted: Set<std.s
     let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
     if std.sys.stat_meta(st).kind != .Dir { fail Unsafe {} }
     let inside = contains_cwd(path, cwd, file_id(st))?
-    result.size.measure(parent, name, st, counted, Set.new<std.sys.FileId>(), cancel, true)?
-    if inside { return .Cwd }
-    let gitdir = pointer("$path/.git", path, "gitdir: ") catch {
-        std.os.Errno { .. } | std.Malformed { .. } | std.sys.IoError { .. } | Unsafe {} =>
-            return if result.size.nested { .NestedRepo } else { .Orphan },
-    }
+    let target: Option<str> = try pointer("$path/.git", path, "gitdir: ")
+    let gitdir = target ?? ""
     let registry = std.path.parent(gitdir) ?? ""
     let common = std.path.parent(registry) ?? ""
-    if common.is_empty() || registry != "$common/worktrees" {
-        return if result.size.nested { .NestedRepo } else { .Orphan }
+    let linked = !common.is_empty() && registry == "$common/worktrees"
+    if !linked && gitdir.contains("/modules/") && !query(path, ["rev-parse", "--show-superproject-working-tree"])?.is_empty() {
+        result.submodule = true
+        return .Orphan
     }
-    if present("$gitdir/locked")? { return .Locked }
-    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-apply",
-                   "rebase-merge", "sequencer", "index.lock"] {
-        if present("$gitdir/$marker")? { return .InProgressGit }
-    }
-    if present("$common/index.lock")? { return .InProgressGit }
+    // Keep a known block reason even when measuring the protected checkout
+    // fails. Its allocated size is useful for display only.
+    if inside { result.status = .Cwd }
+    else if linked && blocked(gitdir, common)? is .Some(reason) { result.status = reason }
+    result.size.measure(parent, name, st, counted, Set.new<std.sys.FileId>(), cancel, true)?
+    if result.status != .Orphan { return result.status }
     if result.size.nested { return .NestedRepo }
+    if !linked { return .Orphan }
     if pointer("$gitdir/commondir", gitdir, "")? != common ||
        pointer("$gitdir/gitdir", gitdir, "")? != "$path/.git" ||
        std.sys.stat_meta(std.os.lstat("$common/HEAD")?).kind != .File ||
        std.sys.stat_meta(std.os.lstat("$common/objects")?).kind != .Dir { fail Unsafe {} }
-    // Reject a checkout redirected by repository-local core.worktree.
-    if query(path, ["rev-parse", "--show-toplevel"])? != "$path\n" { fail Unsafe {} }
+    // All three paths must match and the superproject query must add no
+    // fourth line. A submodule or a redirected checkout cannot be removed.
+    let paths = query(path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir",
+                             "--git-common-dir", "--show-superproject-working-tree"])?
+    if paths != "$path\n$gitdir\n$common\n" { fail Unsafe {} }
     result.common = common.clone()
-    let status = query(path, ["status", "--porcelain=v1", "-z", "--ignored=matching",
-                              "--ignore-submodules=none", "--untracked-files=normal"])?
+    let status = porcelain(path)?
+    if hidden_edits(path)? { return .Dirty }
     for record in std.text.split_views(status, "\0") {
         if !record.is_empty() && !record.starts_with("!! ") { return .Dirty }
     }
@@ -233,23 +293,34 @@ pub layer LiveGitInspect: GitInspect needs { std.os.Libc, std.sys.Fs, std.sys.Pr
         let result = Inspection {}
         let status = classify(mut result, path, cwd, counted, cancel) catch {
             std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | Stop.Protected |
-            Stop.Changed | Stop.Cancelled | Unsafe {} => .Orphan,
+            Stop.Changed | Stop.Cancelled | Unsafe {} => result.status,
         }
         result.status = status
         result
     }
 
     fn untracked(project: str, name: str) -> bool fails { std.sys.IoError, std.sys.Nonzero } {
+        if !safe_config(project) { return false }
         let out = std.sys.Process.run(git_command(project, ["ls-files", "--", name.clone()]))?
         out.stdout.is_empty() && out.stderr.is_empty()
     }
 }
 
 pub layer LiveGitRemove: GitRemove needs { GitInspect, std.os.Libc, std.sys.Fs, std.sys.Process } {
-    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, cancel: std.sync.Atomic<bool>) -> bool {
+    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, expected_status: bprune.shared.WorktreeStatus,
+              cancel: std.sync.Atomic<bool>) -> bool {
         if !same_entry(path, entry, true) { return false }
         let check = GitInspect.inspect(path, ".", Set.new<std.sys.FileId>(), cancel)
-        if check.status != .Merged && !(force && check.status is .Dirty | .Unmerged | .UnknownIgnored | .Clean) { return false }
+        if check.status != expected_status || check.common.is_empty() || !safe_config(check.common) { return false }
+        if force {
+            if expected_status.tier() != .Confirm { return false }
+        } else {
+            if expected_status != .Merged { return false }
+            // All allowed outputs have already been drained. Even a fresh
+            // ignored output at this point invalidates the removal.
+            let final_status = porcelain(path) catch { Unsafe {} => return false }
+            if !final_status.is_empty() { return false }
+        }
         if cancel.load(.Relaxed) || !same_entry(path, entry, true) { return false }
         let cmd = git_command(check.common, ["worktree", "remove"])
         if force { std.sys.arg(mut cmd, "--force") }

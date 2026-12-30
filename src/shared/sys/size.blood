@@ -8,6 +8,12 @@ pub fn file_id(st: std.sys.CStat) -> std.sys.FileId {
     .{ dev: std.sys.stat_dev(st), low: std.sys.stat_ino(st) }
 }
 
+pub fn env_name(name: str) -> bool {
+    let bytes: [u8] = name
+    bytes.len >= 4 && bytes[0] == '.' && std.text.ascii_lower(bytes[1]) == 'e' &&
+        std.text.ascii_lower(bytes[2]) == 'n' && std.text.ascii_lower(bytes[3]) == 'v'
+}
+
 @derive(Copy)
 pub enum Stop { Protected, Changed, Cancelled }
 
@@ -15,6 +21,9 @@ pub enum Stop { Protected, Changed, Cancelled }
 // A rejected tree may share files with a later, eligible output.
 pub struct Measurement {
     nested: bool = false,
+    // Git may collapse an entire ignored build directory to one record.
+    // Remember which directories contain secrets during the allocation walk.
+    env_dirs: Set<std.sys.FileId> = Set.new(),
     links: Set<std.sys.FileId> = Set.new(),
     bytes: u64 = 0,
 }
@@ -57,6 +66,12 @@ pub fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, 
             std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
             if !matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) { fail .Changed }
             continue
+        }
+        if env_name(leaf) {
+            if !worktree { fail .Protected }
+            for ancestor in stack {
+                let _ = m.env_dirs.insert(.{ dev: ancestor.entry.dev, low: ancestor.entry.ino })
+            }
         }
         if std.text.eq_ignore_ascii_case(leaf, ".git") {
             if !worktree { fail .Protected }

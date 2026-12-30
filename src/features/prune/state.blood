@@ -92,7 +92,10 @@ pub fn State.fit(mut s: State, height: u64) {
 }
 
 pub fn State.included(s: State, id: u64) -> bool {
-    if s.items[id].parent is .Some(p) { return s.jobs[p].status != .Idle }
+    if s.items[id].parent is .Some(p) {
+        let job = s.jobs[p]
+        return job.status is .Deleting | .Done || (job.status == .Failed && job.cleared > 0)
+    }
     false
 }
 
@@ -352,7 +355,9 @@ pub fn State.apply(mut s: State, event: WorkerEvent) {
         .Done { id, cleared_bytes, parent } => {
             if id < s.items.len() && s.jobs[id].status == .Deleting && s.items[id].parent is .Some(p) &&
                parent is .Some(current) && s.items[p].entry is .Some(original) &&
-               original.dev == current.dev && original.ino == current.ino {
+               original.dev == current.dev && original.ino == current.ino &&
+               (current.mtime_sec > original.mtime_sec ||
+                (current.mtime_sec == original.mtime_sec && current.mtime_nsec > original.mtime_nsec)) {
                 s.items[p].entry = .Some(current)
             }
             s.apply_done(id, cleared_bytes)

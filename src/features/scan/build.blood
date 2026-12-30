@@ -139,6 +139,9 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         linked = std.sys.stat_meta(marker).kind == .File
     }
     let wt: Option<bprune.shared.sys.Inspection> = if linked { s.worktree(plan, path, opened) } else { .None }
+    // Submodules can have their own independent builds, but never become
+    // candidates for removal via git worktree.
+    if wt is .Some(check) && check.submodule { wt = .None }
     let next_mode: WalkMode = if wt is .Some(check) && check.status == .Orphan { .Orphan }
         else if linked { .Checkout } else { mode }
     let searching = next_mode is .Search
@@ -212,7 +215,12 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         let .Some(stamp) = result else { complete = false; continue }
         if !hidden { newest = std.num.max(newest, stamp) }
     }
-    if !complete { return .None }
+    if !complete {
+        if plan.older_hours == 0 && wt is .Some(check) && check.status.tier() == .Blocked {
+            s.record(path, opened, first, 0, check)
+        }
+        return .None
+    }
     let age = if newest == std.i64.MIN || newest >= s.now { 0u64 } else { s.now.saturating_sub(newest).to_u64() / 3600 }
     for i in outputs {
         if !plan.builds || next_mode is .Orphan | .Search { break }

@@ -47,7 +47,7 @@ fn command(id: u64, c: bprune.shared.Candidate, approved: bool = false) -> Optio
     if c.tier() == .Blocked || (c.tier() == .Confirm && !approved) { return .None }
     let .Some(entry) = c.entry else { return .None }
     .Some(.{ id, path: "${c.root}${c.name}", entry, worktree: c.kind is .Worktree,
-             force: approved && c.tier() == .Confirm, bytes: c.bytes })
+             force: approved && c.tier() == .Confirm, expected_status: c.status, bytes: c.bytes })
 }
 
 priv fn stale(id: u64, cleared: u64) -> WorkerEvent {
@@ -84,8 +84,8 @@ priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> 
             }
         }
     }
-    if !bprune.shared.sys.GitRemove.remove(cmd.path, entry, cmd.force, cancel) { return stale(id, cleared) }
-    .Done { id, cleared_bytes: cmd.bytes, parent: .None }
+    if !bprune.shared.sys.GitRemove.remove(cmd.path, entry, cmd.force, cmd.expected_status, cancel) { return stale(id, cleared) }
+    .Done { id, cleared_bytes: std.num.max(cmd.bytes, cleared), parent: .None }
 }
 
 pub fn batch(scan: bprune.shared.ScanReport, disk_path: str) -> PruneReport needs {
