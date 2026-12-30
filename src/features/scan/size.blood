@@ -1,14 +1,5 @@
 namespace bprune.features.scan
 
-fn resident(st: std.sys.CStat, dev: u64) -> bool {
-    std.sys.stat_dev(st) == dev && (std.sys.stat_flags(st) & 0x4000_0000) == 0
-}
-
-fn identity(st: std.sys.CStat) -> bprune.shared.EntryId {
-    let mtime = std.sys.stat_mtime(st)
-    .{ dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st), mtime_sec: mtime.sec, mtime_nsec: mtime.nsec }
-}
-
 priv fn allocated(st: std.sys.CStat) -> u64 {
     std.num.max(0i64, std.sys.stat_blocks(st)).to_u64().saturating_mul(512)
 }
@@ -34,14 +25,14 @@ fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, st: 
     defer std.os.DirFd.close_quiet(move dir)
     let dev = std.sys.stat_dev(st)
     let opened = dir.borrow().fstat()?
-    if !resident(opened, dev) || file_id(opened) != file_id(st) { fail .Changed }
+    if !bprune.shared.sys.resident(opened, dev) || file_id(opened) != file_id(st) { fail .Changed }
     m.bytes = m.bytes.saturating_add(allocated(st))
     let entries = dir.list_dir()?
     for entry in entries {
         if cancelled.load(.Relaxed) { fail .Cancelled }
         if std.text.eq_ignore_ascii_case(entry.name, ".git") { fail .Protected }
         let child = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !resident(child, dev) { continue }
+        if !bprune.shared.sys.resident(child, dev) { continue }
         let id = file_id(child)
         let meta = std.sys.stat_meta(child)
         if meta.kind == .Dir {

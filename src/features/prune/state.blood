@@ -21,6 +21,10 @@ pub struct State {
     query: str = "",
     dry_run: bool = false,
     preview: bool = false,
+    live: bool = false,
+    pending: Vec<u64> = [],
+    sent: u64 = 0,
+    last_error: str = "",
     scanning: bool = false,
     incomplete: bool = false,
     no_anim: bool = false,
@@ -34,6 +38,14 @@ pub struct State {
 
 pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
     s.scanning = false
+    s.live = !s.preview && !s.dry_run
+    s.pending.clear()
+    s.sent = 0
+    s.last_error = ""
+    s.capacity = 0
+    for c in report.items {
+        if skip_reason(c).is_none() { s.capacity = s.capacity.saturating_add(c.bytes) }
+    }
     s.incomplete = report.incomplete
     s.disk = report.disk
     s.items = move report.items
@@ -81,6 +93,7 @@ pub fn State.included(s: State, id: u64) -> bool {
 
 pub fn State.available(s: State, id: u64) -> bool {
     if s.preview || s.jobs[id].status != .Idle || s.included(id) || s.items[id].tier() == .Blocked { return false }
+    if s.live { return s.items[id].entry.is_some() && skip_reason(s.items[id]).is_none() }
     if s.items[id].kind is .Worktree {
         for child in s.items {
             if child.parent == .Some(id) && child.tier() == .Blocked { return false }
@@ -91,6 +104,11 @@ pub fn State.available(s: State, id: u64) -> bool {
 
 fn State.start(mut s: State, id: u64, initial: u64) {
     if !s.available(id) { return }
+    if s.live {
+        s.jobs[id] = .{ status: .Deleting, sample_ms: s.elapsed_ms }
+        s.pending.push(id)
+        return
+    }
     // Only one job owns any allocation, even when the child finished first.
     let cleared = initial
     for i in 0..s.items.len() {
@@ -197,7 +215,7 @@ pub fn State.update(mut s: State, msg: Msg) {
 
 @derive(Copy)
 pub struct Totals {
-    active: u64 = 0, done: u64 = 0, worktrees: u64 = 0,
+    active: u64 = 0, failed: u64 = 0, done: u64 = 0, worktrees: u64 = 0,
     requested: u64 = 0, reclaimed: u64 = 0,
     rate: f64 = 0.0, share: f64 = 1.0,
 }
@@ -207,17 +225,20 @@ pub fn State.totals(s: State) -> Totals {
     for i in 0..s.jobs.len() {
         let j = s.jobs[i]
         match j.status {
-            .Idle | .Failed => continue,
+            .Idle => continue,
+            .Failed => t.failed += 1,
             .Deleting => { t.active += 1; t.rate += j.bytes_per_second },
             .Done => {
                 t.done += 1
                 if s.items[i].kind is .Worktree { t.worktrees += 1 }
             },
         }
-        t.requested = t.requested.saturating_add(s.items[i].bytes)
+        let target = if j.status == .Failed || (s.live && j.status == .Done) { j.cleared }
+            else { std.num.max(s.items[i].bytes, j.cleared) }
+        t.requested = t.requested.saturating_add(target)
         t.reclaimed = t.reclaimed.saturating_add(j.cleared)
     }
-    if t.rate > 12_000_000_000.0 {
+    if !s.live && t.rate > 12_000_000_000.0 {
         t.share = 12_000_000_000.0 / t.rate
         t.rate = 12_000_000_000.0
     }
@@ -229,6 +250,7 @@ pub fn State.tick(mut s: State, dt_ms: u64) {
     if t.active == 0 { return }
     let dt = dt_ms.to_f64() / 1000.0
     s.elapsed_ms = s.elapsed_ms.saturating_add(dt_ms)
+    if s.live { s.animate(t.active, dt); return }
     for i in 0..s.jobs.len() {
         let job = s.jobs[i]
         if job.status != .Deleting { continue }
@@ -242,11 +264,63 @@ pub fn State.tick(mut s: State, dt_ms: u64) {
     }
     let now = s.totals()
     s.sample_disk(now.reclaimed)
-    if s.no_anim || now.active == 0 { s.energy = 0.0; return }
-    let workers = std.num.min(now.active, 3u64).to_f64()
+    s.animate(now.active, dt)
+}
+
+priv fn State.animate(mut s: State, active: u64, dt: f64) {
+    if s.no_anim || active == 0 { s.energy = 0.0; return }
+    let workers = std.num.min(active, 3u64).to_f64()
     s.energy += (workers - s.energy) * (1.0 - std.f64.exp(-dt * 8.0))
     let wave = s.wave_phase + dt * s.energy * 0.45
     let drip = s.drip_phase + dt * s.energy * 1.05
     s.wave_phase = wave - std.f64.floor(wave)
     s.drip_phase = drip - std.f64.floor(drip)
+}
+
+// Backpressure leaves unsent ids in state. Every terminal event wakes the
+// host and retries dispatch without blocking input or rendering.
+pub fn State.dispatch(mut s: State, commands: std.sync.Channel<DeleteCmd>) {
+    while s.sent < s.pending.len() {
+        let id = s.pending[s.sent]
+        if command(id, s.items[id]) is .Some(cmd) {
+            if commands.try_send(move cmd).is_err() { return }
+        } else { s.apply_failed(id, "Not eligible") }
+        s.sent += 1
+    }
+    s.pending.clear()
+    s.sent = 0
+}
+
+pub fn State.apply_progress(mut s: State, id: u64, cleared_bytes: u64) {
+    if id >= s.jobs.len() || s.jobs[id].status != .Deleting { return }
+    let previous = s.jobs[id].cleared
+    if cleared_bytes < previous { return }
+    s.jobs[id].cleared = cleared_bytes
+    let elapsed = s.elapsed_ms.saturating_sub(s.jobs[id].sample_ms)
+    if elapsed > 0 {
+        s.jobs[id].bytes_per_second = (cleared_bytes - previous).to_f64() * 1000.0 / elapsed.to_f64()
+        s.jobs[id].sample_ms = s.elapsed_ms
+    }
+}
+
+pub fn State.apply_done(mut s: State, id: u64, cleared_bytes: u64) {
+    if id >= s.jobs.len() || s.jobs[id].status != .Deleting { return }
+    s.jobs[id] = .{ status: .Done, cleared: cleared_bytes }
+}
+
+pub fn State.apply_failed(mut s: State, id: u64, reason: str) {
+    if id >= s.jobs.len() || s.jobs[id].status != .Deleting { return }
+    s.jobs[id].status = .Failed
+    s.last_error = reason.clone()
+}
+
+pub fn State.apply(mut s: State, event: WorkerEvent) {
+    match event {
+        .Progress { id, cleared_bytes } => s.apply_progress(id, cleared_bytes),
+        .Done { id, cleared_bytes } => s.apply_done(id, cleared_bytes),
+        .Failed { id, message, cleared_bytes, .. } => {
+            s.apply_progress(id, cleared_bytes)
+            s.apply_failed(id, message)
+        },
+    }
 }

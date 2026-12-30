@@ -182,3 +182,35 @@ test "live preview loads scan results, reports capacity and never starts a job" 
         assert s.jobs[0].status == .Idle && s.asking.is_none() && !a.contains("Delete")
     }
 }
+
+test "live deletion frames follow worker totals, including partial failures and empty outputs" {
+    for (cols, rows) in [(112u16, 32u16), (80, 24), (42, 14)] {
+        let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
+        let s = bprune.features.prune.State { items: [], jobs: [], scanning: true }
+        let entry = bprune.shared.EntryId { dev: 1, ino: 1, mtime_sec: 0, mtime_nsec: 0 }
+        s.loaded(.{ items: [
+            .{ root: "/a/", name: "target", kind: .Build(.CargoTarget), bytes: 3_000_000_000, age_hours: 12, entry: .Some(entry) },
+            .{ root: "/b/", name: "target", kind: .Build(.CargoTarget), bytes: 2_000_000_000, age_hours: 24, entry: .Some(entry) },
+            .{ root: "/c/", name: "target", kind: .Build(.CargoTarget), bytes: 0, age_hours: 48, entry: .Some(entry) },
+        ] })
+        frame(mut a, mut s)
+        input(mut a, mut s, b" j j ")
+        advance(mut a, mut s, 6000)
+        assert s.totals().active == 3 && s.totals().reclaimed == 0
+        s.apply_progress(0, 1_000_000_000)
+        s.apply_progress(1, 500_000_000)
+        frame(mut a, mut s)
+        assert a.contains("+1.5 GB") && s.totals().requested == 5_000_000_000
+        if cols >= 80 { assert !sprite(a).trim().is_empty() && a.contains("-- 5.0 GB") }
+        s.apply_failed(1, "Permission denied")
+        frame(mut a, mut s)
+        assert s.totals().requested == 3_500_000_000 && s.totals().failed == 1
+        assert a.contains("1 failed")
+        if cols >= 80 { assert a.contains("err") && a.contains("-- 3.5 GB") }
+        s.apply_done(0, 3_000_000_000)
+        s.apply_done(2, 0)
+        frame(mut a, mut s)
+        assert a.contains("2 done") && a.contains("+3.5 GB")
+        assert s.totals().requested == s.totals().reclaimed && s.totals().active == 0
+    }
+}

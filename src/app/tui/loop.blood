@@ -1,32 +1,26 @@
 namespace bprune.app
 
-// Reduced motion still samples progress, so the fallback and worker use
-// the same cadence without estimating completion times from byte rates.
+// The host deadline advances animation only. Live byte counts always come
+// from the workers, even with a single scheduler token.
 priv const FRAME_NS: u64 = 65_000_000
 
-// A single simulated clock drives all jobs. Park the producer between bursts
-// and close its control channel before joining, including on terminal loss.
-priv fn clock(control: std.sync.Channel<bool>, inbox: std.sync.Channel<bprune.features.prune.Msg>,
-              waker: terminal.Waker) needs { terminal.TermWakeSys } {
-    let active = false
-    let last = 0u64
-    while true {
-        if !active {
-            active = control.recv() catch { std.sync.ChannelClosed {} => return }
-            last = std.perf.now_ns()
-            continue
-        }
-        match control.recv_timeout(FRAME_NS) {
-            .Ok(on) => active = on,
-            .Err(.Closed) => return,
-            .Err(.Timeout) => {
-                let ms = std.perf.now_ns().saturating_sub(last) / 1_000_000
-                if inbox.try_send(.Tick(ms)).is_ok() {
-                    last = last.saturating_add(ms.saturating_mul(1_000_000))
-                    let _ = waker.wake()
-                }
-            },
-        }
+@derive(Copy)
+priv struct Mailbox {
+    reports: view std.sync.Channel<bprune.shared.ScanReport>,
+    commands: view std.sync.Channel<bprune.features.prune.DeleteCmd>,
+    events: view std.sync.Channel<bprune.features.prune.WorkerEvent>,
+    disk: view std.sync.Channel<bprune.shared.DiskStats>,
+    stop: view std.sync.Channel<bool>,
+}
+
+priv fn discover(plan: bprune.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
+    std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace, terminal.TermWakeSys,
+} {
+    let report = bprune.features.scan.scan(plan)
+    if mail.reports.try_send(move report).is_ok() { let _ = waker.wake() }
+    while mail.stop.recv_timeout(1_000_000_000) is .Err(.Timeout) {
+        let sample = bprune.shared.sys.DiskSpace.stats(plan.roots[0])
+        if sample.total > 0 && mail.disk.try_send(sample).is_ok() { let _ = waker.wake() }
     }
 }
 
@@ -37,47 +31,17 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return 2 }
-    let inbox = std.sync.Channel.new<bprune.features.prune.Msg>(16)
-    defer std.sync.Channel.release(inbox)
-    let control = std.sync.Channel.new<bool>(2)
-    defer std.sync.Channel.release(control)
     let reports = std.sync.Channel.new<bprune.shared.ScanReport>(1)
-    defer std.sync.Channel.release(reports)
-    if move plan is .Some(request) {
-        if std.tasks.Tasks.width() == 1 {
-            let _ = reports.try_send(bprune.features.scan.scan(request))
-            return session(options, wake, inbox, control, reports, false)
-        }
-        let waker = wake.waker()
-        scope {
-            let worker = fork {
-                let report = bprune.features.scan.scan(request)
-                if reports.try_send(move report).is_ok() { let _ = waker.wake() }
-            }
-            let result = session(options, wake, inbox, control, reports, false)
-            request.cancelled.store(true, .Relaxed)
-            std.tasks.Task.join_ok(move worker)
-            return result
-        }
-    }
-    if options.no_anim || std.tasks.Tasks.width() == 1 {
-        return session(options, wake, inbox, control, reports, false)
-    }
-    let waker = wake.waker()
-    scope {
-        let producer = fork { clock(control, inbox, waker) }
-        let result = session(options, wake, inbox, control, reports, true)
-        control.close()
-        std.tasks.Task.join_ok(move producer)
-        result
-    }
-}
-
-priv fn session(options: Options, wake: terminal.WakeChannel,
-                inbox: std.sync.Channel<bprune.features.prune.Msg>, control: std.sync.Channel<bool>,
-                reports: std.sync.Channel<bprune.shared.ScanReport>, threaded: bool) -> u8 needs {
-    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env,
-} {
+    defer std.sync.Channel.release(move reports)
+    let commands = std.sync.Channel.new<bprune.features.prune.DeleteCmd>(16)
+    defer std.sync.Channel.release(move commands)
+    let events = std.sync.Channel.new<bprune.features.prune.WorkerEvent>(64)
+    defer std.sync.Channel.release(move events)
+    let disk = std.sync.Channel.new<bprune.shared.DiskStats>(1)
+    defer std.sync.Channel.release(move disk)
+    let stop = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move stop)
+    let mail = Mailbox { reports, commands, events, disk, stop }
     let cfg = tui.RunConfig { title: "bprune" }
     let caps = terminal.caps_from_env()
     if options.ascii { caps.glyphs = .Ascii; caps.glyph_override = true }
@@ -91,8 +55,8 @@ priv fn session(options: Options, wake: terminal.WakeChannel,
     rt.note_host_size(size)
     let state = if !options.demo {
         bprune.features.prune.State {
-            items: [], jobs: [], dry_run: true, preview: true, scanning: true,
-            disk: .{ free: 0, total: 0 }, scope: options.scope, older_hours: options.older_hours, no_anim: true,
+            items: [], jobs: [], scanning: true,
+            disk: .{ free: 0, total: 0 }, scope: options.scope, older_hours: options.older_hours, no_anim: options.no_anim,
         }
     } else {
         bprune.features.prune.demo(.{
@@ -100,40 +64,69 @@ priv fn session(options: Options, wake: terminal.WakeChannel,
             older_hours: options.older_hours, no_anim: options.no_anim,
         })
     }
-    let result = drive(mut host, mut rt, mut state, wake, inbox, control, reports, threaded)
+    let result = if options.demo {
+        drive(mut host, mut rt, mut state, wake, mail)
+    } else if !options.dry_run && move plan is .Some(request) {
+        provide { bprune.features.prune.LiveFsDrainer } {
+            live(mut host, mut rt, mut state, wake, mail, request)
+        }
+    } else { 2u8 }
     if host.close() != 0 { 2 } else { result }
+}
+
+priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
+             mut state: bprune.features.prune.State, wake: terminal.WakeChannel,
+             mail: Mailbox, request: bprune.features.scan.Plan) -> u8 needs {
+    std.tasks.Tasks, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bprune.features.prune.FsDrainer,
+} {
+    let waker = wake.waker()
+    scope {
+        let scanner = fork { discover(request, mail, waker) }
+        let pool = fork {
+            bprune.features.prune.workers(mail.commands, mail.events, request.cancelled, waker)
+        }
+        let result = drive(mut host, mut rt, mut state, wake, mail)
+        request.cancelled.store(true, .Relaxed)
+        mail.commands.close()
+        mail.events.close()
+        mail.stop.close()
+        std.tasks.Task.join_ok(move pool)
+        std.tasks.Task.join_ok(move scanner)
+        result
+    }
 }
 
 priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
               mut state: bprune.features.prune.State, wake: terminal.WakeChannel,
-              inbox: std.sync.Channel<bprune.features.prune.Msg>, control: std.sync.Channel<bool>,
-              reports: std.sync.Channel<bprune.shared.ScanReport>, threaded: bool) -> u8 needs {
+              mail: Mailbox) -> u8 needs {
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
 } {
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(64)
     let last = host.now()
-    let ticking = false
     while host.is_tty() {
-        if state.scanning && reports.try_recv() is .Ok(report) {
+        if state.scanning && mail.reports.try_recv() is .Ok(report) {
             state.loaded(move report)
             rt.mark_dirty()
         }
-        while inbox.try_recv() is .Ok(msg) {
-            state.update(msg)
+        while mail.events.try_recv() is .Ok(event) {
+            state.apply(event)
             rt.mark_dirty()
         }
+        if mail.disk.try_recv() is .Ok(sample) {
+            state.disk = sample
+            rt.mark_dirty()
+        }
+        state.dispatch(mail.commands)
         if rt.modes.want != 0 && !host.apply(mut rt.modes) { return 2 }
         if rt.is_dirty() {
             bprune.pages.live.render(mut rt, mut state, host.now())
             if !rt.flush(mut host) { return 2 }
         }
         let active = state.totals().active > 0
-        if threaded && active != ticking && control.try_send(active).is_ok() { ticking = active }
-        let next = if !threaded && active { last.saturating_add(FRAME_NS) } else { 0u64 }
-        // Retry a full control queue even when no input or timer wake is pending.
-        let retry = rt.is_dirty() || (threaded && active != ticking)
-        let until = rt.keys.wait_deadline(if retry { host.now().saturating_add(1_000_000) } else { next })
+        let next = if active { last.saturating_add(FRAME_NS) } else { 0u64 }
+        let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now().saturating_add(1_000_000) } else { next })
         rt.compact_rx()
         if rt.poll_host(mut host, wake, until, mut scratch) < 0 { return 2 }
         let now = host.now()

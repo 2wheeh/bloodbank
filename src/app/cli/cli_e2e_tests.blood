@@ -1,13 +1,12 @@
 namespace bprune.app
 
 // Keep the command boundary in app. Feature tests never need to import the CLI.
-priv fn invoke(root: str, flags: [str], status: u8 = 0, defaults: bool = false) -> str needs {
+priv fn invoke(root: str, flags: [str], status: u8 = 0) -> str needs {
     std.tasks.Tasks, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } fails { std.Malformed } {
     provide { std.sys.Stdio.Capture } {
-        let args: Vec<str> = ["--root", root.clone()]
-        if !defaults { args.push("--no-default-worktrees") }
+        let args: Vec<str> = ["--root", root.clone(), "--no-default-worktrees"]
         for flag in flags { args.push(flag.clone()) }
         std.sys.Stdio.Capture.set_tty(false)
         assert execute(args, root) == status
@@ -31,12 +30,13 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
         std.sys.Fs.make_dir_all(empty)?
         std.sys.Env.Test.set("HOME", root)
         std.sys.Env.Test.set("BPRUNE_WORKTREES_DIR", sub)
-        assert invoke(empty, ["--ignore", "Cargo.toml/subdir"], 0, true)?.contains("items[1]")
+        assert worktrees_dir(Options {}) == .Some(sub.clone())
+        assert invoke(empty, ["--worktrees-dir", sub.clone(), "--ignore", "Cargo.toml/subdir"])?.contains("items[1]")
         assert invoke(empty, [])?.contains("items[0]")
-        assert invoke(empty, ["--worktrees-dir", empty.clone()], 0, true)?.contains("items[0]")
+        assert worktrees_dir(.{ worktrees_dir: .Some(empty.clone()) }) == .Some(empty.clone())
         std.os.symlink("$root/missing", "$root/dangling")?
         std.sys.Env.Test.set("BPRUNE_WORKTREES_DIR", "$root/dangling")
-        assert invoke(empty, [], 0, true)?.contains("items[0]")
+        assert directory("$root/dangling", false).is_none()
         assert invoke(empty, ["--worktrees-dir", "$root/dangling"], 2)?.contains("invalid_root")
         std.os.symlink(sub, "$root/alias")?
         assert invoke(empty, ["--root", "$root/alias/"], 2)?.contains("invalid_root")
@@ -69,9 +69,91 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
             assert tag == if i == 0 { "summary" } else if i == 1 { "item" } else { "next" }
         }
         assert invoke(root, ["--full-output"])?.starts_with("ok: true\ndata:\n  mode: dry-run")
-        for (flag, code) in [("--root=missing", "invalid_root"), ("--yes", "deletion_unavailable"), ("--bad", "invalid_args")] {
+        for (flag, code) in [("--root=missing", "invalid_root"), ("--yes=bad", "invalid_args"), ("--bad", "invalid_args")] {
             let error = std.json.decode<Problem>(invoke(root, [flag.clone(), "--json"], 2)?)?
             assert error.code == code && !error.message.is_empty()
         }
+    }
+}
+
+test "yes prunes six build outputs across formats and honors preview filters" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let sources = ["package.json", "Cargo.toml", "Package.swift", "build.gradle", "main.rs"]
+        for name in sources { std.sys.write_text("$root/$name", "source")? }
+        let outputs = ["node_modules", "target", ".build", "build", ".turbo", ".next"]
+        std.sys.Fs.make_dir_all("$root/excluded/target")?
+        std.sys.write_text("$root/excluded/Cargo.toml", "keep")?
+        for flag in ["--format=toon", "--json", "--format=jsonl", "--full-output"] {
+            for dir in outputs {
+                std.sys.Fs.make_dir_all("$root/$dir/sub")?
+                std.sys.write_text("$root/$dir/sub/cache", "cached")?
+            }
+            if flag == "--format=toon" {
+                assert invoke(root, ["--yes", "--dry-run"], 2)?.contains("invalid_args")
+                assert invoke(root, ["--yes", "--root=missing"], 2)?.contains("invalid_root")
+                assert invoke(root, ["--yes", "--older=1y"])?.contains("cleared[0]")
+                assert invoke(root, ["--yes", "--scope=worktrees"])?.contains("cleared[0]")
+            }
+            let args: Vec<str> = ["--yes", "--scope=build", "--ignore=excluded", flag.clone()]
+            if flag == "--full-output" { args.push("--json") }
+            let out = invoke(root, args)?
+            assert out.contains("disk_before") && out.contains("disk_after")
+            if flag == "--format=toon" {
+                assert out.starts_with("mode: prune\n") && out.contains("cleared[6]") && out.contains("failed_count: 0")
+            } else if flag == "--format=jsonl" {
+                let lines = out.lines()
+                assert lines.len() == 7
+                for i in 0..lines.len() {
+                    let tag = std.json.Cursor.new(lines[i]).field("type")?.as_str()?
+                    assert tag == if i == 0 { "summary" } else { "cleared" }
+                }
+            } else if flag == "--full-output" {
+                let env = std.json.Cursor.new(out)
+                assert env.field("ok")?.as_bool()? && env.field("meta")?.field("mode")?.as_str()? == "prune"
+                assert env.field("data")?.field("summary")?.field("cleared_count")?.as_u64()? == 6
+            } else {
+                let data = std.json.decode<Pruned>(out)?
+                assert data.mode == "prune" && data.cleared.len() == 6 && data.next.is_empty()
+                assert data.summary.cleared_bytes > 0 && data.summary.failed_count == 0
+                assert data.disk_before.total_bytes > 0 && data.disk_after.total_bytes > 0
+            }
+            for dir in outputs { assert !std.sys.Fs.exists("$root/$dir")? }
+            for name in sources { assert std.sys.Fs.read_text("$root/$name")? == "source" }
+            assert std.sys.Fs.exists("$root/excluded/target")?
+        }
+    }
+}
+
+test "yes reports permission failures without stopping sibling drains" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        for name in ["Cargo.toml", "package.json", "build.gradle"] { std.sys.write_text("$root/$name", "")? }
+        for dir in ["target", "node_modules", ".gradle"] {
+            std.sys.Fs.make_dir_all("$root/$dir")?
+            std.sys.write_text("$root/$dir/file", "protected")?
+        }
+        let locked = std.os.DirFd.open_dir_nofollow("$root/target")?
+        defer std.os.DirFd.close_quiet(move locked)
+        std.os.fchmod(locked.raw_fd(), 0o555)?
+        defer std.os.fchmod(locked.raw_fd(), 0o755)?
+        let data = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"], 1)?)?
+        assert data.summary.failed_count == 1 && data.summary.cleared_count == 1
+        assert data.failed[0].path == "$root/target" && data.failed[0].code is "EACCES" | "EPERM"
+        assert data.skipped.len() == 1 && data.skipped[0].reason == "cache" && data.next.len() == 1
+        assert std.sys.Fs.read_text("$root/target/file")? == "protected"
+        assert std.sys.Fs.exists("$root/.gradle/file")? && !std.sys.Fs.exists("$root/node_modules")?
     }
 }

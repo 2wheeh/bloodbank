@@ -1,0 +1,39 @@
+namespace bprune.shared.sys
+
+pub fn identity(st: std.sys.CStat) -> bprune.shared.EntryId {
+    let mtime = std.sys.stat_mtime(st)
+    .{ dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st), mtime_sec: mtime.sec, mtime_nsec: mtime.nsec }
+}
+
+pub fn resident(st: std.sys.CStat, dev: u64) -> bool {
+    std.sys.stat_dev(st) == dev && (std.sys.stat_flags(st) & 0x4000_0000) == 0
+}
+
+pub fn matches_entry(st: std.sys.CStat, id: bprune.shared.EntryId, expect_dir: bool) -> bool {
+    let kind = if expect_dir { 0x4000u16 } else { 0x8000u16 }
+    (std.sys.stat_mode(st) & 0xf000) == kind && resident(st, id.dev) && identity(st) == id
+}
+
+pub fn same_entry(path: str, id: bprune.shared.EntryId, expect_dir: bool) -> bool needs { std.os.Libc } {
+    // A trailing slash can force lstat to follow a directory symlink.
+    if path.ends_with("/") || path.ends_with("/.") || path.contains("\0") { return false }
+    let st = std.os.lstat(path) catch { std.os.Errno { .. } => return false }
+    matches_entry(st, id, expect_dir)
+}
+
+// Scanner paths are absolute and canonical. Walk one component at a time so
+// O_NOFOLLOW applies even to ancestors swapped since discovery.
+pub fn open_parent_dir_nofollow(path: str) -> (std.os.DirFd, str) needs { std.os.Libc } fails { std.os.Errno } {
+    if !path.starts_with("/") || path.contains("\0") { fail std.os.Errno { code: std.os.EINVAL } }
+    let parts = std.text.split_views(path, "/")
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part == "." || part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        if i + 1 == parts.len() { return (move dir, part.to_owned()) }
+        let next = dir.open_dir_at_nofollow(part)?
+        std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
+    }
+    fail std.os.Errno { code: std.os.EINVAL }
+}

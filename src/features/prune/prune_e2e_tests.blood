@@ -1,0 +1,126 @@
+namespace bprune.features.prune
+
+test "drain rejects symlink swaps and stale mtimes before unlinking any entries" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let path = "$root/target"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.make_dir_all("$root/keep_me")?
+        std.sys.write_text("$root/Cargo.toml", "")?
+        std.sys.write_text("$root/keep_me/file", "untouched")?
+        std.sys.write_text("$path/original", "inside")?
+        let scan = bprune.features.scan.scan(.{ roots: [root.clone()], cwd: root.clone() })
+        assert scan.items.len() == 1
+        let .Some(entry) = scan.items[0].entry else { assert false; return }
+        assert bprune.shared.sys.same_entry(path, entry, true)
+        assert !bprune.shared.sys.same_entry(path, entry, false)
+        let old = std.os.Timespec { sec: 1_600_000_000, nsec: 7 }
+        std.os.utimens(path, .{ access: old, modified: old }, 0)?
+        assert !bprune.shared.sys.same_entry(path, entry, true)
+        let stale = batch(scan, root)
+        assert stale.status() == 1 && stale.failed[0].code == "stale"
+        std.os.rename(path, "$root/saved")?
+        std.os.symlink("$root/keep_me", path)?
+        assert !bprune.shared.sys.same_entry(path, entry, true)
+        let swapped = batch(scan, root)
+        assert swapped.status() == 1 && swapped.failed[0].code == "symlink"
+        assert std.sys.Fs.read_text("$root/keep_me/file")? == "untouched"
+        assert std.sys.Fs.read_text("$root/saved/original")? == "inside"
+    }
+}
+
+test "parallel drains preserve external links, raw entries and deep post-order traversal" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let deep = "$root/target${std.text.repeat("/d", 60)}"
+        std.sys.Fs.make_dir_all(deep)?
+        std.sys.Fs.make_dir_all("$root/node_modules")?
+        std.sys.Fs.make_dir_all("$root/keep_me")?
+        std.sys.write_text("$root/keep_me/file", "untouched")?
+        std.sys.write_text("$root/Cargo.toml", "")?
+        std.sys.write_text("$root/package.json", "")?
+        std.os.link("$root/keep_me/file", "$deep/first")?
+        std.os.link("$deep/first", "$deep/second")?
+        std.os.symlink("$root/keep_me", "$root/node_modules/link")?
+        let fd = std.os.DirFd.open_dir_nofollow("$root/node_modules")?
+        defer std.os.DirFd.close_quiet(move fd)
+        // APFS requires valid UTF-8. Linux permits arbitrary non-NUL bytes.
+        if std.os.target() == .Linux { fd.mkdir_at_bytes([0xffu8, 0xfdu8], 0o755)? }
+        else { fd.mkdir_at_bytes(b"line\nbreak", 0o755)? }
+        let scan = bprune.features.scan.scan(.{ roots: [root.clone()], cwd: root.clone() })
+        assert scan.items.len() == 2
+        let report = batch(scan, root)
+        assert report.status() == 0 && report.cleared.len() == 2
+        assert !std.sys.Fs.exists("$root/target")? && !std.sys.Fs.exists("$root/node_modules")?
+        assert std.sys.Fs.read_text("$root/keep_me/file")? == "untouched"
+        for i in 0..scan.items.len() {
+            if scan.items[i].name == "target" { assert report.cleared[i].cleared_bytes == scan.items[i].bytes }
+        }
+    }
+}
+
+test "cancellation and a symlink ancestor cannot authorize a drain even when the leaf still matches" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer,
+              terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let path = "$root/project/target"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.write_text("$root/project/Cargo.toml", "")?
+        std.sys.write_text("$path/keep", "untouched")?
+        let scan = bprune.features.scan.scan(.{ roots: [root.clone()], cwd: root.clone() })
+        let .Some(cmd) = command(0, scan.items[0]) else { assert false; return }
+        let cancel = std.sync.Atomic.new(true)
+        let stopped = FsDrainer.drain(cmd, cancel, { _ => () })
+        assert stopped is .Failed { code: "cancelled", cleared_bytes: 0, .. }
+        cancel.store(false, .Relaxed)
+        std.os.rename("$root/project", "$root/saved")?
+        std.os.symlink("$root/saved", "$root/project")?
+        assert bprune.shared.sys.same_entry(path, cmd.entry, true)
+
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let waker = wake.waker()
+        let commands = std.sync.Channel.new<DeleteCmd>(1)
+        defer std.sync.Channel.release(move commands)
+        let events = std.sync.Channel.new<WorkerEvent>(1)
+        defer std.sync.Channel.release(move events)
+        let state = State { items: [], jobs: [] }
+        state.loaded(move scan)
+        state.update(.Space)
+        state.dispatch(commands)
+        commands.close()
+        scope {
+            let job = fork { workers(commands, events, cancel, waker) }
+            std.tasks.Task.join_ok(move job)
+        }
+        let .Ok(event) = events.try_recv() else { assert false; return }
+        assert event is .Failed { id: 0, cleared_bytes: 0, .. }
+        state.apply(event)
+        assert state.totals().failed == 1 && state.totals().requested == 0
+        assert std.sys.Fs.read_text("$root/saved/target/keep")? == "untouched"
+    }
+}
+
+test "batch skips confirm, blocked and merged worktrees even with valid directory identities" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let scan = bprune.shared.ScanReport {}
+        for (name, status) in [("dirty", bprune.shared.WorktreeStatus.Dirty), ("locked", .Locked), ("merged", .Merged)] {
+            std.sys.Fs.make_dir_all("$root/$name")?
+            let entry = bprune.shared.sys.identity(std.os.lstat("$root/$name")?)
+            scan.items.push(.{ root: "$root/", name: name.clone(), kind: .Worktree, status, bytes: 0, age_hours: 0, entry: .Some(entry) })
+        }
+        let result = batch(scan, root)
+        assert result.status() == 0 && result.cleared.is_empty() && result.skipped.len() == 3
+        assert result.skipped[0].reason == "confirmation required" && result.skipped[1].reason == "blocked"
+        for c in scan.items { assert std.sys.Fs.exists("$root/${c.name}")? }
+    }
+}

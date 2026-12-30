@@ -50,7 +50,7 @@ priv fn Sprite.shell(mut p: Sprite) {
 
 priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.features.prune.Totals) {
     let scale = 53.0 / s.capacity.to_f64()
-    let goal = std.num.clamp(std.f64.round(79.0 - scale * t.requested.to_f64()).to_u64(), 24u64, 79u64)
+    let goal = std.num.clamp(std.f64.round(79.0 - scale * std.num.min(t.requested, s.capacity).to_f64()).to_u64(), 24u64, 79u64)
     let level = 79.0 - scale * std.num.min(t.reclaimed, s.capacity).to_f64()
     let remaining = t.requested.saturating_sub(t.reclaimed).to_f64()
     let strength = if !s.no_anim && t.rate > 0.0 { s.energy * std.num.min(1.0, remaining / (0.4 * t.rate)) } else { 0.0 }

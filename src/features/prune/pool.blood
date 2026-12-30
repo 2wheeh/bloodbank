@@ -1,0 +1,94 @@
+namespace bprune.features.prune
+
+@derive(std.Json)
+pub struct Cleared { path: str, cleared_bytes: u64 }
+@derive(std.Json)
+pub struct Skipped { path: str, reason: str }
+@derive(std.Json)
+pub struct Failed { path: str, code: str, message: str, cleared_bytes: u64 }
+
+pub struct PruneReport {
+    cleared: Vec<Cleared> = [],
+    skipped: Vec<Skipped> = [],
+    failed: Vec<Failed> = [],
+    disk_before: bprune.shared.DiskStats,
+    disk_after: bprune.shared.DiskStats,
+    elapsed_ms: u64 = 0,
+}
+
+pub fn PruneReport.status(r: PruneReport) -> u8 { if r.failed.is_empty() { 0 } else { 1 } }
+
+priv fn width() -> u64 needs { std.tasks.Tasks } {
+    std.num.clamp(std.tasks.Tasks.width(), 1u64, 4u64)
+}
+
+// Only the six regenerable outputs are in scope. The scanner also
+// inventories .gradle caches and future worktree candidates.
+pub fn skip_reason(c: bprune.shared.Candidate) -> Option<str> {
+    if c.tier() == .Blocked { return .Some("blocked") }
+    if c.tier() == .Confirm { return .Some("confirmation required") }
+    match c.kind {
+        .Worktree => .Some("worktree"),
+        .Build(.GradleCache) => .Some("cache"),
+        .Build(.NodeModules) | .Build(.CargoTarget) | .Build(.Next) |
+        .Build(.Turbo) | .Build(.SwiftBuild) | .Build(.GradleBuild) => .None,
+    }
+}
+
+fn command(id: u64, c: bprune.shared.Candidate) -> Option<DeleteCmd> {
+    if skip_reason(c).is_some() { return .None }
+    let .Some(entry) = c.entry else { return .None }
+    .Some(.{ id, path: "${c.root}${c.name}", entry })
+}
+
+pub fn batch(scan: bprune.shared.ScanReport, disk_path: str) -> PruneReport needs {
+    FsDrainer, std.tasks.Tasks, bprune.shared.sys.DiskSpace,
+} {
+    let start = std.perf.now_ns()
+    let report = PruneReport { disk_before: scan.disk, disk_after: scan.disk }
+    let cmds = Vec.new<DeleteCmd>()
+    for id in 0..scan.items.len() {
+        let c = scan.items[id]
+        if command(id, c) is .Some(cmd) { cmds.push(move cmd) }
+        else { report.skipped.push(.{ path: "${c.root}${c.name}", reason: skip_reason(c) ?? "missing identity" }) }
+    }
+    let cancel = std.sync.Atomic.new(false)
+    let results = std.tasks.for_n_bounded(cmds.len(), width()) { i =>
+        FsDrainer.drain(cmds[i], cancel, { _ => () })
+    }
+    for event in move results {
+        match move event {
+            .Done { id, cleared_bytes } => {
+                let c = scan.items[id]
+                report.cleared.push(.{ path: "${c.root}${c.name}", cleared_bytes })
+            },
+            .Failed { id, code, message, cleared_bytes } => {
+                let c = scan.items[id]
+                report.failed.push(.{ path: "${c.root}${c.name}", code: move code, message: move message, cleared_bytes })
+            },
+            .Progress { .. } => (),
+        }
+    }
+    report.disk_after = bprune.shared.sys.DiskSpace.stats(disk_path)
+    report.elapsed_ms = std.perf.now_ns().saturating_sub(start) / 1_000_000
+    report
+}
+
+pub fn workers(commands: std.sync.Channel<DeleteCmd>, events: std.sync.Channel<WorkerEvent>,
+               cancel: std.sync.Atomic<bool>, waker: terminal.Waker) needs {
+    FsDrainer, std.tasks.Tasks, terminal.TermWakeSys,
+} {
+    let count = width()
+    let _ = std.tasks.for_n_bounded(count, count) { _ =>
+        while !cancel.load(.Relaxed) {
+            let cmd = commands.recv() catch { std.sync.ChannelClosed {} => break }
+            let event = FsDrainer.drain(cmd, cancel) { bytes =>
+                if events.try_send(.Progress { id: cmd.id, cleared_bytes: bytes }).is_ok() { let _ = waker.wake() }
+            }
+            // Only intermediate progress is lossy. Shutdown closes the
+            // receiver before joining so a full queue cannot strand a worker.
+            if events.send(move event).is_err() { break }
+            let _ = waker.wake()
+        }
+    }
+}

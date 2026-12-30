@@ -15,7 +15,7 @@ priv struct Data { mode: str, disk: Disk, summary: Summary, items: Vec<Item>, ne
 @derive(std.Json)
 priv struct Problem { code: str, message: str }
 
-priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
+priv fn preview_command(o: Options) -> str {
     // Keep suggested previews confined to the same roots and exclusions.
     let command = "bprune --dry-run"
     for root in o.roots { command.push(" --root=${std.os.shell_quote(root)}") }
@@ -24,6 +24,11 @@ priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
     if o.worktrees_dir is .Some(path) { command.push(" --worktrees-dir=${std.os.shell_quote(path)}") }
     let scope = match o.scope { .All => "all", .Build => "build", .Worktrees => "worktrees" }
     command.push(" --scope $scope")
+    command
+}
+
+priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
+    let command = preview_command(o)
     let next = Vec.new<Next>()
     if o.older_hours == 0 {
         next.push(.{ command: "$command --older 30d", description: "Preview candidates inactive for 30 days" })
@@ -38,8 +43,10 @@ priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
     let items = Vec.new<Item>()
     let bytes = 0u64
     for c in report.items {
-        bytes = bytes.saturating_add(c.bytes)
-        items.push(.{ path: "${c.root}${c.name}", kind: c.name.clone(), state: "ready", size_bytes: c.bytes, age_hours: c.age_hours })
+        let eligible = bprune.features.prune.skip_reason(c).is_none()
+        if eligible { bytes = bytes.saturating_add(c.bytes) }
+        let state = if eligible { "ready" } else { "skipped" }
+        items.push(.{ path: "${c.root}${c.name}", kind: c.name.clone(), state, size_bytes: c.bytes, age_hours: c.age_hours })
     }
     Data {
         mode: "dry-run", disk: .{ free_bytes: report.disk.free, total_bytes: report.disk.total },
@@ -71,9 +78,9 @@ priv fn toon(data: Data) -> str {
     out
 }
 
-priv fn wrap(o: Options, body: str, ok: bool) -> str {
+priv fn wrap(o: Options, body: str, ok: bool, prune: bool = false) -> str {
     if !o.full_output { return body.clone() }
-    let mode = if ok { "dry-run" } else { "error" }
+    let mode = if prune { "prune" } else if ok { "dry-run" } else { "error" }
     if o.format == .Toon {
         let out = "ok: $ok\ndata:\n"
         for line in body.lines() { out.push("  $line\n") }
@@ -84,9 +91,9 @@ priv fn wrap(o: Options, body: str, ok: bool) -> str {
     "{\"ok\":$ok,\"data\":$body,\"meta\":{\"version\":\"$VERSION\",\"mode\":\"$mode\",\"format\":\"$format\"}}"
 }
 
-priv fn record(o: Options, tag: str, object: str) -> str {
+priv fn record(o: Options, tag: str, object: str, prune: bool = false, ok: bool = true) -> str {
     let body = "{\"type\":\"$tag\",${object[1..object.len()]}"
-    "${wrap(o, body, tag != "error")}\n"
+    "${wrap(o, body, ok && tag != "error", prune)}\n"
 }
 
 priv fn render(o: Options, data: Data) -> str {
@@ -213,7 +220,6 @@ fn execute(args: [str], cwd: str) -> u8 needs {
 } {
     let o = parse(args) catch { Error.Invalid(message) => return problem(error_options(args), "invalid_args", message) }
     if o.help || o.llms { return write(if o.llms { MANIFEST } else { HELP }, 0) }
-    if o.yes { return problem(o, "deletion_unavailable", "Deletion is unavailable. Use --dry-run to preview.") }
     let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     if o.demo {
         if !tty { return problem(o, "tty_required", "--demo requires an interactive terminal") }
@@ -223,6 +229,13 @@ fn execute(args: [str], cwd: str) -> u8 needs {
     let plan = prepare(o, cwd, interactive) catch { Error.Invalid(message) => return problem(o, "invalid_root", message) }
     if !interactive {
         let report = bprune.features.scan.scan(plan)
+        if o.yes {
+            let result = provide { bprune.features.prune.LiveFsDrainer } {
+                bprune.features.prune.batch(report, plan.roots[0])
+            }
+            let status = result.status()
+            return write(render_prune(o, move result), status)
+        }
         return write(render(o, preview(o, report)), 0)
     }
     run(o, .Some(move plan))
@@ -237,4 +250,76 @@ pub fn start() -> u8 needs {
         std.sys.IoError { .. } => return problem(error_options(args), "invalid_cwd", "Cannot resolve working directory"),
     }
     execute(args, cwd)
+}
+
+@derive(Copy, std.Json)
+priv struct PruneSummary {
+    cleared_count: u64, cleared_bytes: u64, skipped_count: u64, failed_count: u64,
+}
+
+@derive(std.Json)
+priv struct Pruned {
+    mode: str, disk_before: Disk, disk_after: Disk, elapsed_ms: u64, summary: PruneSummary,
+    cleared: Vec<bprune.features.prune.Cleared>, skipped: Vec<bprune.features.prune.Skipped>,
+    failed: Vec<bprune.features.prune.Failed>, next: Vec<Next>,
+}
+
+priv fn disk(stats: bprune.shared.DiskStats) -> Disk {
+    .{ free_bytes: stats.free, total_bytes: stats.total }
+}
+
+priv fn prune_toon(data: Pruned) -> str {
+    let out = "mode: prune\n"
+    for (name, stats) in [("disk_before", data.disk_before), ("disk_after", data.disk_after)] {
+        out.push("$name:\n  free_bytes: ${stats.free_bytes}\n  total_bytes: ${stats.total_bytes}\n")
+    }
+    let s = data.summary
+    out.push("elapsed_ms: ${data.elapsed_ms}\nsummary:\n  cleared_count: ${s.cleared_count}\n  cleared_bytes: ${s.cleared_bytes}\n")
+    out.push("  skipped_count: ${s.skipped_count}\n  failed_count: ${s.failed_count}\n")
+    out.push("cleared[${s.cleared_count}]{path,cleared_bytes}:\n")
+    for item in data.cleared { out.push("  ${cell(item.path)},${item.cleared_bytes}\n") }
+    out.push("skipped[${s.skipped_count}]{path,reason}:\n")
+    for item in data.skipped { out.push("  ${cell(item.path)},${cell(item.reason)}\n") }
+    out.push("failed[${s.failed_count}]{path,code,message,cleared_bytes}:\n")
+    for item in data.failed {
+        out.push("  ${cell(item.path)},${cell(item.code)},${cell(item.message)},${item.cleared_bytes}\n")
+    }
+    out.push("next[${data.next.len()}]{command,description}:\n")
+    for n in data.next { out.push("  ${cell(n.command)},${cell(n.description)}\n") }
+    out
+}
+
+priv fn render_prune(o: Options, move report: bprune.features.prune.PruneReport) -> str {
+    let ok = report.status() == 0
+    let next = Vec.new<Next>()
+    if !ok || !report.skipped.is_empty() {
+        let command = preview_command(o)
+        if o.older_hours > 0 { command.push(" --older ${o.older_hours}h") }
+        next.push(.{ command: move command, description: "Inspect remaining outputs" })
+    }
+    let bytes = 0u64
+    for item in report.cleared { bytes = bytes.saturating_add(item.cleared_bytes) }
+    for item in report.failed { bytes = bytes.saturating_add(item.cleared_bytes) }
+    let summary = PruneSummary {
+        cleared_count: report.cleared.len(), cleared_bytes: bytes,
+        skipped_count: report.skipped.len(), failed_count: report.failed.len(),
+    }
+    let data = Pruned {
+        mode: "prune", disk_before: disk(report.disk_before), disk_after: disk(report.disk_after),
+        elapsed_ms: report.elapsed_ms, summary: move summary, cleared: move report.cleared,
+        skipped: move report.skipped, failed: move report.failed, next: move next,
+    }
+    match o.format {
+        .Toon => wrap(o, prune_toon(data), ok, true),
+        .Json => "${wrap(o, std.json.encode(data), ok, true)}\n",
+        .Jsonl => {
+            let header = "{\"mode\":\"prune\",\"disk_before\":${std.json.encode(data.disk_before)},\"disk_after\":${std.json.encode(data.disk_after)},\"elapsed_ms\":${data.elapsed_ms},\"summary\":${std.json.encode(data.summary)}}"
+            let out = record(o, "summary", header, true, ok)
+            for item in data.cleared { out.push(record(o, "cleared", std.json.encode(item), true, ok)) }
+            for item in data.skipped { out.push(record(o, "skipped", std.json.encode(item), true, ok)) }
+            for item in data.failed { out.push(record(o, "failed", std.json.encode(item), true, ok)) }
+            for n in data.next { out.push(record(o, "next", std.json.encode(n), true, ok)) }
+            out
+        },
+    }
 }

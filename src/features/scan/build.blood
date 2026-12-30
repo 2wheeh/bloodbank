@@ -112,10 +112,12 @@ priv fn Scanner.collect(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str
         std.os.Errno { .. } | Stop.Changed => { s.incomplete = true; return },
     }
     if plan.cancelled.load(.Relaxed) { return }
+    let entry = bprune.shared.sys.identity(st)
+    if !bprune.shared.sys.same_entry(target, entry, true) { s.incomplete = true; return }
     for link in m.links.items_view() { let _ = s.counted.insert(link) }
     s.items.push(.{
         root: if path == "/" { "/" } else { "$path/" }, name: rule.name.clone(), kind: .Build(rule.kind),
-        bytes: m.bytes, age_hours: age, entry: .Some(identity(st)),
+        bytes: m.bytes, age_hours: age, entry: .Some(entry),
     })
 }
 
@@ -124,7 +126,7 @@ priv fn Scanner.collect(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str
 priv fn Scanner.visit(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, rel: str,
                       dev: u64, in_git: bool) -> Option<i64> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-    if !resident(opened, dev) { return .None }
+    if !bprune.shared.sys.resident(opened, dev) { return .None }
     let entries = dir.list_dir() catch { std.os.Errno { .. } => return .None }
     let mark = s.gitignore.mark()
     defer s.gitignore.rewind(mark)
@@ -139,7 +141,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, 
         let child = std.path.join(path, entry.name)
         if excluded(child, plan.ignore) { continue }
         let st = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => { complete = false; continue } }
-        if !resident(st, dev) || s.ignored.contains(file_id(st)) { continue }
+        if !bprune.shared.sys.resident(st, dev) || s.ignored.contains(file_id(st)) { continue }
         match std.sys.stat_meta(st).kind {
             .Dir => dirs.push(entry.name.clone()),
             .File => {
@@ -188,7 +190,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, 
         if plan.cancelled.load(.Relaxed) { return .None }
         let rule = s.rules[i].clone()
         let st = dir.fstatat(rule.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
-        if resident(st, dev) && std.sys.stat_meta(st).kind == .Dir {
+        if bprune.shared.sys.resident(st, dev) && std.sys.stat_meta(st).kind == .Dir {
             s.collect(plan, dir, path, rule, st, repo, age)
         }
     }
@@ -214,7 +216,7 @@ pub fn scan(plan: Plan) -> bprune.shared.ScanReport needs {
             if excluded(root, plan.ignore) { continue }
             let st = std.os.lstat(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             let dev = std.sys.stat_dev(st)
-            if !resident(st, dev) { continue }
+            if !bprune.shared.sys.resident(st, dev) { continue }
             let skip = covered(root, dev, walked, s.ignored) catch {
                 std.sys.IoError { .. } => { s.incomplete = true; continue },
             }

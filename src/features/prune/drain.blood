@@ -1,0 +1,159 @@
+namespace bprune.features.prune
+
+pub struct DeleteCmd {
+    id: u64,
+    path: str,
+    entry: bprune.shared.EntryId,
+}
+
+pub enum WorkerEvent {
+    Progress { id: u64, cleared_bytes: u64 },
+    Done { id: u64, cleared_bytes: u64 },
+    Failed { id: u64, code: str, message: str, cleared_bytes: u64 },
+}
+
+pub shareable service FsDrainer {
+    fn drain(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ()) -> WorkerEvent
+}
+
+@derive(Copy)
+priv enum Stop { Stale, Symlink, Protected, Cancelled }
+
+priv struct Child {
+    name: Vec<u8>,
+    entry: bprune.shared.EntryId,
+    bytes: u64,
+}
+
+priv struct Frame {
+    dir: Child,
+    children: Vec<Child> = [],
+}
+
+priv struct Drain {
+    seen: Set<std.sys.FileId> = Set.new(),
+    cleared: u64 = 0,
+    last: u64 = std.perf.now_ns(),
+    scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn allocated(st: std.sys.CStat) -> u64 {
+    std.num.max(0i64, std.sys.stat_blocks(st)).to_u64().saturating_mul(512)
+}
+
+priv fn verify(st: std.sys.CStat, id: bprune.shared.EntryId, exact: bool) fails { Stop } {
+    if (std.sys.stat_mode(st) & 0xf000) == 0xa000 { fail .Symlink }
+    if !bprune.shared.sys.resident(st, id.dev) || std.sys.stat_ino(st) != id.ino ||
+       std.sys.stat_meta(st).kind != .Dir || (exact && !bprune.shared.sys.matches_entry(st, id, true)) {
+        fail .Stale
+    }
+}
+
+priv fn open_child(parent: std.os.DirFd, child: Child) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    verify(parent.fstatat_bytes(child.name, std.os.AT_SYMLINK_NOFOLLOW)?, child.entry, true)?
+    let dir = parent.open_dir_at_nofollow_bytes(child.name)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    verify(dir.borrow().fstat()?, child.entry, true)?
+    dir
+}
+
+priv fn remove_dir(parent: std.os.DirFd, child: Child) needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    // Our own unlinks have changed mtime. Recheck the directory identity.
+    verify(parent.fstatat_bytes(child.name, std.os.AT_SYMLINK_NOFOLLOW)?, child.entry, false)?
+    parent.unlink_at_bytes(child.name, std.os.AT_REMOVEDIR)?
+}
+
+priv fn Drain.account(mut d: Drain, bytes: u64, progress: u64 -> ()) {
+    d.cleared = d.cleared.saturating_add(bytes)
+    let now = std.perf.now_ns()
+    if now.saturating_sub(d.last) >= 50_000_000 {
+        progress(d.cleared)
+        d.last = now
+    }
+}
+
+// Snapshot raw names before modifying the directory. Directory offsets need
+// not remain stable across unlinks, and filenames need not be UTF-8.
+priv fn Drain.enter(mut d: Drain, dir: std.os.DirFd, move child: Child, cancel: std.sync.Atomic<bool>,
+                    progress: u64 -> ()) -> Frame needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let frame = Frame { dir: move child }
+    let names = Vec.new<Vec<u8>>()
+    let cursor = std.os.DirCursor.new()
+    while cursor.next(dir, mut d.scratch, 32768)? is .Some(ent) {
+        if cancel.load(.Relaxed) { fail .Cancelled }
+        let name = d.scratch.view_range(ent.name_off, ent.name_off + ent.name_len)
+        if name.len() == 4 && std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(name), ".git") { fail .Protected }
+        names.push(name.to_vec())
+    }
+    for name in move names {
+        if cancel.load(.Relaxed) { fail .Cancelled }
+        let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !bprune.shared.sys.resident(st, frame.dir.entry.dev) { fail .Protected }
+        let id = bprune.shared.sys.identity(st)
+        if std.sys.stat_meta(st).kind == .Dir {
+            frame.children.push(.{ name: move name, entry: id, bytes: allocated(st) })
+        } else {
+            dir.unlink_at_bytes(name, 0)?
+            if d.seen.insert(.{ dev: id.dev, low: id.ino }) { d.account(allocated(st), progress) }
+        }
+    }
+    frame
+}
+
+// Hold the target's parent throughout. Ascend via checked ".." descriptors
+// instead of holding an open descriptor per frame, even on very deep trees.
+priv fn Drain.run(mut d: Drain, cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ())
+                   needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    if cancel.load(.Relaxed) { fail .Cancelled }
+    let (parent, leaf) = bprune.shared.sys.open_parent_dir_nofollow(cmd.path)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let st = parent.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
+    verify(st, cmd.entry, true)?
+    let root = Child { name: std.bytes.of_str(leaf), entry: cmd.entry, bytes: allocated(st) }
+    let dir = open_child(parent, root)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let stack = Vec.new<Frame>()
+    stack.push(d.enter(dir, move root, cancel, progress)?)
+    loop {
+        if cancel.load(.Relaxed) { fail .Cancelled }
+        let top = stack.len() - 1
+        if (try stack[top].children.pop()) is .Ok(child) {
+            let next = open_child(dir, child)?
+            std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
+            stack.push(d.enter(dir, move child, cancel, progress)?)
+            continue
+        }
+        let .Ok(frame) = try stack.pop() else { fail .Stale }
+        if stack.is_empty() {
+            remove_dir(parent, frame.dir)?
+            d.account(frame.dir.bytes, progress)
+            return
+        }
+        let up = dir.open_dir_at_nofollow("..")?
+        std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+        verify(dir.borrow().fstat()?, stack[top - 1].dir.entry, false)?
+        remove_dir(dir, frame.dir)?
+        d.account(frame.dir.bytes, progress)
+    }
+}
+
+pub layer LiveFsDrainer: FsDrainer needs { std.os.Libc } {
+    fn drain(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ()) -> WorkerEvent {
+        let d = Drain {}
+        let id = cmd.id
+        d.run(cmd, cancel, progress) catch {
+            Stop.Cancelled => return .Failed { id, code: "cancelled", message: "Cancelled", cleared_bytes: d.cleared },
+            Stop.Protected => return .Failed { id, code: "protected", message: "Protected entry", cleared_bytes: d.cleared },
+            Stop.Symlink => return .Failed { id, code: "symlink", message: "Symlink refused", cleared_bytes: d.cleared },
+            Stop.Stale => return .Failed { id, code: "stale", message: "Entry changed", cleared_bytes: d.cleared },
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT || code == std.os.ENOTDIR || code == std.os.ELOOP {
+                    return .Failed { id, code: "stale", message: "Entry changed", cleared_bytes: d.cleared }
+                }
+                let err = std.os.Errno { code }
+                return .Failed { id, code: err.name(), message: err.message(), cleared_bytes: d.cleared }
+            },
+        }
+        .Done { id, cleared_bytes: d.cleared }
+    }
+}

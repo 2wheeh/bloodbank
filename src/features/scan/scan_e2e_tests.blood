@@ -56,7 +56,7 @@ test "allocation counts a hardlink once and guards exclude symlinks, cwd and tra
         let c = result.items[0]
         let st = std.os.lstat("$root/target")?
         let file = std.os.lstat("$root/target/file")?
-        assert c.kind == .Build(.CargoTarget) && c.entry == .Some(identity(st))
+        assert c.kind == .Build(.CargoTarget) && c.entry == .Some(bprune.shared.sys.identity(st))
         assert std.sys.stat_blocks(file) > 0
         assert c.bytes == (std.sys.stat_blocks(st) + std.sys.stat_blocks(file)).to_u64() * 512
     }
