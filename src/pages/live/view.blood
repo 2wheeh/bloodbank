@@ -37,8 +37,8 @@ priv fn header(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune
         v.text("", width: .Fill)
         v.text("DISK FREE", foreground: bprune.shared.ui.QUIET)
         if l.panel > 0 || l.width >= 65 { bprune.shared.ui.meter(mut v, s.disk.free, s.disk.total, bprune.shared.ui.CYAN, l.ascii) }
-        v.text(bprune.shared.size(s.disk.free), foreground: bprune.shared.ui.PAPER)
-        if l.panel > 0 || l.width >= 48 {
+        v.text(if s.disk.total == 0 { "--" } else { bprune.shared.size(s.disk.free) }, foreground: bprune.shared.ui.PAPER)
+        if s.disk.total > 0 && (l.panel > 0 || l.width >= 48) {
             v.text("/ ${s.disk.total / 1_000_000_000} GB", foreground: bprune.shared.ui.QUIET)
         }
     }
@@ -122,7 +122,7 @@ priv fn flow(s: bprune.features.prune.State, id: u64, mut v: tui.View<bprune.fea
 // Escape control characters before measuring a one-line path. In ASCII mode
 // preserve non-ASCII scalars visibly, including literal ellipses in filenames.
 priv fn single_line(raw: str, ascii: bool) -> str {
-    let text = if terminal.has_term_hazard(raw) { terminal.sanitize_visible(raw) } else { raw.clone() }
+    let text = terminal.sanitize_visible(raw)
     if !ascii || std.text.is_ascii(text) { return text }
     let out = std.bytes.Bytes.new()
     for c in text.chars() {
@@ -134,15 +134,6 @@ priv fn single_line(raw: str, ascii: bool) -> str {
         }
     }
     std.bytes.Bytes.into_str_lossy(move out)
-}
-
-priv fn fit(text: str, cells: u64, ascii: bool) -> str {
-    if !ascii { return ui.tokens.fit(text, cells, .Middle) }
-    if text.len() <= cells { return text.clone() }
-    if cells <= 3 { return std.text.repeat(".", cells) }
-    let left = (cells - 3) / 2
-    let right = cells - 3 - left
-    "${text[0..left]}...${text[text.len()-right..text.len()]}"
 }
 
 priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui.View<bprune.features.prune.Msg>) {
@@ -190,22 +181,20 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
 priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
     rule(l, l.width, mut v)
     let inner = l.inner(l.width).to_u64()
-    if !s.editing && !s.scanning && s.cursor < s.visible.len() {
-        let path = row_path(s, l, s.visible[s.cursor])
-        if path.truncated {
-            v.row(width: .Fill, height: .Fixed(l.foot_h), align: .Center) { mut v => reveal(path, l, mut v) }
-            return
+    if disclosure(s, l) is .Some(path) {
+        v.row(width: .Fill, height: .Fixed(l.foot_h), align: .Center) { mut v =>
+            path.reveal(s.path_scroll, l, mut v)
         }
+        return
     }
     v.row(width: .Fill, height: .Fixed(l.foot_h), gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
         if s.editing {
-            let text = single_line(s.query, l.ascii)
+            let text = tail(single_line(s.query, l.ascii), inner-3)
             let pos = text.str_width().to_u32()
-            let limit = inner.to_u32() - 3
             v.text("/", foreground: bprune.shared.ui.CYAN)
             v.input_box("query", if text.is_empty() { "Search" } else { text.clone() },
                 foreground: bprune.shared.ui.PAPER, placeholder_color: bprune.shared.ui.QUIET, is_placeholder: text.is_empty(),
-                cursor_col: pos, scroll_x: std.num.max(pos, limit) - limit, height: .Fixed(1))
+                cursor_col: pos, height: .Fixed(1))
         } else {
             let done = if s.incomplete { "Incomplete" } else { "${t.done} done" }
             let age = if s.older_hours > 0 { "${bprune.shared.age(s.older_hours)}+" } else { "" }

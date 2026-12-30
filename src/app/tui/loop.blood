@@ -17,9 +17,11 @@ priv struct Mailbox {
     stop: view std.sync.Channel<bool>,
 }
 
-priv fn discover(plan: bprune.features.scan.Plan, disk: bprune.shared.DiskStats, mail: Mailbox, waker: terminal.Waker) needs {
+priv fn discover(plan: bprune.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
     std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace, terminal.TermWakeSys,
 } {
+    let disk = bprune.shared.sys.DiskSpace.stats(plan.roots[0])
+    if mail.disk.try_send(disk).is_ok() { let _ = waker.wake() }
     let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan, .Some(disk)) }
     if mail.reports.try_send(move report).is_ok() { let _ = waker.wake() }
     while mail.stop.recv_timeout(1_000_000_000) is .Err(.Timeout) {
@@ -96,12 +98,11 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bprune.features.prune.FsDrainer,
     bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.sys.Random,
 } {
-    let disk = bprune.shared.sys.DiskSpace.stats(request.roots[0])
-    state.disk = disk
+    state.disk = .{ free: 0, total: 0 }
     state.begin_scan(pick_scan_anim(), request.roots[0])
     let waker = wake.waker()
     scope {
-        let scanner = fork { discover(request, disk, mail, waker) }
+        let scanner = fork { discover(request, mail, waker) }
         let pool = fork {
             bprune.features.prune.workers(mail.commands, mail.events, request.cancelled, waker)
         }

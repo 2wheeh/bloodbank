@@ -2,7 +2,7 @@ namespace bprune.features.prune
 
 @derive(Copy)
 pub enum Msg {
-    Move(i64), Scope(bool), Sort, Age, Search, Escape, Space, Accept { id: u64 }, ApplySearch, ClearQuery,
+    Move(i64), RevealScroll(i64), Scope(bool), Sort, Age, Search, Escape, Space, Accept { id: u64 }, ApplySearch, ClearQuery,
     Type(std.text.Char), Backspace, Tick(u64),
     Select(bprune.shared.Scope), Pick(u64), Order(bprune.shared.SortOrder),
 }
@@ -16,6 +16,7 @@ pub struct State {
     older_hours: u64 = 0,
     cursor: u64 = 0,
     first: u64 = 0,
+    path_scroll: u64 = 0,
     asking: Option<u64> = .None,
     editing: bool = false,
     query: str = "",
@@ -64,6 +65,7 @@ pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
 
 fn State.reset(mut s: State) {
     s.asking = .None
+    s.path_scroll = 0
     s.first = 0
     s.cursor = 0
     let query = std.text.lower(s.query)
@@ -186,6 +188,7 @@ pub fn State.update(mut s: State, msg: Msg) {
             if s.editing { return }
             for i in 0..s.visible.len() {
                 if s.visible[i] == id {
+                    s.path_scroll = 0
                     s.cursor = i
                     s.asking = .None
                     s.act(.None)
@@ -203,6 +206,7 @@ pub fn State.update(mut s: State, msg: Msg) {
             s.reset()
         },
         .Escape => {
+            s.path_scroll = 0
             if s.asking is .Some(_) { s.asking = .None; return }
             if !s.editing { s.older_hours = 0 }
             s.editing = false
@@ -217,7 +221,11 @@ pub fn State.update(mut s: State, msg: Msg) {
             s.reset()
         },
         _ if s.editing => (),
+        .RevealScroll(delta) => {
+            if !s.scanning { s.path_scroll = std.num.max(0i64, s.path_scroll.to_i64().saturating_add(delta)).to_u64() }
+        },
         .Move(delta) => {
+            s.path_scroll = 0
             s.asking = .None
             if !s.visible.is_empty() {
                 s.cursor = std.num.clamp(s.cursor.to_i64().saturating_add(delta), 0i64, s.visible.len().to_i64() - 1).to_u64()
@@ -230,7 +238,7 @@ pub fn State.update(mut s: State, msg: Msg) {
             }
             s.reset()
         },
-        .Search => { s.asking = .None; s.editing = true },
+        .Search => { s.path_scroll = 0; s.asking = .None; s.editing = true },
         .Space => s.act(.None),
         .Accept(id) => s.act(.Some(id)),
         .Type(_) | .Backspace => (),

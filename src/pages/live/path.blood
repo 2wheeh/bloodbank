@@ -15,12 +15,13 @@ struct Path {
     label: str,
     room: u64,
     truncated: bool,
+    nested: bool,
 }
 
-priv fn parts(s: bprune.features.prune.State, id: u64, ascii: bool) -> (str, str) {
+priv fn parts(s: bprune.features.prune.State, id: u64, ascii: bool, nested: bool) -> (str, str) {
     let c = s.items[id]
     let raw = "${c.root}${c.name}"
-    if s.scope == .All && c.parent is .Some(p) && s.visible.contains(p) {
+    if nested && c.parent is .Some(p) {
         let base = "${s.items[p].root}${s.items[p].name}/"
         let name = if raw.starts_with(base) { raw[base.len()..raw.len()].clone() } else { c.name.clone() }
         return (if ascii { "+- " } else { "└─ " }, single_line(name, ascii))
@@ -43,26 +44,63 @@ fn row_path(s: bprune.features.prune.State, l: Layout, id: u64) -> Path {
     // Right padding, cursor, gaps and either size + age or the inline prompt.
     let fixed = if s.asking == .Some(id) { 21u64 } else { 18u64 }
     let room = l.inner(l.width).to_u64().saturating_sub(fixed + label.str_width())
-    let (parent, leaf) = parts(s, id, l.ascii)
+    let nested = s.scope == .All && c.parent is .Some(p) && s.visible.contains(p)
+    let (parent, leaf) = parts(s, id, l.ascii, nested)
     let truncated = parent.str_width() + leaf.str_width() > room
-    Path { parent: move parent, leaf: move leaf, label: move label, room, truncated }
+    Path { parent: move parent, leaf: move leaf, label: move label, room, truncated, nested }
+}
+
+// single_line emits only doubled backslashes, short escapes, \xNN and
+// \u{...}. Keep each unit intact wherever we slice the displayed text.
+priv fn next_token(text: str, start: u64) -> u64 {
+    let last = start
+    if text.byte(start) == '\\' && start+1 < text.len() {
+        last += 1
+        if text.byte(last) == 'x' { last += 2 }
+        else if text.byte(last) == 'u' {
+            while last+1 < text.len() && text.byte(last) != '}' { last += 1 }
+        }
+    }
+    std.text.next_grapheme(text, last)
+}
+
+priv fn prefix_end(text: str, start: u64, cells: u64) -> u64 {
+    let end = start
+    let used = 0u64
+    while end < text.len() {
+        let next = next_token(text, end)
+        used += std.text.str_width_range(text, end, next)
+        if used > cells { break }
+        end = next
+    }
+    end
 }
 
 priv fn tail(text: str, cells: u64) -> str {
-    let start = text.len()
-    let used = 0u64
-    while start > 0 {
-        let prev = std.text.prev_grapheme(text, start)
-        used += std.text.str_width_range(text, prev, start)
-        if used > cells { break }
-        start = prev
+    let start = 0u64
+    let width = text.str_width()
+    while start < text.len() && width > cells {
+        let next = next_token(text, start)
+        width = width.saturating_sub(std.text.str_width_range(text, start, next))
+        start = next
     }
     text[start..text.len()].clone()
+}
+
+priv fn fit(text: str, cells: u64, ascii: bool) -> str {
+    if text.str_width() <= cells { return text.clone() }
+    let mark = if ascii { "..." } else { "…" }
+    if cells < mark.str_width() { return std.text.repeat(".", cells) }
+    let room = cells - mark.str_width()
+    let end = prefix_end(text, 0, room/2)
+    let right = tail(text, room - std.text.str_width_range(text, 0, end))
+    "${text[0..end]}$mark$right"
 }
 
 fn Path.fitted(p: Path, ascii: bool) -> (str, str) {
     if !p.truncated { return (p.parent.clone(), p.leaf.clone()) }
     let mark = if ascii { ".../" } else { "…/" }
+    if p.nested { mark = "${p.parent}$mark" }
     let available = p.room.saturating_sub(mark.str_width())
     let width = p.leaf.str_width()
     if width > available { return (mark, tail(p.leaf, available)) }
@@ -76,48 +114,68 @@ fn Path.fitted(p: Path, ascii: bool) -> (str, str) {
     (move mark, p.leaf.clone())
 }
 
-priv fn path_line(text: str, split: u64, mut v: tui.View<bprune.features.prune.Msg>) {
-    let mono = v.color_depth() == .Mono
-    v.rich(width: .Fill, height: .Fixed(1)) { mut v =>
-        v.span(text[0..split], foreground: bprune.shared.ui.QUIET, dim: mono)
-        v.span(text[split..text.len()], foreground: bprune.shared.ui.PAPER)
-    }
+struct Disclosure {
+    text: str,
+    split: u64,
+    breaks: Vec<u64>,
 }
 
-fn reveal(p: Path, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
-    let width = l.inner(l.width).to_u64()
-    let full = "${p.parent}${p.leaf}"
-    let split = p.parent.len()
-    let cut = full.len()
-    if full.str_width() > width {
-        // Keep the leaf together, then prefer a directory break over splitting a name.
-        if p.parent.str_width() <= width && p.leaf.str_width() <= width { cut = split }
-        else {
-            cut = 0
-            let used = 0u64
-            while cut < full.len() {
-                let next = std.text.next_grapheme(full, cut)
-                used += std.text.str_width_range(full, cut, next)
-                if used > width { break }
-                cut = next
-            }
-            if (try full[0..cut].rfind("/")) is .Ok(slash) &&
-               std.text.str_width_range(full, slash+1, full.len()) <= width {
-                cut = slash+1
-            }
+priv fn wrap(text: str, width: u64) -> Vec<u64> {
+    let breaks = Vec.new<u64>()
+    let start = 0u64
+    breaks.push(start)
+    while start < text.len() {
+        let end = prefix_end(text, start, width)
+        if end == start { end = next_token(text, start) }
+        if end < text.len() && (try text[start..end].rfind("/")) is .Ok(slash) {
+            // Break at a directory boundary if the next component can fit
+            // on a fresh line. Long names need the whole available width.
+            let after = start+slash+1
+            let next = prefix_end(text, after, width)
+            if next == text.len() || text[after..next].contains("/") { end = after }
         }
+        breaks.push(end)
+        start = end
     }
-    v.col(width: .Fill, height: .Fixed(if cut == full.len() { 1 } else { 2 })) { mut v =>
-        path_line(full[0..cut], std.num.min(split, cut), mut v)
-        if cut < full.len() {
-            let rest = full[cut..full.len()]
-            if rest.str_width() <= width {
-                path_line(rest, split.saturating_sub(cut), mut v)
-            } else {
-                let mark = if l.ascii { "..." } else { "…" }
-                let end = tail(rest, width - mark.str_width())
-                let parent = split.saturating_sub(full.len() - end.len())
-                path_line("$mark$end", mark.len() + parent, mut v)
+    breaks
+}
+
+fn disclosure(s: bprune.features.prune.State, l: Layout) -> Option<Disclosure> {
+    if s.editing || s.scanning || s.cursor >= s.visible.len() { return .None }
+    let id = s.visible[s.cursor]
+    if !row_path(s, l, id).truncated { return .None }
+    // Nested rows are relative to their visible worktree. Always disclose
+    // the original candidate path, independent of the current scope.
+    let (parent, leaf) = parts(s, id, l.ascii, false)
+    let text = "$parent$leaf"
+    let width = l.inner(l.width).to_u64()
+    let breaks = wrap(text, width)
+    if breaks.len()-1 > l.foot_h.to_u64() {
+        // Reserve space for either edge marker without covering any text.
+        breaks = wrap(text, width - if l.ascii { 3u64 } else { 1u64 })
+    }
+    .Some(.{ text: move text, split: parent.len(), breaks: move breaks })
+}
+
+fn Disclosure.limit(p: Disclosure, l: Layout) -> u64 {
+    (p.breaks.len()-1).saturating_sub(l.foot_h.to_u64())
+}
+
+fn Disclosure.reveal(p: Disclosure, scroll: u64, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    let mono = v.color_depth() == .Mono
+    let mark = if l.ascii { "..." } else { "…" }
+    let first = std.num.min(scroll, p.limit(l))
+    let stop = std.num.min(first+l.foot_h.to_u64(), p.breaks.len()-1)
+    v.col(width: .Fill, height: .Fixed((stop-first).to_u16())) { mut v =>
+        for i in first..stop {
+            let start = p.breaks[i]
+            let end = p.breaks[i+1]
+            let split = std.num.clamp(p.split, start, end)
+            v.rich(width: .Fill, height: .Fixed(1)) { mut v =>
+                if i == first && start > 0 { v.span(mark, foreground: bprune.shared.ui.CYAN) }
+                v.span(p.text[start..split], foreground: bprune.shared.ui.QUIET, dim: mono)
+                v.span(p.text[split..end], foreground: bprune.shared.ui.PAPER)
+                if i+1 == stop && end < p.text.len() { v.span(mark, foreground: bprune.shared.ui.CYAN) }
             }
         }
     }

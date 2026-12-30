@@ -31,7 +31,7 @@ In a terminal, bprune opens one screen with a pulse or lens scan view, `~`-short
 - **Tier 2** (dirty, unmerged, detached, default branch, or unknown ignored files like `.env`): `Space`, then `y` or `Enter` on the same row to force removal. A second `Space` or click never confirms.
 - **Blocked** (CWD, locked, Git op in progress, nested repo, unverifiable registration): disabled.
 
-Keys: `↑`/`↓` or `j`/`k` move · `Tab`/`Shift+Tab` scope · `s` sort · `a` age · `/` search · `Esc` cancel/clear · `q`/`Ctrl+C` quit.
+Keys: `↑`/`↓` or `j`/`k` move · `←`/`→` or `h`/`l` scroll a long path in the footer · `Tab`/`Shift+Tab` scope · `s` sort · `a` age · `/` search · `Esc` cancel/clear · `q`/`Ctrl+C` quit.
 Display: min `42×14`, `--no-anim`, `NO_COLOR=1`, `BLOOD_TERM_GLYPHS=octant|block|ascii`, `--ascii`.
 
 ## Agent CLI

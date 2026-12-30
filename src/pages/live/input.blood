@@ -1,7 +1,7 @@
 namespace bprune.pages.live
 
 priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
-                page: i64) -> Option<bprune.features.prune.Msg> {
+                l: Layout) -> Option<bprune.features.prune.Msg> {
     if code == terminal.KEY_ESCAPE { return .Some(.Escape) }
     if !repeat && code == terminal.KEY_ENTER && s.editing { return .Some(.ApplySearch) }
     if !repeat && !s.editing && (code == terminal.KEY_ENTER || code == 'y') && s.asking is .Some(id) {
@@ -14,6 +14,17 @@ priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
         }
         return .None
     }
+    let left = code == terminal.KEY_LEFT || code == 'h'
+    if left || code == terminal.KEY_RIGHT || code == 'l' {
+        if disclosure(s, l) is .Some(path) {
+            let limit = path.limit(l)
+            if limit > 0 && (if left { s.path_scroll > 0 } else { s.path_scroll < limit }) {
+                return .Some(.RevealScroll(if left { -1 } else { 1 }))
+            }
+        }
+        return .None
+    }
+    let page = l.count.to_i64()
     if code == terminal.KEY_DOWN || code == 'j' { return .Some(.Move(1)) }
     if code == terminal.KEY_UP || code == 'k' { return .Some(.Move(-1)) }
     if code == terminal.KEY_PAGE_DOWN { return .Some(.Move(page)) }
@@ -37,7 +48,8 @@ pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.featu
              ev: terminal.Event) -> bool {
     let small = too_small(rt.cols, rt.rows)
     if small { s.asking = .None }
-    let page = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii).count
+    let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
+    if ev is .Resize { s.path_scroll = 0 }
     let msg: Option<bprune.features.prune.Msg> = .None
     if ev is .Key { code, mods, kind, .. } {
         if kind == terminal.KEY_RELEASE { return false }
@@ -49,7 +61,7 @@ pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.featu
         if code == terminal.KEY_TAB {
             if kind != terminal.KEY_REPEAT { msg = .Some(.Scope(mods == terminal.MOD_SHIFT)) }
         } else {
-            msg = key_msg(s, code, kind == terminal.KEY_REPEAT, page.to_i64())
+            msg = key_msg(s, code, kind == terminal.KEY_REPEAT, l)
         }
     } else if s.scanning && ev is .Mouse | .Paste {
         return false
@@ -73,7 +85,7 @@ pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.featu
     if too_small(rt.cols, rt.rows) { s.asking = .None }
     if msg is .Some(m) {
         s.update(m)
-        s.fit(page)
+        s.fit(l.count)
         rt.mark_dirty()
     }
     false

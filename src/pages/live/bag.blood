@@ -83,8 +83,9 @@ priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.f
         if strength > 2.0 && (i == 3 || i == 14) {
             let phase = s.wave_phase + if i == 3 { 0.0 } else { 0.5 }
             let f = phase - std.f64.floor(phase)
+            if f >= 0.42 { continue }
             let lift = (5.0 * (strength - 2.0) * std.f64.sin(3.14159265 * f / 0.42)).to_u64()
-            if f < 0.42 && lift > 1 {
+            if lift > 1 {
                 let y = std.num.max(24u64, top.saturating_sub(lift).saturating_sub(1))
                 p.rect(x, y, 2, std.num.min(2u64, bottom.saturating_sub(y)), 0xff7785)
             }
@@ -133,7 +134,7 @@ priv fn Sprite.label(mut p: Sprite) {
     let half = arm/3
     let cx = (left+right)/2
     let cy = first+arm
-    let wide = if p.step == 2 { std.num.min(arm*2, (right-left)/2-1) } else { arm }
+    let wide = std.num.min(if p.step == 2 { arm*2 } else { arm }, (right-left)/2-1)
     p.fill(cx-half, cy-arm, 2*half+1, 2*arm+1, 0xdc1030)
     p.fill(cx-wide, cy-half, 2*wide+1, 2*half+1, 0xdc1030)
     if bars > 0 {
@@ -159,11 +160,11 @@ priv fn Sprite.ports(mut p: Sprite, busy: bool, drip: f64) {
     let bottom = p.y(104)
     let pool = std.num.min(bottom-1, p.y(100))
     let tip = if busy { 0xff3859u32 } else { 0x8399acu32 }
-    p.fill(mid-neck, p.y(85), 2*neck, top-p.y(85), 0xbdcddd)
+    p.fill(mid-neck, p.y(85), 2*neck, top.saturating_sub(p.y(85)), 0xbdcddd)
     p.fill(mid-half, top, 2*half, bottom-top, 0x8c9eb1)
-    p.fill(mid-half+1, top+1, 2*half-2, pool-top-1, 0x182031)
+    p.fill(mid-half+1, top+1, 2*half-2, pool.saturating_sub(top+1), 0x182031)
     p.fill(mid-half+1, pool, 2*half-2, bottom-pool, tip)
-    p.fill(mid-neck, bottom, 2*neck, p.y(107)-bottom, 0x93a5b9)
+    p.fill(mid-neck, bottom, 2*neck, p.y(107).saturating_sub(bottom), 0x93a5b9)
     p.fill(mid-1, p.y(107), 2, p.y(112)-p.y(107), tip)
     if busy && pool > top+2 {
         let y = top+1 + ((pool-top-2).to_f64()*drip).to_u64()

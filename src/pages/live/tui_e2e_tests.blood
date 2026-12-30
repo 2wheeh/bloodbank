@@ -303,3 +303,55 @@ test "focused paths drop whole parents and reveal the full path in the fixed foo
         assert s.items[1].root == "/home/dev/src/bprune/" && s.items[1].name == "target"
     }
 }
+
+test "nested builds disclose the same full path across scopes and scroll through hidden directories" {
+    let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    let root = "/home/dev/trees/branch/"
+    root.push(std.text.repeat("main-project-application-code/", 3))
+    let end = std.text.repeat("test-bench-library-packages/", 2)
+    s.loaded(.{ items: [
+        .{ root: "/home/dev/trees/", name: "branch", kind: .Worktree, bytes: 500, age_hours: 24 },
+        .{ root: "${root}DEV/$end", name: "target", kind: .Build(.CargoTarget), parent: .Some(0), bytes: 300, age_hours: 24 },
+        .{ root: "${root}PROD/$end", name: "target", kind: .Build(.CargoTarget), parent: .Some(0), bytes: 200, age_hours: 24 },
+    ] })
+    let a = tui.TestApp.new<bprune.features.prune.Msg>(112, 32)
+    input(mut a, mut s, b"jl")
+    assert s.path_scroll == 0 && a.row(7).contains("└─ …/")
+    assert a.row(26).contains("~/trees/branch/") && a.row(27).contains("/DEV/") && a.row(28).contains("${end}target")
+    let footer = [a.row(26), a.row(27), a.row(28)]
+    input(mut a, mut s, b"\t\t")
+    assert s.scope == .Build
+    for i in 0u64..3 { assert a.row(26+i) == footer[i] }
+    a.resize(80, 24)
+    frame(mut a, mut s)
+    assert a.row(19).contains("~/trees/branch/") && a.row(20).contains("/…") && !a.contains("/DEV/")
+    input(mut a, mut s, b"\x1b[C")
+    assert s.path_scroll == 1 && a.row(19).contains("…main-project") && a.row(20).contains("/DEV/")
+    input(mut a, mut s, b"j")
+    assert s.path_scroll == 0 && !a.contains("/PROD/")
+    input(mut a, mut s, b"l")
+    assert a.row(20).contains("/PROD/")
+    input(mut a, mut s, b"llll")
+    assert s.path_scroll == 3 && a.row(20).contains("/target")
+    input(mut a, mut s, b"h\x1b[D")
+    assert s.path_scroll == 1 && a.row(20).contains("/PROD/")
+    input(mut a, mut s, b"/hl")
+    assert s.path_scroll == 0 && s.query == "hl"
+}
+
+test "ASCII path rows and wrapping keep literal backslashes and escape tokens distinct" {
+    let a = tui.TestApp.new_mono<bprune.features.prune.Msg>(80, 24)
+    let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    let prefix = std.text.repeat("x", 40)
+    let suffix = std.text.repeat("y", 20)
+    s.loaded(.{ items: [
+        .{ root: "/home/dev/", name: "${prefix}é$suffix", kind: .Build(.CargoTarget), bytes: 3, age_hours: 24 },
+        .{ root: "/home/dev/", name: "foo\\nbar", kind: .Build(.CargoTarget), bytes: 2, age_hours: 24 },
+        .{ root: "/home/dev/", name: "foo\nbar", kind: .Build(.CargoTarget), bytes: 1, age_hours: 24 },
+    ] })
+    frame(mut a, mut s)
+    assert a.row(6).contains("foo\\\\nbar") && a.row(7).contains("foo\\nbar")
+    assert a.row(5).contains(".../$suffix")
+    assert a.row(19).contains("~/$prefix") && a.row(20).contains("\\u{00e9}$suffix")
+    assert fit(single_line("abé0123456789éyz", true), 13, true) == "ab...yz"
+}
