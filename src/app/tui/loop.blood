@@ -125,6 +125,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(64)
     let last = host.now()
+    let last_progress: terminal.ProgressState = .Hidden
     while host.is_tty() {
         if state.scanning && mail.reports.try_recv() is .Ok(report) {
             state.loaded(move report)
@@ -155,7 +156,11 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
                     let ratio = std.num.min(totals.reclaimed, totals.requested).to_f64() / totals.requested.to_f64()
                     .Normal { pct: (ratio * 100.0).to_u8() }
                 } else { .Hidden }
-            if rt.progress != progress { rt.set_progress(progress) }
+            if last_progress != progress {
+                // Host owns exit/suspend cleanup and replays progress on resume.
+                if !host.set_progress(progress) { return 2 }
+                last_progress = progress
+            }
             bprune.pages.live.render(mut rt, mut state, host.now())
             if !rt.flush(mut host) { return 2 }
         }

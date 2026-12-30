@@ -449,3 +449,143 @@ test "matching ignores retain empty unknown directories and case-folded secrets"
         }
     }
 }
+
+test "case-folded ignore negations protect re-included files at scan and before drain" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+              bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, [])?
+        let repo = "$root/repo"
+        let wt = "$root/trees/project/folded"
+        let _ = bprune.shared.sys.fixture_git(repo, ["config", "core.ignorecase", "true"])?
+        std.sys.write_text("$repo/.gitignore", "target/*\n!target/keep\n")?
+        let _ = bprune.shared.sys.fixture_git(repo, ["commit", "-qam", "protect keep"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-qb", "folded", wt.clone()])?
+        std.sys.Fs.make_dir_all("$wt/target")?
+        std.sys.write_text("$wt/target/KEEP", "preserve")?
+        let dirty = inventory(root, root)
+        assert !dirty.incomplete && dirty.items[0].status == .Dirty
+
+        // Now move the rules to info/exclude. Adding just the negation
+        // after scanning must stop the parent before its first child drain.
+        std.sys.write_text("$wt/.gitignore", "")?
+        let _ = bprune.shared.sys.fixture_git(wt, ["commit", "-qam", "use excludes"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["merge", "--ff-only", "folded"])?
+        let exclude = "$repo/.git/info/exclude"
+        std.sys.write_text(exclude, "target/*\n")?
+        let merged = inventory(root, root)
+        assert merged.items[0].status == .Merged
+        std.sys.write_text(exclude, "target/*\n!target/keep\n")?
+        let result = bprune.features.prune.batch(merged, root)
+        assert result.failed.len() == 1 && result.failed[0].code == "stale" && result.failed[0].cleared_bytes == 0
+        assert std.sys.Fs.read_text("$wt/target/KEEP")? == "preserve"
+    }
+}
+
+test "extensions subsections cannot disable the worktree config safety check" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["unsafe"])?
+        let wt = "$root/trees/project/unsafe"
+        let _ = bprune.shared.sys.fixture_git("$root/repo", ["config", "extensions.worktreeConfig", "true"])?
+        let _ = bprune.shared.sys.fixture_git(wt, ["config", "--worktree", "filter.driver.clean", "cat"])?
+        let config = "$root/repo/.git/config"
+        let original = std.sys.Fs.read_text(config)?
+        std.sys.write_text(config, "$original\n[extensions \"unrelated\"]\nworktreeConfig = false\n")?
+        assert inventory(root, root).items[0].tier() == .Blocked
+    }
+}
+
+test "local and origin symbolic ref chains preserve default branch confirmation" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["alias", "stable"])?
+        let repo = "$root/repo"
+        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "refs/heads/alias", "refs/heads/main"])?
+        let prefix = "refs/remotes/origin"
+        let _ = bprune.shared.sys.fixture_git(repo, ["update-ref", "$prefix/stable", "HEAD"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "$prefix/default", "$prefix/stable"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "$prefix/HEAD", "$prefix/default"])?
+        provide { std.sys.Process.Test } {
+            let scan = inventory(root, root)
+            assert !scan.incomplete && scan.items.len() == 2
+            for c in scan.items { assert c.status == .Clean && c.tier() == .Confirm }
+        }
+    }
+}
+
+test "collapsed untracked directories preserve the nested case-folded secret badge" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, [])?
+        let repo = "$root/repo"
+        let wt = "$root/trees/project/secret"
+        let _ = bprune.shared.sys.fixture_git(repo, ["config", "core.ignorecase", "true"])?
+        std.sys.write_text("$repo/.gitignore", ".env*\n")?
+        let _ = bprune.shared.sys.fixture_git(repo, ["commit", "-qam", "ignore secrets only"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-qb", "secret", wt.clone()])?
+        for dir in ["private", "private/sub"] {
+            std.sys.Fs.make_dir_all("$wt/$dir")?
+            std.sys.write_text("$wt/$dir/.ENV.local", "keep")?
+            let scan = inventory(root, root)
+            assert scan.items.len() == 1 && scan.items[0].badge() == ".env"
+            std.sys.Fs.remove("$wt/$dir/.ENV.local")?
+        }
+    }
+}
+
+test "precomposed index entries protect decomposed build paths and submodules" {
+    if !std.os.macos() { return }
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+              bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, [])?
+        let repo = "$root/repo"
+        let project = "$repo/Cafe\u{301}"
+        let _ = bprune.shared.sys.fixture_git(repo, ["config", "core.precomposeUnicode", "true"])?
+        std.sys.Fs.make_dir_all("$project/target")?
+        std.sys.write_text("$project/Cargo.toml", "")?
+        std.sys.write_text("$project/target/owned", "keep")?
+        let _ = bprune.shared.sys.fixture_git(repo, ["add", "-f", "Cafe\u{301}/target/owned"])?
+        let index = bprune.shared.sys.fixture_git(repo, ["ls-files", "-z"])?
+        assert index.contains("Caf\u{e9}/target/owned")
+        let _ = bprune.shared.sys.fixture_git(repo, ["init", "-q", "--separate-git-dir=$repo/.git/dep", "De\u{301}p"])?
+        let _ = bprune.shared.sys.fixture_git("$repo/De\u{301}p", ["commit", "--allow-empty", "-qm", "dep"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["add", "De\u{301}p"])?
+        let scan = inventory(root, root)
+        assert !scan.incomplete && scan.items.is_empty()
+        let result = bprune.features.prune.batch(scan, root)
+        assert result.cleared.is_empty() && std.sys.Fs.read_text("$project/target/owned")? == "keep"
+    }
+}
+
+test "a fresh index check rejects staging after scan even when the build identity is unchanged" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+              bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, [])?
+        let repo = "$root/repo"
+        std.sys.Fs.make_dir_all("$repo/target")?
+        std.sys.write_text("$repo/target/file", "keep")?
+        let scan = inventory(root, root)
+        assert !scan.incomplete && scan.items.len() == 1 && scan.items[0].in_repo
+        let _ = bprune.shared.sys.fixture_git(repo, ["add", "-f", "target/file"])?
+        let .Some(entry) = scan.items[0].entry else { assert false; return }
+        assert bprune.shared.sys.same_entry("$repo/target", entry, true)
+        let result = bprune.features.prune.batch(scan, root)
+        assert result.failed.len() == 1 && result.failed[0].code == "stale" && result.failed[0].cleared_bytes == 0
+        assert std.sys.Fs.read_text("$repo/target/file")? == "keep"
+    }
+}

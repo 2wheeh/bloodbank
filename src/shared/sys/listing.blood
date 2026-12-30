@@ -46,8 +46,8 @@ priv fn bulk(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, cancel: 
                     offset = rec_end
                     let name = std.text.from_utf8_slice(raw[noff..noff+raw_len])?
                     let kind = walk.darwin_objtype_kind(objtype)
-                    if search && has_objtype && entry_err == 0 && kind != .Dir && name != ".git" { continue }
-                    if entry_err != 0 || !has_objtype || !has_fileid || (ret_cmn & DEVICE_FLAGS) != DEVICE_FLAGS ||
+                    if search && has_objtype && objtype != 0 && entry_err == 0 && kind != .Dir && name != ".git" { continue }
+                    if entry_err != 0 || !has_objtype || objtype == 0 || !has_fileid || (ret_cmn & DEVICE_FLAGS) != DEVICE_FLAGS ||
                        (want is .Metadata && (ret_cmn & walk.DARWIN_ATTR_CMN_MODTIME) == 0) ||
                        (kind == .Dir && (ret_dir & MOUNT_ALLOC) != MOUNT_ALLOC) ||
                        (kind != .Dir && (ret_file & walk.DARWIN_FILE_ATTRS_REQUIRED) != walk.DARWIN_FILE_ATTRS_REQUIRED) {

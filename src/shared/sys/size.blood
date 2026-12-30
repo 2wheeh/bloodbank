@@ -21,6 +21,7 @@ pub struct Measurement {
     nested: bool = false,
     protected: bool = false,
     fallback: bool = false,
+    negation: bool = false,
     env_dirs: Set<std.sys.FileId> = Set.new(),
     links: Map<std.sys.FileId, u64> = Map.new(),
     bytes: u64 = 0,
@@ -35,6 +36,7 @@ pub fn Measurement.include(mut m: Measurement, child: Measurement) {
     m.bytes = m.bytes.saturating_add(child.bytes)
     m.nested = m.nested || child.nested
     m.fallback = m.fallback || child.fallback
+    m.negation = m.negation || child.negation
     for id in child.env_dirs.items_view() { let _ = m.env_dirs.insert(id) }
     for id in child.links.keys_view() { m.links.insert(id, child.links.get(id) ?? 0) }
 }
@@ -45,6 +47,34 @@ pub fn Measurement.total(m: Measurement, counted: Set<std.sys.FileId>) -> u64 {
         if !counted.contains(id) { bytes = bytes.saturating_add(m.links.get(id) ?? 0) }
     }
     bytes
+}
+
+// Git may open a differently cased ignore file on a folded volume.
+pub fn needs_porcelain(child: Child) -> bool {
+    child.kind == .Other || std.text.eq_ignore_ascii_case(child.name, ".gitattributes") ||
+        (child.name != ".gitignore" && std.text.eq_ignore_ascii_case(child.name, ".gitignore"))
+}
+
+// Negation is only special at the beginning of a pattern. Ignore escaped
+// bangs and comments, and allow the initial UTF-8 byte order mark.
+pub fn has_negation(raw: [u8]) -> bool {
+    std.bytes.starts_with(raw, b"!") || std.bytes.starts_with(raw, b"\xef\xbb\xbf!") ||
+        std.bytes.find(raw, 0, raw.len, b"\n!") < raw.len
+}
+
+// Rechecks and pruned output trees have only a directory descriptor. Keep
+// ignore-file reads relative, bounded and non-blocking on a raced entry.
+pub fn read_ignore(dir: std.os.DirFd) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let flags = std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let fd = dir.open_at_bytes(".gitignore", flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if std.sys.stat_meta(st).kind != .File || std.sys.stat_size(st) > 4_194_304 { fail .Changed }
+    let len = std.sys.stat_size(st).to_u64()
+    let buf = std.bytes.Bytes.with_capacity(len + 1)
+    while buf.len() <= len && buf.read_from_fd_upto(fd, len + 1 - buf.len())? > 0 {}
+    if buf.len() != len { fail .Changed }
+    move buf
 }
 
 priv struct Frame {
@@ -61,11 +91,13 @@ priv fn frame(dir: std.os.DirFd, id: std.sys.FileId, mut scratch: std.bytes.Byte
 }
 
 // On ascent verify ".." against the original parent before using its saved
-// children. The pre-delete pass checks secrets and boundaries only.
+// children. The pre-delete pass skips allocation accounting.
 fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: bprune.shared.EntryId,
-                         ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>, mode: Listing)
+                         ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>, mode: Listing, base_depth: u64)
                          needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
     let scratch = std.bytes.Bytes.new()
+    // Standalone sizing has no enclosing checkout to classify.
+    let inspect_ignore = mode is .Recheck || base_depth > 0
     let stack = Vec.new<Frame>()
     stack.push(frame(dir, .{ dev: entry.dev, low: entry.ino }, mut scratch, cancelled, mode)?)
     if stack[0].entry != entry { fail .Changed }
@@ -92,7 +124,11 @@ fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: bprun
         if std.text.eq_ignore_ascii_case(child.name, ".git") && !(mode is .Recheck && top == 0 && child.name == ".git") {
             m.nested = true
         }
-        if child.name == ".gitattributes" || child.kind == .Other || top >= 127 { m.fallback = true }
+        if inspect_ignore && !m.negation && child.kind == .File && child.name == ".gitignore" {
+            let data = read_ignore(dir)?
+            m.negation = has_negation(data.view_of())
+        }
+        if needs_porcelain(child) || base_depth + top >= 127 { m.fallback = true }
         if mode is .Size { m.add(child) }
         if child.kind == .Dir {
             let next = dir.open_dir_at_nofollow(child.name)?
@@ -103,15 +139,19 @@ fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: bprun
     }
 }
 
-pub fn measure(path: str, entry: bprune.shared.EntryId, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>)
-               -> Measurement needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
+priv fn open_output(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno, Stop } {
     let (parent, leaf) = open_parent_dir_nofollow(path)?
     defer std.os.DirFd.close_quiet(move parent)
     if mount_at(parent, leaf)? { fail .Protected }
-    let dir = parent.open_dir_at_nofollow(leaf)?
+    parent.open_dir_at_nofollow(leaf)?
+}
+
+pub fn measure(path: str, entry: bprune.shared.EntryId, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>,
+               base_depth: u64) -> Measurement needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
+    let dir = open_output(path)?
     defer std.os.DirFd.close_quiet(move dir)
     let m = Measurement { bytes: allocated(dir.borrow().fstat()?) }
-    m.walk_tree(mut dir, entry, ignored, cancel, .Size)?
+    m.walk_tree(mut dir, entry, ignored, cancel, .Size, base_depth)?
     if !same_entry(path, entry, true) { fail .Changed }
     move m
 }

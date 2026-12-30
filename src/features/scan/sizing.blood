@@ -4,6 +4,7 @@ namespace bprune.features.scan
 // only an eligible build has its own row in the inventory.
 struct Output {
     path: str,
+    base_depth: u64, // Worktree-relative depth, zero for a standalone build.
     entry: bprune.shared.EntryId,
     candidate: Option<bprune.shared.Candidate> = .None,
 }
@@ -11,7 +12,7 @@ struct Output {
 enum ResultSize { Sized(bprune.shared.sys.Measurement), Protected, Failed }
 
 fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child: bprune.shared.sys.Child,
-                 rule: Option<u64>, repo: bool, age: u64) -> bool needs { std.os.Libc, bprune.shared.sys.GitInspect } {
+                 rule: Option<u64>, repo: bool, age: u64, base_depth: u64) -> bool needs { std.os.Libc, bprune.shared.sys.GitInspect } {
     let target = std.path.join(path, child.name)
     let eligible = rule.is_some() && plan.builds && age >= plan.older_hours && !within(plan.cwd, target) &&
                    !s.protected.contains(child.id) && s.seen.insert(child.id)
@@ -21,7 +22,7 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
         }
     }
     if eligible && repo {
-        eligible = bprune.shared.sys.GitInspect.untracked(mut s.cache, path, child.name) catch {
+        eligible = bprune.shared.sys.GitInspect.untracked(mut s.cache, path, child.name, true) catch {
             std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => { s.incomplete = true; false },
         }
     }
@@ -30,11 +31,11 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
     if bprune.shared.sys.file_id(st) != child.id || std.sys.stat_meta(st).kind != .Dir ||
        !bprune.shared.sys.resident(st, child.id.dev) { return false }
     let entry = bprune.shared.sys.identity(st)
-    let job = Output { path: move target, entry }
+    let job = Output { path: move target, entry, base_depth: if s.in_tree { base_depth } else { 0 } }
     if eligible && rule is .Some(i) {
         job.candidate = .Some(.{
             root: if path == "/" { "/" } else { "$path/" }, name: child.name.clone(), kind: .Build(s.rules[i].kind),
-            bytes: 0, age_hours: age, entry: .Some(entry),
+            bytes: 0, age_hours: age, in_repo: repo, entry: .Some(entry),
         })
     }
     s.jobs.push(move job)
@@ -43,20 +44,19 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
 
 priv fn size_output(job: Output, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> ResultSize
                     needs { std.os.Libc, walk.DarwinBulkSys } {
-    let size = bprune.shared.sys.measure(job.path, job.entry, ignored, cancel) catch {
+    let size = bprune.shared.sys.measure(job.path, job.entry, ignored, cancel, job.base_depth) catch {
         bprune.shared.sys.Stop.Protected | bprune.shared.sys.Stop.Cancelled => return .Protected,
         std.os.Errno { .. } | std.Malformed { .. } | bprune.shared.sys.Stop.Changed => return .Failed,
     }
     .Sized(move size)
 }
 
-// The plan budgets two live descriptors per worker. Keep headroom for the
-// source fd, the TUI, and a transient third descriptor during ascent.
+// Each worker holds at most two descriptors. Reserve room for the source fd and TUI.
 fn Scanner.sizes(s: Scanner, plan: Plan) -> Vec<ResultSize> needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
     let jobs = s.jobs
     let ignored = s.ignored
     let limit = std.num.min(std.tasks.Tasks.width(), 12u64)
-    let workers = walk.compute_fd_plan_reserved(limit, 16 + limit).workers
+    let workers = walk.compute_fd_plan_reserved(limit, 16).workers
     std.tasks.for_n_bounded(jobs.len(), workers) { i => size_output(jobs[i], ignored, plan.cancelled) }
 }
 

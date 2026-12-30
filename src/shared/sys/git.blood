@@ -14,7 +14,7 @@ pub struct Inspection {
 pub shareable service GitInspect {
     fn inspect(mut cache: GitCache, path: str, cwd: str, size: Measurement, cancel: std.sync.Atomic<bool>) -> Inspection
     fn recheck(path: str, entry: bprune.shared.EntryId, cancel: std.sync.Atomic<bool>) -> Inspection
-    fn untracked(mut cache: GitCache, project: str, name: str) -> bool fails { std.sys.IoError, Unsafe }
+    fn untracked(mut cache: GitCache, project: str, name: str, require_repo: bool) -> bool fails { std.sys.IoError, Unsafe }
 }
 
 pub shareable service GitRemove {
@@ -251,6 +251,14 @@ priv fn blocked(gitdir: str, common: str) -> Option<bprune.shared.WorktreeStatus
     .None
 }
 
+priv fn exclude_negation(common: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$common/info/exclude", 4_194_304) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        _ => ?,
+    }
+    has_negation(raw.view_of())
+}
+
 priv fn classify(mut result: Inspection, mut cache: GitCache, path: str, cwd: str, size: Measurement,
                  cancel: std.sync.Atomic<bool>) -> bprune.shared.WorktreeStatus
                  needs { std.os.Libc, std.sys.Fs, std.sys.Process }
@@ -286,9 +294,13 @@ priv fn classify(mut result: Inspection, mut cache: GitCache, path: str, cwd: st
     if data.hidden { return .Dirty }
     let external_refs = cfg.fallback || present("$common/shallow")? || present("$common/info/grafts")? ||
         present("$common/refs/replace")? || present("$common/objects/pack/multi-pack-index")?
-    let status = if external_refs || size.fallback || data.fallback || data.unsupported || present("$common/info/attributes")? {
+    // pkg/git evaluates ignore patterns case-sensitively. On a folded
+    // volume a negation may rescue a file that it would classify as ignored.
+    let folded = cfg.ignore_case ?? present("$path/.GIT")?
+    let ambiguous = folded && (size.negation || exclude_negation(common)?)
+    let status = if external_refs || ambiguous || size.fallback || data.fallback || data.unsupported || present("$common/info/attributes")? {
         porcelain(path)?
-    } else { native_status(repo) catch { _ => porcelain(path)? } }
+    } else { native_status(repo, size) catch { _ => porcelain(path)? } }
     if status.dirty || (data.unsupported && hidden_edits(path)?) { return .Dirty }
     result.clean_status = status.ignored.is_empty()
     if !result.clean_status && ignored(mut result, size, data, path, status.ignored, cancel)? { return .UnknownIgnored }
@@ -318,15 +330,18 @@ pub layer LiveGitInspect: GitInspect needs { std.os.Libc, walk.DarwinBulkSys, st
         let dir = parent.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return .{} }
         defer std.os.DirFd.close_quiet(move dir)
         let size = Measurement {}
-        size.walk_tree(mut dir, entry, Set.new<std.sys.FileId>(), cancel, .Recheck) catch {
+        size.walk_tree(mut dir, entry, Set.new<std.sys.FileId>(), cancel, .Recheck, 0) catch {
             std.os.Errno { .. } | std.Malformed { .. } | Stop.Protected | Stop.Cancelled | Stop.Changed => return .{},
         }
         let cache = GitCache {}
         inspect_tree(mut cache, path, ".", size, cancel)
     }
 
-    fn untracked(mut cache: GitCache, project: str, name: str) -> bool fails { std.sys.IoError, Unsafe } {
-        let repo = git.discover(project) catch { _ => fail Unsafe {} }
+    fn untracked(mut cache: GitCache, project: str, name: str, require_repo: bool) -> bool fails { std.sys.IoError, Unsafe } {
+        let repo = git.discover(project) catch {
+            git.Error.NotARepo if !require_repo => return true,
+            _ => fail Unsafe {},
+        }
         if std.sys.Fs.lstat("${repo.root}/.git")?.kind == .Symlink ||
            !cache.safe_config(repo.common_dir, repo.git_dir).safe { return false }
         cache.load(repo)

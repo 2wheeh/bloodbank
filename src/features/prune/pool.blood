@@ -46,7 +46,7 @@ pub fn reclaimable(items: [bprune.shared.Candidate], interactive: bool) -> u64 {
 fn command(id: u64, c: bprune.shared.Candidate, approved: bool = false) -> Option<DeleteCmd> {
     if c.tier() == .Blocked || (c.tier() == .Confirm && !approved) { return .None }
     let .Some(entry) = c.entry else { return .None }
-    .Some(.{ id, path: "${c.root}${c.name}", entry, worktree: c.kind is .Worktree,
+    .Some(.{ id, path: "${c.root}${c.name}", entry, worktree: c.kind is .Worktree, in_repo: c.in_repo,
              force: approved && c.tier() == .Confirm, expected_status: c.status, bytes: c.bytes })
 }
 
@@ -57,7 +57,20 @@ priv fn stale(id: u64, cleared: u64) -> WorkerEvent {
 priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ()) -> WorkerEvent needs {
     FsDrainer, bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.os.Libc,
 } {
-    if !cmd.worktree { return FsDrainer.drain(cmd, cancel, progress) }
+    if !cmd.worktree {
+        // Staging a file updates only the index. Directory identity alone
+        // cannot authorize the drain, even if the scan just completed.
+        let .Ok(parent) = try std.path.parent(cmd.path) else { return stale(cmd.id, 0) }
+        let .Ok(leaf) = try std.path.file_name(cmd.path) else { return stale(cmd.id, 0) }
+        let cache = bprune.shared.sys.GitCache {}
+        let allowed = bprune.shared.sys.GitInspect.untracked(mut cache, parent, leaf, cmd.in_repo) catch {
+            std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => false,
+        }
+        if !allowed {
+            return .Failed { id: cmd.id, code: "stale", message: "Build output is tracked or Git inspection failed", cleared_bytes: 0 }
+        }
+        return FsDrainer.drain(cmd, cancel, progress)
+    }
     let id = cmd.id
     let cleared = cmd.prior
     let entry = cmd.entry

@@ -118,6 +118,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         }
     }
     let checkout = linked && s.worktree(plan, path, opened)
+    let tree_depth = if checkout { 0u64 } else { depth }
     if checkout {
         s.flush(plan)
         s.in_tree = true
@@ -135,7 +136,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     let files = Map.new<str, i64>()
     let repo = in_git
     let dirs = Vec.new<u64>()
-    if s.in_tree && (entries.is_empty() || depth >= 128) { s.tree.fallback = true }
+    if s.in_tree && (entries.is_empty() || tree_depth >= 127) { s.tree.fallback = true }
     for i in 0..entries.len() {
         if plan.cancelled.load(.Relaxed) { return .None }
         let child = entries[i]
@@ -149,7 +150,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         }
         if s.in_tree {
             if marker && !(checkout && entry == ".git") { s.tree.nested = true }
-            if entry == ".gitattributes" || child.kind == .Other { s.tree.fallback = true }
+            if bprune.shared.sys.needs_porcelain(child) { s.tree.fallback = true }
             if bprune.shared.sys.env_name(entry) { let _ = s.tree.env_dirs.insert(bprune.shared.sys.file_id(opened)) }
             if child.kind != .Dir { s.tree.add(child) }
         }
@@ -161,8 +162,10 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
                 if searching || entry == ".swiftpm" { continue }
                 files.insert(entry.clone(), child.mtime)
                 if entry == ".gitignore" {
-                    let .Ok(data) = walk.read_ignore_file_fs(std.path.join(path, entry)) else { return .None }
-                    s.gitignore.add_bytes_tiered(rel, .UnderRoot, data.view_of(), .Gitignore)
+                    let data: Option<std.bytes.Bytes> = try bprune.shared.sys.read_ignore(dir)
+                    let .Some(raw) = move data else { return .None }
+                    if s.in_tree && bprune.shared.sys.has_negation(raw.view_of()) { s.tree.negation = true }
+                    s.gitignore.add_bytes_tiered(rel, .UnderRoot, raw.view_of(), .Gitignore)
                 }
             },
             _ => (),
@@ -203,12 +206,12 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         let child_path = std.path.join(path, name)
         let result = if hidden && !searching {
             let outer = std.mem.replace(mut s.gitignore, walk.Ignore.empty())
-            let stamp = s.visit(plan, mut dir, child_path, sub, dev, repo, .Search(0), depth+1)
+            let stamp = s.visit(plan, mut dir, child_path, sub, dev, repo, .Search(0), tree_depth+1)
             s.gitignore = move outer
             stamp
         } else {
             let next: WalkMode = if next_mode is .Search(level) { .Search(level+1) } else { next_mode }
-            s.visit(plan, mut dir, child_path, sub, dev, repo, next, depth+1)
+            s.visit(plan, mut dir, child_path, sub, dev, repo, next, tree_depth+1)
         }
         let up = dir.open_dir_at_nofollow("..") catch { std.os.Errno { .. } => return .None }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
@@ -220,7 +223,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     if !complete { return .None }
     let age = if newest == std.i64.MIN || newest >= s.now { 0u64 } else { s.now.saturating_sub(newest).to_u64() / 3600 }
     for (index, anchor) in outputs {
-        if plan.cancelled.load(.Relaxed) || !s.queue(plan, dir, path, entries[index], anchor, repo, age) { return .None }
+        if plan.cancelled.load(.Relaxed) || !s.queue(plan, dir, path, entries[index], anchor, repo, age, tree_depth+1) { return .None }
     }
     if s.in_tree {
         let final_st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }

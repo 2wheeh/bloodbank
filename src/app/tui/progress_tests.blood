@@ -1,0 +1,59 @@
+namespace bprune.app
+
+// POSIX PTY setup follows the terminal package's host tests. Use a real
+// slave so close() emits the cleanup registered for this particular host.
+priv fn slave_path(master: i32) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let arg = std.os.SockValue { bytes: [0; 128] }
+    if std.os.linux() {
+        let _ = std.os.Libc.ioctl(master, 0x4004_5431, mut arg)? // TIOCSPTLCK
+        let _ = std.os.Libc.ioctl(master, 0x8004_5430, mut arg)? // TIOCGPTN
+        return "/dev/pts/${std.os.SockValue.load_u32_le(arg, 0)}"
+    }
+    let _ = std.os.Libc.ioctl(master, 0x2000_7454, mut arg)? // TIOCPTYGRANT
+    let _ = std.os.Libc.ioctl(master, 0x2000_7452, mut arg)? // TIOCPTYUNLK
+    let _ = std.os.Libc.ioctl(master, 0x4080_7453, mut arg)? // TIOCPTYGNAME
+    let end = std.bytes.find_byte(arg.bytes, 0, 128, 0)
+    std.text.from_utf8_lossy(arg.bytes[0..end])
+}
+
+test "quitting during a scan clears OSC progress on the terminal" {
+    provide { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys,
+              terminal.TermWakeSys, std.sys.Env.Empty } {
+        let noctty = if std.os.linux() { 0x100i32 } else { 0x20000i32 }
+        let master = std.os.Libc.open("/dev/ptmx", std.os.O_RDWR | noctty, 0)?
+        let fd = std.os.from_raw(master)
+        defer std.os.close_quiet(move fd)
+        let slave = std.os.Libc.open(slave_path(master)?, std.os.O_RDWR | noctty, 0)?
+        defer std.os.close_quiet(move std.os.from_raw(slave))
+
+        // An empty reports channel holds the initial scan frame until q.
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let reports = std.sync.Channel.new<bprune.shared.ScanReport>(1)
+        defer std.sync.Channel.release(move reports)
+        let commands = std.sync.Channel.new<bprune.features.prune.DeleteCmd>(1)
+        defer std.sync.Channel.release(move commands)
+        let events = std.sync.Channel.new<bprune.features.prune.WorkerEvent>(1)
+        defer std.sync.Channel.release(move events)
+        let disk = std.sync.Channel.new<bprune.shared.DiskStats>(1)
+        defer std.sync.Channel.release(move disk)
+        let stop = std.sync.Channel.new<bool>(1)
+        defer std.sync.Channel.release(move stop)
+        let mail = Mailbox { reports, commands, events, disk, stop }
+        let state = bprune.features.prune.State { items: [], jobs: [], no_anim: true }
+        state.begin_scan(.Pulse, "/tmp")
+        let rt = tui.Runtime.new<bprune.features.prune.Msg>(42, 10, .Dark, terminal.caps_from_env(), .{ title: "bprune" })
+        let host = terminal.host_open_fds(slave, slave, .{ kitty: false, probes: false })
+        let sent = std.os.Libc.write(master, b"q") catch { std.os.Errno { .. } => 0 }
+        let rc = if sent == 1 { drive(mut host, mut rt, mut state, wake, mail) } else { 2u8 }
+        let closed = host.close()
+        assert rc == 0 && closed == 0 && state.scanning
+        let wire = std.bytes.Bytes.new()
+        while std.os.term_poll(master, std.os.POLLIN, 50) == 1 {
+            if wire.read_from_fd_upto(fd, 4096)? == 0 { break }
+        }
+        let raw = wire.view_of()
+        let scan = std.bytes.find(raw, 0, raw.len, b"\x1b]9;4;3;0\x1b\\")
+        assert scan < raw.len && std.bytes.find(raw, scan, raw.len, b"\x1b]9;4;0;0\x1b\\") < raw.len
+    }
+}

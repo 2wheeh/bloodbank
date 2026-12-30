@@ -5,6 +5,7 @@ pub struct DeleteCmd {
     path: str,
     entry: bprune.shared.EntryId,
     worktree: bool = false,
+    in_repo: bool = false,
     force: bool = false,
     expected_status: bprune.shared.WorktreeStatus = .Merged,
     bytes: u64 = 0,

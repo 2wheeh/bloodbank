@@ -37,6 +37,7 @@ pub struct Candidate {
     root: str,
     name: str,
     kind: CandidateKind,
+    in_repo: bool = false,
     status: WorktreeStatus = .Clean,
     has_env: bool = false,
     bytes: u64,
