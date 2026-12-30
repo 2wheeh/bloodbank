@@ -4,11 +4,15 @@ pub struct DeleteCmd {
     id: u64,
     path: str,
     entry: bprune.shared.EntryId,
+    worktree: bool = false,
+    force: bool = false,
+    bytes: u64 = 0,
+    prior: u64 = 0,
 }
 
 pub enum WorkerEvent {
     Progress { id: u64, cleared_bytes: u64 },
-    Done { id: u64, cleared_bytes: u64 },
+    Done { id: u64, cleared_bytes: u64, parent: Option<bprune.shared.EntryId> },
     Failed { id: u64, code: str, message: str, cleared_bytes: u64 },
 }
 
@@ -33,6 +37,7 @@ priv struct Frame {
 priv struct Drain {
     links: view std.sync.Mutex<Set<std.sys.FileId>>,
     cleared: u64 = 0,
+    parent: Option<bprune.shared.EntryId> = .None,
     last: u64 = std.perf.now_ns(),
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
@@ -146,6 +151,9 @@ priv fn Drain.run(mut d: Drain, cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, p
         let .Ok(frame) = try stack.pop() else { fail .Stale }
         if stack.is_empty() {
             remove_dir(parent, frame.dir)?
+            // Only this open descriptor can supply a replacement timestamp
+            // for a worktree whose immediate child we just unlinked.
+            d.parent = .Some(bprune.shared.sys.identity(parent.borrow().fstat()?))
             d.account(frame.dir.bytes, progress)
             return
         }
@@ -187,6 +195,6 @@ pub layer LiveFsDrainer: FsDrainer needs { std.os.Libc } {
                 return .Failed { id, code: err.name(), message: err.message(), cleared_bytes: d.cleared }
             },
         }
-        .Done { id, cleared_bytes: d.cleared }
+        .Done { id, cleared_bytes: d.cleared, parent: d.parent }
     }
 }

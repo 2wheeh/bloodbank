@@ -21,8 +21,7 @@ pub struct State {
     query: str = "",
     dry_run: bool = false,
     live: bool = false,
-    pending: Vec<u64> = [],
-    sent: u64 = 0,
+    pending: Vec<DeleteCmd> = [],
     last_error: str = "",
     scanning: bool = false,
     incomplete: bool = false,
@@ -39,12 +38,8 @@ pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
     s.scanning = false
     s.live = !s.dry_run
     s.pending.clear()
-    s.sent = 0
     s.last_error = ""
-    s.capacity = 0
-    for c in report.items {
-        if skip_reason(c).is_none() { s.capacity = s.capacity.saturating_add(c.bytes) }
-    }
+    s.capacity = reclaimable(report.items, true)
     s.incomplete = report.incomplete
     s.disk = report.disk
     s.items = move report.items
@@ -66,11 +61,24 @@ fn State.reset(mut s: State) {
         if !query.is_empty() && !std.text.lower("${c.root}${c.name} ${c.badge()}").contains(query) { continue }
         ids.push(i)
     }
+    let group = Vec.new<u64>()
+    for i in 0..s.items.len() { group.push(i) }
+    if s.scope == .All {
+        let shown = Set.new<u64>()
+        for i in ids { let _ = shown.insert(i) }
+        for i in ids {
+            if s.items[i].parent is .Some(parent) && shown.contains(parent) { group[i] = parent }
+        }
+    }
     ids.sort_by { a, b =>
-        let x = s.items[a]
-        let y = s.items[b]
+        let x = s.items[group[a]]
+        let y = s.items[group[b]]
         let order = if s.order == .Age { y.age_hours.cmp(x.age_hours) } else { y.bytes.cmp(x.bytes) }
-        if order is .Equal { a.cmp(b) } else { order }
+        if order != .Equal { order }
+        else if group[a] != group[b] { group[a].cmp(group[b]) }
+        else if a == group[a] && b != group[b] { .Less }
+        else if b == group[b] && a != group[a] { .Greater }
+        else { a.cmp(b) }
     }
     s.visible = move ids
 }
@@ -90,7 +98,7 @@ pub fn State.included(s: State, id: u64) -> bool {
 
 pub fn State.available(s: State, id: u64) -> bool {
     if s.jobs[id].status != .Idle || s.included(id) || s.items[id].tier() == .Blocked { return false }
-    if s.live { return s.items[id].entry.is_some() && skip_reason(s.items[id]).is_none() }
+    if s.live && s.items[id].entry.is_none() { return false }
     if s.items[id].kind is .Worktree {
         for child in s.items {
             if child.parent == .Some(id) && child.tier() == .Blocked { return false }
@@ -99,11 +107,12 @@ pub fn State.available(s: State, id: u64) -> bool {
     true
 }
 
-fn State.start(mut s: State, id: u64, initial: u64) {
+fn State.start(mut s: State, id: u64, initial: u64, approved: bool = false) {
     if !s.available(id) { return }
     if s.live {
+        let .Some(cmd) = command(id, s.items[id], approved) else { return }
         s.jobs[id] = .{ status: .Deleting, sample_ms: s.elapsed_ms }
-        s.pending.push(id)
+        s.pending.push(move cmd)
         return
     }
     // Only one job owns any allocation, even when the child finished first.
@@ -147,7 +156,7 @@ priv fn State.act(mut s: State, approval: Option<u64>) {
         s.asking = .Some(id)
         return
     }
-    s.start(id, 0)
+    s.start(id, 0, approval.is_some())
 }
 
 pub fn State.update(mut s: State, msg: Msg) {
@@ -221,6 +230,11 @@ pub fn State.totals(s: State) -> Totals {
     let t = Totals {}
     for i in 0..s.jobs.len() {
         let j = s.jobs[i]
+        if s.live && s.included(i) {
+            t.reclaimed = t.reclaimed.saturating_add(j.cleared)
+            t.rate += j.bytes_per_second
+            continue
+        }
         match j.status {
             .Idle => continue,
             .Failed => t.failed += 1,
@@ -277,15 +291,33 @@ priv fn State.animate(mut s: State, active: u64, dt: f64) {
 // Backpressure leaves unsent ids in state. Every terminal event wakes the
 // host and retries dispatch without blocking input or rendering.
 pub fn State.dispatch(mut s: State, commands: std.sync.Channel<DeleteCmd>) {
-    while s.sent < s.pending.len() {
-        let id = s.pending[s.sent]
-        if command(id, s.items[id]) is .Some(cmd) {
-            if commands.try_send(move cmd).is_err() { return }
-        } else { s.apply_failed(id, "Not eligible") }
-        s.sent += 1
+    if s.pending.is_empty() { return }
+    let waiting = Vec.new<DeleteCmd>()
+    for pending in s.pending {
+        let id = pending.id
+        let cmd = pending.clone()
+        if cmd.worktree {
+            // Never race Git against an already dispatched child. Its
+            // terminal event wakes dispatch and transfers its bytes once.
+            let busy = for i in 0..s.items.len() {
+                if s.items[i].parent != .Some(id) { continue }
+                if s.jobs[i].status == .Deleting { break true }
+                cmd.prior = cmd.prior.saturating_add(s.jobs[i].cleared)
+            } else { false }
+            if busy { waiting.push(pending.clone()); continue }
+            if s.items[id].entry is .Some(current) { cmd.entry = current }
+        }
+        let prior = cmd.prior
+        if commands.try_send(move cmd).is_err() { waiting.push(pending.clone()); continue }
+        if pending.worktree {
+            s.jobs[id].cleared = prior
+            s.jobs[id].sample_bytes = prior
+            for i in 0..s.items.len() {
+                if s.items[i].parent == .Some(id) { s.jobs[i] = .{} }
+            }
+        }
     }
-    s.pending.clear()
-    s.sent = 0
+    s.pending = move waiting
 }
 
 pub fn State.apply_progress(mut s: State, id: u64, cleared_bytes: u64) {
@@ -317,7 +349,14 @@ pub fn State.apply_failed(mut s: State, id: u64, reason: str) {
 pub fn State.apply(mut s: State, event: WorkerEvent) {
     match event {
         .Progress { id, cleared_bytes } => s.apply_progress(id, cleared_bytes),
-        .Done { id, cleared_bytes } => s.apply_done(id, cleared_bytes),
+        .Done { id, cleared_bytes, parent } => {
+            if id < s.items.len() && s.jobs[id].status == .Deleting && s.items[id].parent is .Some(p) &&
+               parent is .Some(current) && s.items[p].entry is .Some(original) &&
+               original.dev == current.dev && original.ino == current.ino {
+                s.items[p].entry = .Some(current)
+            }
+            s.apply_done(id, cleared_bytes)
+        },
         .Failed { id, message, cleared_bytes, .. } => {
             s.apply_progress(id, cleared_bytes)
             s.apply_failed(id, message)

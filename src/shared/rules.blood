@@ -1,12 +1,12 @@
-namespace bprune.features.scan
+namespace bprune.shared
 
-struct Rule {
+pub struct Rule {
     name: str,
-    kind: bprune.shared.BuildKind,
+    kind: BuildKind,
     markers: Vec<str>,
 }
 
-fn rules() -> Vec<Rule> {
+pub fn rules() -> Vec<Rule> {
     [
         .{ name: "node_modules", kind: .NodeModules, markers: ["package.json"] },
         .{ name: ".next", kind: .Next, markers: [

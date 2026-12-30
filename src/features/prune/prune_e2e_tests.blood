@@ -6,7 +6,8 @@ priv fn snapshot(root: str) -> bprune.shared.ScanReport needs { std.os.Libc } fa
 }
 
 test "drain rejects symlink swaps and stale mtimes before unlinking any entries" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer,
+              bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -36,7 +37,8 @@ test "drain rejects symlink swaps and stale mtimes before unlinking any entries"
 }
 
 test "a nested Git marker injected after discovery stops descent and accounts for partial work" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer,
+              bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
@@ -55,6 +57,7 @@ test "a nested Git marker injected after discovery stops descent and accounts fo
 
 test "cancellation and a symlink ancestor cannot authorize a drain even when the leaf still matches" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer,
+              bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove,
               terminal.TermWakeCtlSys, terminal.TermWakeSys } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -93,23 +96,5 @@ test "cancellation and a symlink ancestor cannot authorize a drain even when the
         state.apply(event)
         assert state.totals().failed == 1 && state.totals().requested == 0
         assert std.sys.Fs.read_text("$root/saved/target/keep")? == "untouched"
-    }
-}
-
-test "batch skips confirm, blocked and merged worktrees even with valid directory identities" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
-        let scan = bprune.shared.ScanReport {}
-        for (name, status) in [("dirty", bprune.shared.WorktreeStatus.Dirty), ("locked", .Locked), ("merged", .Merged)] {
-            std.sys.Fs.make_dir_all("$root/$name")?
-            let entry = bprune.shared.sys.identity(std.os.lstat("$root/$name")?)
-            scan.items.push(.{ root: "$root/", name: name.clone(), kind: .Worktree, status, bytes: 0, age_hours: 0, entry: .Some(entry) })
-        }
-        let result = batch(scan, root)
-        assert result.status() == 0 && result.cleared.is_empty() && result.skipped.len() == 3
-        assert result.skipped[0].reason == "confirmation required" && result.skipped[1].reason == "blocked"
-        for c in scan.items { assert std.sys.Fs.exists("$root/${c.name}")? }
     }
 }

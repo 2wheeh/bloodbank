@@ -1,0 +1,53 @@
+namespace bprune.features.scan
+
+// Take the parent's allocation snapshot before collecting its children.
+// Publish the hardlinks afterwards so each child also has an independent
+// estimate when selected alone. The parent owns the whole subtree in batch.
+fn Scanner.worktree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat)
+                    -> Option<bprune.shared.sys.Inspection> needs { bprune.shared.sys.GitInspect } {
+    let id = bprune.shared.sys.file_id(opened)
+    if !plan.worktrees || s.excluded_parents.contains(id) || path == "/" { return .None }
+    if !s.seen.insert(id) { return .None }
+    for skip in plan.ignore {
+        if std.path.is_under_in(.Posix, skip, path) { return .None }
+    }
+    .Some(bprune.shared.sys.GitInspect.inspect(path, plan.cwd, s.counted, plan.cancelled))
+}
+
+fn Scanner.record(mut s: Scanner, path: str, opened: std.sys.CStat, first: u64, age: u64,
+                  wt: bprune.shared.sys.Inspection) needs { std.os.Libc } {
+    let entry = bprune.shared.sys.identity(opened)
+    if !bprune.shared.sys.same_entry(path, entry, true) { s.incomplete = true; return }
+    let name = std.path.file_name(path) catch { NotFound {} => return }
+    let root = path[0..path.len()-name.len()].clone()
+    let parent = s.items.len()
+    for i in first..parent { s.items[i].parent = .Some(parent) }
+    for link in wt.size.links.items_view() { let _ = s.counted.insert(link) }
+    s.items.push(.{
+        root: move root, name: move name, kind: .Worktree, entry: .Some(entry),
+        status: wt.status, has_env: wt.has_env, bytes: wt.size.bytes, age_hours: age,
+    })
+}
+
+// Parent indices in the public inventory refer to the final size order.
+fn Scanner.ordered(s: Scanner) -> Vec<bprune.shared.Candidate> {
+    let order = Vec.new<u64>()
+    for i in 0..s.items.len() { order.push(i) }
+    order.sort_by { x, y =>
+        let a = s.items[x]
+        let b = s.items[y]
+        let cmp = b.bytes.cmp(a.bytes)
+        if cmp != .Equal { cmp }
+        else if a.root == b.root { a.name.cmp(b.name) }
+        else { a.root.cmp(b.root) }
+    }
+    let indices = Vec.filled(order.len(), 0u64)
+    for i in 0..order.len() { indices[order[i]] = i }
+    let result = Vec.new<bprune.shared.Candidate>()
+    for index in order {
+        let item = s.items[index].clone()
+        if item.parent is .Some(parent) { item.parent = .Some(indices[parent]) }
+        result.push(move item)
+    }
+    result
+}

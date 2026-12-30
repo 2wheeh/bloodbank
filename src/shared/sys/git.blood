@@ -1,0 +1,262 @@
+namespace bprune.shared.sys
+
+pub struct Artifact { path: str, entry: bprune.shared.EntryId }
+
+pub struct Inspection {
+    status: bprune.shared.WorktreeStatus = .Orphan,
+    common: str = "",
+    has_env: bool = false,
+    outputs: Vec<Artifact> = [],
+    size: Measurement = .{},
+}
+
+pub shareable service GitInspect {
+    fn inspect(path: str, cwd: str, counted: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> Inspection
+    fn untracked(project: str, name: str) -> bool fails { std.sys.IoError, std.sys.Nonzero }
+}
+
+pub shareable service GitRemove {
+    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, cancel: std.sync.Atomic<bool>) -> bool
+}
+
+// Replace the environment entirely. In particular an inherited GIT_DIR,
+// GIT_WORK_TREE or GIT_INDEX_FILE must never redirect inspection or removal.
+priv fn git_command(path: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.argv_command([
+        "/usr/bin/env", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "/usr/bin/git",
+        "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "-C", path.clone(),
+    ])
+    cmd.env = .Some(["LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
+    cmd.stdout = .Capture
+    cmd.timeout_ns = 6_000_000_000
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    cmd
+}
+
+@derive(Copy)
+priv struct Unsafe {}
+
+priv fn inspect_command(path: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { Unsafe } {
+    let out = std.sys.Process.run_status(git_command(path, args)) catch { std.sys.IoError { .. } => fail Unsafe {} }
+    if out.timed_out || !out.stderr.is_empty() { fail Unsafe {} }
+    out
+}
+
+priv fn query(path: str, args: [str], optional: bool = false) -> str needs { std.sys.Process } fails { Unsafe } {
+    let out = inspect_command(path, args)?
+    if optional && out.status == .Code(1) { return "" }
+    if out.status != .Code(0) { fail Unsafe {} }
+    move out.stdout
+}
+
+priv fn ancestry(path: str) -> bprune.shared.WorktreeStatus needs { std.sys.Process } fails { Unsafe } {
+    let branch = query(path, ["branch", "--show-current"])?.trim()
+    if branch.is_empty() { return .Unmerged }
+    let remote = query(path, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], true)?.trim()
+    let prefix = "refs/remotes/origin/"
+    if !remote.is_empty() && !remote.starts_with(prefix) { fail Unsafe {} }
+    for ref in [remote.clone(), "refs/heads/main", "refs/heads/master"] {
+        if ref.is_empty() { continue }
+        let exists = inspect_command(path, ["show-ref", "--verify", "--quiet", ref.clone()])?
+        if exists.status == .Code(1) { continue }
+        if exists.status != .Code(0) { fail Unsafe {} }
+        if ref == "$prefix$branch" || ref == "refs/heads/$branch" { return .Clean }
+        let result = inspect_command(path, ["merge-base", "--is-ancestor", "HEAD", ref.clone()])?
+        return match result.status {
+            .Code(0) => .Merged,
+            .Code(1) => .Unmerged,
+            _ => fail Unsafe {},
+        }
+    }
+    .Unmerged
+}
+
+// Read only a small regular file through a verified chain of directories.
+// Both the checkout pointer and the registration must name each other.
+priv fn pointer(path: str, base: str, prefix: str) -> str needs { std.os.Libc, std.sys.Fs }
+                fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
+    let (dir, leaf) = open_parent_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let fd = dir.open_at_bytes(leaf, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if std.sys.stat_meta(st).kind != .File || std.sys.stat_size(st) > 8192 { fail Unsafe {} }
+    let buf: [u8; 8193] = [0; 8193]
+    let n = std.os.read(fd, mut buf)?
+    if n == 0 || n.to_i64() != std.sys.stat_size(st) { fail Unsafe {} }
+    let text = std.text.from_utf8_slice(buf[0..n])?
+    if !text.starts_with(prefix) || text.contains("\0") { fail Unsafe {} }
+    let value = text[prefix.len()..text.len()].trim()
+    if value.is_empty() || value.contains("\n") { fail Unsafe {} }
+    let joined = std.path.join(base, value)
+    let resolved = std.sys.Fs.resolve(joined)?
+    if resolved != std.path.normalize(joined) { fail Unsafe {} }
+    move resolved
+}
+
+priv fn present(path: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let _ = std.os.lstat(path) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return false,
+        _ => ?,
+    }
+    true
+}
+
+priv fn contains_cwd(path: str, cwd: str, id: std.sys.FileId) -> bool needs { std.os.Libc, std.sys.Fs }
+                      fails { std.os.Errno, std.sys.IoError } {
+    let dir = std.sys.Fs.resolve(cwd)?
+    if dir == path || std.path.is_under_in(.Posix, dir, path) { return true }
+    loop {
+        if file_id(std.os.lstat(dir)?) == id { return true }
+        if std.path.is_root(dir) { return false }
+        dir = std.path.parent(dir) catch { NotFound {} => return true }
+    }
+}
+
+priv fn anchored(dir: std.os.DirFd, name: str, rules: [bprune.shared.Rule]) -> bool needs { std.os.Libc } {
+    for rule in rules {
+        if rule.name != name { continue }
+        for marker in rule.markers {
+            let st = dir.fstatat(marker, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => continue }
+            if std.sys.stat_meta(st).kind == .File { return true }
+        }
+    }
+    false
+}
+
+// Git may report just a directory with a trailing slash. Expand such
+// entries until a manifest-anchored output or an unknown leaf is reached.
+priv fn ignored(mut result: Inspection, path: str, status: str, cancel: std.sync.Atomic<bool>) -> bool
+                needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, std.Malformed, Unsafe } {
+    let pending = Vec.new<str>()
+    let rules = bprune.shared.rules()
+    let queued = Set.new<str>()
+    for record in std.text.split(status, "\0") {
+        if record.is_empty() { continue }
+        if !record.starts_with("!! ") { fail Unsafe {} }
+        let rel = std.path.trim_dir_in(.Posix, record[3..record.len()].clone())
+        if rel.is_empty() || std.path.is_abs(rel) || std.path.normalize(rel) != rel { fail Unsafe {} }
+        // A glob such as target/* reports individual files. Collapse them
+        // only at a real, anchored build directory with no tracked files.
+        let item = "$path/$rel"
+        let ancestor = std.path.parent(item) ?? ""
+        while std.path.is_under_in(.Posix, ancestor, path) {
+            let leaf = std.path.file_name(ancestor) ?? ""
+            for rule in rules {
+                if leaf != rule.name { continue }
+                let (dir, name) = open_parent_dir_nofollow(ancestor)?
+                defer std.os.DirFd.close_quiet(move dir)
+                if anchored(dir, name, rules) && std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?).kind == .Dir {
+                    item = ancestor.clone()
+                }
+                break
+            }
+            ancestor = std.path.parent(ancestor) ?? ""
+        }
+        if queued.insert(item.clone()) { pending.push(move item) }
+    }
+    let scratch = std.bytes.Bytes.new()
+    let unknown = false
+    while (try pending.pop()) is .Ok(item) {
+        if cancel.load(.Relaxed) { fail Unsafe {} }
+        let (parent, name) = open_parent_dir_nofollow(item)?
+        defer std.os.DirFd.close_quiet(move parent)
+        let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_meta(st).kind == .Dir {
+            if anchored(parent, name, rules) {
+                let rel = item[path.len()+1..item.len()]
+                if !query(path, ["--literal-pathspecs", "ls-files", "--", rel.clone()])?.is_empty() {
+                    unknown = true
+                    continue
+                }
+                result.outputs.push(.{ path: item.clone(), entry: identity(st) })
+                continue
+            }
+            let dir = parent.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move dir)
+            let children = names(dir, mut scratch, cancel)?
+            for child in children { pending.push("$item/$child") }
+            if !children.is_empty() { continue }
+        }
+        unknown = true
+        if name.starts_with(".env") { result.has_env = true }
+    }
+    unknown
+}
+
+priv fn classify(mut result: Inspection, path: str, cwd: str, counted: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>)
+                 -> bprune.shared.WorktreeStatus needs { std.os.Libc, std.sys.Fs, std.sys.Process }
+                 fails { std.os.Errno, std.sys.IoError, std.Malformed, Stop, Unsafe } {
+    let (parent, name) = open_parent_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if std.sys.stat_meta(st).kind != .Dir { fail Unsafe {} }
+    let inside = contains_cwd(path, cwd, file_id(st))?
+    result.size.measure(parent, name, st, counted, Set.new<std.sys.FileId>(), cancel, true)?
+    if inside { return .Cwd }
+    let gitdir = pointer("$path/.git", path, "gitdir: ") catch {
+        std.os.Errno { .. } | std.Malformed { .. } | std.sys.IoError { .. } | Unsafe {} =>
+            return if result.size.nested { .NestedRepo } else { .Orphan },
+    }
+    let registry = std.path.parent(gitdir) ?? ""
+    let common = std.path.parent(registry) ?? ""
+    if common.is_empty() || registry != "$common/worktrees" {
+        return if result.size.nested { .NestedRepo } else { .Orphan }
+    }
+    if present("$gitdir/locked")? { return .Locked }
+    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-apply",
+                   "rebase-merge", "sequencer", "index.lock"] {
+        if present("$gitdir/$marker")? { return .InProgressGit }
+    }
+    if present("$common/index.lock")? { return .InProgressGit }
+    if result.size.nested { return .NestedRepo }
+    if pointer("$gitdir/commondir", gitdir, "")? != common ||
+       pointer("$gitdir/gitdir", gitdir, "")? != "$path/.git" ||
+       std.sys.stat_meta(std.os.lstat("$common/HEAD")?).kind != .File ||
+       std.sys.stat_meta(std.os.lstat("$common/objects")?).kind != .Dir { fail Unsafe {} }
+    // Reject a checkout redirected by repository-local core.worktree.
+    if query(path, ["rev-parse", "--show-toplevel"])? != "$path\n" { fail Unsafe {} }
+    result.common = common.clone()
+    let status = query(path, ["status", "--porcelain=v1", "-z", "--ignored=matching",
+                              "--ignore-submodules=none", "--untracked-files=normal"])?
+    for record in std.text.split_views(status, "\0") {
+        if !record.is_empty() && !record.starts_with("!! ") { return .Dirty }
+    }
+    if !status.is_empty() && ignored(mut result, path, status, cancel)? { return .UnknownIgnored }
+    ancestry(path)?
+}
+
+pub layer LiveGitInspect: GitInspect needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    fn inspect(path: str, cwd: str, counted: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> Inspection {
+        let result = Inspection {}
+        let status = classify(mut result, path, cwd, counted, cancel) catch {
+            std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | Stop.Protected |
+            Stop.Changed | Stop.Cancelled | Unsafe {} => .Orphan,
+        }
+        result.status = status
+        result
+    }
+
+    fn untracked(project: str, name: str) -> bool fails { std.sys.IoError, std.sys.Nonzero } {
+        let out = std.sys.Process.run(git_command(project, ["ls-files", "--", name.clone()]))?
+        out.stdout.is_empty() && out.stderr.is_empty()
+    }
+}
+
+pub layer LiveGitRemove: GitRemove needs { GitInspect, std.os.Libc, std.sys.Fs, std.sys.Process } {
+    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, cancel: std.sync.Atomic<bool>) -> bool {
+        if !same_entry(path, entry, true) { return false }
+        let check = GitInspect.inspect(path, ".", Set.new<std.sys.FileId>(), cancel)
+        if check.status != .Merged && !(force && check.status is .Dirty | .Unmerged | .UnknownIgnored | .Clean) { return false }
+        if cancel.load(.Relaxed) || !same_entry(path, entry, true) { return false }
+        let cmd = git_command(check.common, ["worktree", "remove"])
+        if force { std.sys.arg(mut cmd, "--force") }
+        std.sys.arg(mut cmd, "--")
+        std.sys.arg(mut cmd, path)
+        cmd.timeout_ns = 30_000_000_000
+        let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+        !out.timed_out && out.status == .Code(0)
+    }
+}

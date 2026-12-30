@@ -16,7 +16,7 @@ priv struct Mailbox {
 priv fn discover(plan: bprune.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
     std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace, terminal.TermWakeSys,
 } {
-    let report = bprune.features.scan.scan(plan)
+    let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
     if mail.reports.try_send(move report).is_ok() { let _ = waker.wake() }
     while mail.stop.recv_timeout(1_000_000_000) is .Err(.Timeout) {
         let sample = bprune.shared.sys.DiskSpace.stats(plan.roots[0])
@@ -67,7 +67,7 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
     let result = if options.demo {
         drive(mut host, mut rt, mut state, wake, mail)
     } else if !options.dry_run && move plan is .Some(request) {
-        provide { bprune.features.prune.LiveFsDrainer } {
+        provide { bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
             live(mut host, mut rt, mut state, wake, mail, request)
         }
     } else { 2u8 }
@@ -79,6 +79,7 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.
              mail: Mailbox, request: bprune.features.scan.Plan) -> u8 needs {
     std.tasks.Tasks, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bprune.features.prune.FsDrainer,
+    bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove,
 } {
     let waker = wake.waker()
     scope {

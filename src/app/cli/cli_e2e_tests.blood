@@ -39,7 +39,7 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
         assert worktrees_dir(.{ worktrees_dir: .Some(empty.clone()) }) == .Some(empty.clone())
         std.os.symlink("$root/missing", "$root/dangling")?
         std.sys.Env.Test.set("BPRUNE_WORKTREES_DIR", "$root/dangling")
-        assert directory("$root/dangling", false).is_none()
+        assert directory("$root/dangling").is_none()
         assert invoke(empty, ["--worktrees-dir", "$root/dangling"], 2)?.contains("invalid_root")
         std.os.symlink(sub, "$root/alias")?
         for flag in ["--root", "--worktrees-dir"] {
@@ -184,11 +184,7 @@ test "incomplete discovery blocks all pruning and tracked Gradle caches remain p
         std.sys.write_text("$repo/build.gradle", "")?
         std.sys.write_text("$repo/.gradle/tracked", "keep")?
         for args in [["init", "-q"], ["add", ".gradle/tracked"]] {
-            let cmd = std.sys.command("/usr/bin/git")
-            cmd.cwd = repo.clone()
-            cmd.env = .Some(["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
-            for arg in args { std.sys.arg(mut cmd, arg) }
-            let _ = std.sys.Process.run(cmd)?
+            let _ = bprune.shared.sys.fixture_git(repo, args)?
         }
         std.os.rename("$repo/.git/index", "$repo/.git/saved")?
         std.sys.write_text("$repo/.git/index", "invalid index")?

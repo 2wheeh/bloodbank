@@ -133,8 +133,8 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
     let ask = s.asking == .Some(id)
     let done = status == .Done
     let included = s.included(id)
-    let blocked = c.tier() == .Blocked || (s.live && bprune.features.prune.skip_reason(c).is_some())
-    let nested = index > s.first && c.parent == .Some(s.visible[index-1])
+    let blocked = c.tier() == .Blocked
+    let nested = s.scope == .All && c.parent is .Some(p) && s.visible.contains(p)
     let fg = if done { bprune.shared.ui.MUTED } else if included || blocked { bprune.shared.ui.DISABLED } else { bprune.shared.ui.PAPER }
     let root = if done { bprune.shared.ui.MUTED } else if focused { bprune.shared.ui.FOCUS_TEXT } else { bprune.shared.ui.QUIET }
     let bg = if ask { bprune.shared.ui.CONFIRM_BG } else if focused { bprune.shared.ui.FOCUS_BG } else { bprune.shared.ui.BG }
@@ -147,7 +147,11 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
         v.row(width: .Fill, height: .Fixed(1)) { mut v =>
             let prefix = if nested { if l.ascii { "+- " } else { "└─ " } }
                 else if l.width < 60 && !s.live { "" } else { c.root.clone() }
-            let name = if nested { std.path.file_name(c.name) ?? c.name.clone() } else { c.name.clone() }
+            let name = if nested && c.parent is .Some(p) {
+                let base = "${s.items[p].root}${s.items[p].name}/"
+                let full = "${c.root}${c.name}"
+                if full.starts_with(base) { full[base.len()..full.len()].clone() } else { c.name.clone() }
+            } else { c.name.clone() }
             let label = if badge.is_empty() { "" } else { " $badge" }
             let note_width = label.str_width()
             // Reserve the cursor, borders, padding and detail columns before
@@ -214,7 +218,7 @@ priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, 
             } else {
                 let blocked = 0u64
                 for id in s.visible {
-                    if s.items[id].tier() == .Blocked || (s.live && bprune.features.prune.skip_reason(s.items[id]).is_some()) { blocked += 1 }
+                    if s.items[id].tier() == .Blocked { blocked += 1 }
                 }
                 v.text("$blocked blocked", foreground: bprune.shared.ui.QUIET)
             }

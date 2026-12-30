@@ -35,6 +35,7 @@ pub struct Candidate {
     name: str,
     kind: CandidateKind,
     status: WorktreeStatus = .Clean,
+    has_env: bool = false,
     bytes: u64,
     age_hours: u64,
     // Stable index into the unfiltered inventory. Parent bytes include this allocation.
@@ -57,7 +58,7 @@ pub fn Candidate.badge(c: Candidate) -> str {
         .Clean => "clean",
         .Unmerged => "unmerged",
         .Dirty => "dirty",
-        .UnknownIgnored => ".env",
+        .UnknownIgnored => if c.has_env { ".env" } else { "ignored" },
         .Locked => "locked",
         .InProgressGit => "rebasing",
         .Cwd => "cwd",

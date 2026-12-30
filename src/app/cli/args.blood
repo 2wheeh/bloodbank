@@ -2,16 +2,16 @@ namespace bprune.app
 
 pub const HELP: str = r#"Usage: bprune [options]
 
-Inspect and prune local build artifacts.
+Inspect and prune linked Git worktrees and local build artifacts.
   --root PATH (repeatable)      Scan a project tree (default current directory)
   --ignore PATH (repeatable)    Exclude a path, relative to each root or absolute
   -x, --one-file-system         Stay on each root's device (always enabled)
   --scope all|worktrees|build   Filter inventory or select the initial tab
   --older DURATION              Minimum source age (12h, 14d, 2w, 3M, 1y)
-  --worktrees-dir PATH          Include builds under PATH instead of the default
+  --worktrees-dir PATH          Scan PATH instead of the default worktree directory
   --no-default-worktrees        Skip BPRUNE_WORKTREES_DIR or ~/.t3/worktrees
   --dry-run                     Print a preview with suggested next commands
-  --yes                         Delete Tier 1 build outputs, including .gradle
+  --yes                         Delete eligible builds and merged worktrees only
   --format toon|json|jsonl      Select batch output (default toon)
   --json                        Shorthand for --format json
   --full-output                 Wrap results in {ok, data, meta}
@@ -22,25 +22,30 @@ Inspect and prune local build artifacts.
   -h, --help                    Show help
 
 Explicit roots and worktree directories must not be symbolic links.
-With two TTYs, Space deletes the selected eligible output. Tab changes
-scope, / searches, a filters age and q quits.
-Piping stdin or stdout defaults to dry-run. Use --flag=value or --flag
-value. Git worktree discovery is planned for layer 4.
+Build groups cover Node (node_modules), Cargo (target), Next.js (.next),
+Turbo (.turbo), Swift (.build) and Gradle (build and .gradle).
+In a live terminal, Space deletes a build or clean merged worktree.
+For caution rows, press Space then y or Enter to force removal. Blocked
+rows cannot be deleted. Tab changes scope, / searches, a filters age
+and q quits. Piping stdin or stdout defaults to dry-run.
+Use --flag=value or --flag value.
 "#
 
 pub const MANIFEST: str = r#"# bprune
 
 ## Preview
-- `bprune --dry-run --root PATH --no-default-worktrees` lists build artifacts. Repeat `--root` for multiple trees. The default root is the current directory. Explicit roots and worktree directories must not be symbolic links.
+- `bprune --dry-run --root PATH --no-default-worktrees` lists linked Git worktrees and build artifacts. Repeat `--root` for multiple trees. The default root is the current directory. Explicit roots and worktree directories must not be symbolic links.
 - Repeat `--ignore PATH` for absolute or root-relative exclusions. Each root stays on one device (`-x`, `--one-file-system`).
-- `--scope all|build|worktrees` filters results. Worktree candidates are empty until layer 4. Build discovery includes the configured worktree directory (default `~/.t3/worktrees`) if present. `--worktrees-dir PATH` takes precedence over `BPRUNE_WORKTREES_DIR`. `--no-default-worktrees` disables the default location.
+- `--scope all|build|worktrees` filters results. Both scans include the configured worktree directory (default `~/.t3/worktrees`) if present. `--worktrees-dir PATH` takes precedence over `BPRUNE_WORKTREES_DIR`. `--no-default-worktrees` disables the default location.
 - `--older N[h|d|w|M|y]` filters by last non-ignored source change. Use a positive integer. Months count as 30 days and years as 365.
-- Build outputs include node_modules, .next, .turbo, target, .build, build and .gradle under matching manifests. Sizes count allocated bytes.
-- With stdin and stdout connected to a TTY, the default opens a live inventory. Space deletes an eligible output, q or Ctrl+C cancels remaining work. Otherwise bprune prints a dry run and exits. `--demo` needs a TTY and only simulates cleanup. `--no-anim` disables motion and `--ascii` selects ASCII.
+- Six build groups cover seven manifest-anchored directories. Node uses node_modules, Next.js uses .next, Turbo uses .turbo, Cargo uses target, Swift uses .build and Gradle uses build and .gradle. Worktree sizes include child builds. Reclaimable bytes count each eligible allocation once.
+- With stdin and stdout connected to a TTY, the default opens a live inventory. Space deletes a Tier 1 item. On a caution row, Space followed by y or Enter forces removal, including local edits and ignored files. Esc cancels the prompt. Use q or Ctrl+C to cancel remaining work. Otherwise bprune prints a dry run and exits. `--demo` needs a TTY and only simulates cleanup. `--no-anim` disables motion and `--ascii` selects ASCII.
 
 ## Prune
-- `bprune --yes --root PATH --no-default-worktrees` deletes eligible Tier 1 outputs (node_modules, .next, .turbo, target, .build, build and .gradle). The same root, worktree directory, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
-- Tracked outputs and worktrees are skipped. An incomplete scan stops the batch before deletion. Symlinks are never followed during deletion. An item that changes identity or cannot be removed fails independently.
+- `bprune --yes --root PATH --no-default-worktrees` deletes only eligible Tier 1 builds and clean merged linked worktrees. Git must confirm that HEAD is an ancestor of the default branch. The CLI never forces removal. The same root, worktree directory, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
+- Main repositories and tracked build outputs are protected. A build can be pruned separately when its parent worktree is skipped. Use `--scope worktrees` to operate on whole checkouts only.
+- Caution skips use dirty, unmerged (including detached HEAD), ignored (including .env) or clean (default branch). Hard blocks use cwd, locked, rebasing (Git operation in progress), nested or orphan. A stale result means the worktree changed or Git refused removal.
+- An incomplete scan stops the batch before deletion. Symlinks are never followed during deletion. An item that changes identity or cannot be removed fails independently.
 - Prune results include disk_before, disk_after, elapsed_ms, summary, cleared, skipped, failed and next. JSONL emits one summary followed by individual records. Cleared bytes count allocated blocks and may differ from the change in free space.
 
 ## Batch output

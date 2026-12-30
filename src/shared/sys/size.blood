@@ -1,19 +1,20 @@
-namespace bprune.features.scan
+namespace bprune.shared.sys
 
 priv fn allocated(st: std.sys.CStat) -> u64 {
     std.num.max(0i64, std.sys.stat_blocks(st)).to_u64().saturating_mul(512)
 }
 
-fn file_id(st: std.sys.CStat) -> std.sys.FileId {
+pub fn file_id(st: std.sys.CStat) -> std.sys.FileId {
     .{ dev: std.sys.stat_dev(st), low: std.sys.stat_ino(st) }
 }
 
 @derive(Copy)
-enum Stop { Protected, Changed, Cancelled }
+pub enum Stop { Protected, Changed, Cancelled }
 
 // Only publish the newly counted hardlinks after the entire tree is eligible.
 // A rejected tree may share files with a later, eligible output.
-struct Measurement {
+pub struct Measurement {
+    nested: bool = false,
     links: Set<std.sys.FileId> = Set.new(),
     bytes: u64 = 0,
 }
@@ -25,18 +26,19 @@ priv struct Frame {
 
 priv fn frame(dir: std.os.DirFd, st: std.sys.CStat, mut scratch: std.bytes.Bytes, cancelled: std.sync.Atomic<bool>)
               -> Frame needs { std.os.Libc } fails { std.os.Errno, std.Malformed, Stop } {
-    let entry = bprune.shared.sys.identity(st)
-    if !bprune.shared.sys.matches_entry(dir.borrow().fstat()?, entry, true) { fail .Changed }
-    if bprune.shared.sys.mount_root(dir)? { fail .Protected }
-    .{ entry, names: bprune.shared.sys.names(dir, mut scratch, cancelled)? }
+    let entry = identity(st)
+    if !matches_entry(dir.borrow().fstat()?, entry, true) { fail .Changed }
+    if mount_root(dir)? { fail .Protected }
+    .{ entry, names: names(dir, mut scratch, cancelled)? }
 }
 
 // Keep only the current descriptor and its replacement open. On ascent
 // verify ".." against the original parent before using its saved names.
-fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, st: std.sys.CStat,
-                       counted: Set<std.sys.FileId>, ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>)
+pub fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, st: std.sys.CStat,
+                       counted: Set<std.sys.FileId>, ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>,
+                       worktree: bool = false)
                        needs { std.os.Libc } fails { std.os.Errno, std.Malformed, Stop } {
-    if bprune.shared.sys.mount_at(parent, name)? { fail .Protected }
+    if mount_at(parent, name)? { fail .Protected }
     let dir = parent.open_dir_at_nofollow(name)?
     defer std.os.DirFd.close_quiet(move dir)
     let dev = std.sys.stat_dev(st)
@@ -48,17 +50,20 @@ fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, st: 
         if cancelled.load(.Relaxed) { fail .Cancelled }
         let top = stack.len() - 1
         let .Ok(leaf) = try stack[top].names.pop() else {
-            if !bprune.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top].entry, true) { fail .Changed }
+            if !matches_entry(dir.borrow().fstat()?, stack[top].entry, true) { fail .Changed }
             if top == 0 { return }
             stack.truncate(top)
             let up = dir.open_dir_at_nofollow("..")?
             std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
-            if !bprune.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) { fail .Changed }
+            if !matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) { fail .Changed }
             continue
         }
-        if std.text.eq_ignore_ascii_case(leaf, ".git") { fail .Protected }
+        if std.text.eq_ignore_ascii_case(leaf, ".git") {
+            if !worktree { fail .Protected }
+            if top != 0 { m.nested = true }
+        }
         let child = dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !bprune.shared.sys.resident(child, dev) || bprune.shared.sys.mount_at(dir, leaf)? { fail .Protected }
+        if !resident(child, dev) || mount_at(dir, leaf)? { fail .Protected }
         let id = file_id(child)
         let meta = std.sys.stat_meta(child)
         if meta.kind == .Dir {

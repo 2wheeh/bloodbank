@@ -5,7 +5,7 @@ priv const TREES: str = "~/.t3/worktrees/"
 priv fn tree(name: str, size: u64, days: u64, status: bprune.shared.WorktreeStatus,
              root: str = TREES) -> bprune.shared.Candidate {
     bprune.shared.Candidate {
-        name: name.clone(), root: root.clone(), kind: .Worktree, status,
+        name: name.clone(), root: root.clone(), kind: .Worktree, status, has_env: status == .UnknownIgnored,
         bytes: size * 100_000_000, age_hours: if days == 0 { 2 } else { days * 24 },
     }
 }

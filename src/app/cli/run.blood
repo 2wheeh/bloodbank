@@ -41,12 +41,11 @@ priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
         next.push(.{ command: "$command --format jsonl", description: "Inspect individual records as JSONL" })
     }
     let items = Vec.new<Item>()
-    let bytes = 0u64
+    let bytes = bprune.features.prune.reclaimable(report.items, false)
     for c in report.items {
-        let eligible = bprune.features.prune.skip_reason(c).is_none()
-        if eligible { bytes = bytes.saturating_add(c.bytes) }
-        let state = if eligible { "ready" } else { "skipped" }
-        items.push(.{ path: "${c.root}${c.name}", kind: c.name.clone(), state, size_bytes: c.bytes, age_hours: c.age_hours })
+        let state = if c.kind is .Worktree { c.badge() } else { "ready" }
+        let kind = if c.kind is .Worktree { "worktree" } else { c.name.clone() }
+        items.push(.{ path: "${c.root}${c.name}", kind, state, size_bytes: c.bytes, age_hours: c.age_hours })
     }
     Data {
         mode: "dry-run", disk: .{ free_bytes: report.disk.free, total_bytes: report.disk.total },
@@ -163,8 +162,6 @@ priv fn error_options(args: [str]) -> Options {
     o
 }
 
-// Only build outputs are collected here. Classifying worktrees themselves
-// belongs to the later worktree scanner.
 priv fn worktrees_dir(o: Options) -> Option<str> needs { std.sys.Env } {
     if o.worktrees_dir.is_some() { return o.worktrees_dir.clone() }
     if o.no_default_worktrees { return .None }
@@ -174,21 +171,16 @@ priv fn worktrees_dir(o: Options) -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(home, ".t3/worktrees"))
 }
 
-priv fn directory(path: str, explicit: bool) -> Option<str> needs { std.sys.Fs } {
-    let original: Option<std.sys.FileId> = .None
-    if explicit {
-        let leaf = std.path.trim_dir_in(.Posix, path)
-        while leaf.ends_with("/.") {
-            leaf = std.path.trim_dir_in(.Posix, leaf[0..leaf.len()-1].clone())
-        }
-        let st = std.sys.Fs.lstat(leaf) catch { std.sys.IoError { .. } => return .None }
-        if st.kind != .Dir { return .None }
-        original = st.file_id()
-        if original.is_none() { return .None }
+priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
+    let leaf = std.path.trim_dir_in(.Posix, path)
+    while leaf.ends_with("/.") {
+        leaf = std.path.trim_dir_in(.Posix, leaf[0..leaf.len()-1].clone())
     }
+    let original = std.sys.Fs.lstat(leaf) catch { std.sys.IoError { .. } => return .None }
+    if original.kind != .Dir || original.file_id().is_none() { return .None }
     let resolved = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return .None }
     let st = std.sys.Fs.lstat(resolved) catch { std.sys.IoError { .. } => return .None }
-    if st.kind != .Dir || (explicit && st.file_id() != original) { return .None }
+    if st.kind != .Dir || st.file_id() != original.file_id() { return .None }
     .Some(move resolved)
 }
 
@@ -196,18 +188,19 @@ priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan
     let plan = bprune.features.scan.Plan {
         // Interactive filters can be changed after discovery.
         roots: [], cwd: cwd.clone(), builds: interactive || o.scope != .Worktrees,
+        worktrees: interactive || o.scope != .Build,
         older_hours: if interactive { 0 } else { o.older_hours },
     }
     let roots: Vec<str> = if o.roots.is_empty() { [cwd.clone()] } else { o.roots.clone() }
     if o.worktrees_dir is .Some(extra) { roots.push(extra.clone()) }
     for input in roots {
-        let .Some(path) = directory(std.path.join(cwd, input), true) else {
+        let .Some(path) = directory(std.path.join(cwd, input)) else {
             fail .Invalid("root '$input' must be an accessible, non-symlink directory")
         }
         if !plan.roots.contains(path) { plan.roots.push(move path) }
     }
-    if plan.builds && o.worktrees_dir.is_none() && worktrees_dir(o) is .Some(extra) {
-        if directory(std.path.join(cwd, extra), false) is .Some(path) && !plan.roots.contains(path) {
+    if o.worktrees_dir.is_none() && worktrees_dir(o) is .Some(extra) {
+        if directory(std.path.join(cwd, extra)) is .Some(path) && !plan.roots.contains(path) {
             plan.roots.push(move path)
         }
     }
@@ -251,10 +244,10 @@ fn execute(args: [str], cwd: str) -> u8 needs {
     let interactive = tty && !o.dry_run && !o.batch
     let plan = prepare(o, cwd, interactive) catch { Error.Invalid(message) => return problem(o, "invalid_root", message) }
     if !interactive {
-        let report = bprune.features.scan.scan(plan)
+        let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
         if o.yes {
             if report.incomplete { return problem(o, "incomplete_scan", "Scan incomplete. Nothing was deleted.", 1) }
-            let result = provide { bprune.features.prune.LiveFsDrainer } {
+            let result = provide { bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
                 bprune.features.prune.batch(report, plan.roots[0])
             }
             let status = result.status()

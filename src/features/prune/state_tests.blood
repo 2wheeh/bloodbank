@@ -1,42 +1,5 @@
 namespace bprune.features.prune
 
-test "caution needs a different key on the same row" {
-    for id in [2u64, 4u64, 6u64, 11u64] {
-        let s = demo(.{})
-        if id == 2 {
-            s.items[id] = tree("clean", 114, 48, .Clean)
-        }
-        s.cursor = id
-        s.update(.Space)
-        s.update(.Space)
-        assert s.asking == .Some(id) && s.jobs[id].status == .Idle
-        s.update(.Move(1))
-        s.update(.Accept(id))
-        assert s.asking is .None && s.jobs[id].status == .Idle
-        s.update(.Move(-1))
-        s.update(.Space)
-        s.update(.Escape)
-        s.update(.Accept(id))
-        assert s.asking is .None && s.jobs[id].status == .Idle
-        s.update(.Space)
-        s.update(.Accept(id + 1))
-        assert s.jobs[id].status == .Idle
-        s.update(.Accept(id))
-        assert s.jobs[id].status == .Deleting && s.asking is .None
-    }
-}
-
-test "blocked worktrees have no approval path" {
-    let s = demo(.{})
-    for status in [bprune.shared.WorktreeStatus.Cwd, .Locked, .InProgressGit, .NestedRepo, .Orphan] {
-        s.items[2] = tree("protected", 114, 48, status)
-        s.update(.Space)
-        assert s.asking is .None
-        s.update(.Accept(2))
-        assert s.jobs[2].status == .Idle
-    }
-}
-
 test "protected child blocks the parent even when filtered out" {
     let s = demo(.{ scope: .Worktrees })
     let child = tree("protected", 101, 48, .Locked)

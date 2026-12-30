@@ -1,0 +1,305 @@
+namespace bprune.app
+
+priv fn repository(root: str, branches: [str]) needs { std.sys.Fs, std.sys.Process }
+                   fails { std.sys.IoError, std.sys.Nonzero } {
+    let repo = "$root/repo"
+    std.sys.Fs.make_dir_all("$repo/packages/web")?
+    std.sys.Fs.make_dir_all("$root/trees/project")?
+    let _ = bprune.shared.sys.fixture_git(repo, ["init", "-q", "-b", "main"])?
+    std.sys.write_text("$repo/.gitignore", "target/\nnode_modules/\n.build/\n.env*\nprivate/\n")?
+    for file in ["Cargo.toml", "packages/web/package.json", "Package.swift", "source"] {
+        std.sys.write_text("$repo/$file", "tracked")?
+    }
+    let _ = bprune.shared.sys.fixture_git(repo, ["add", "."])?
+    let _ = bprune.shared.sys.fixture_git(repo, ["commit", "-qm", "base"])?
+    for name in branches {
+        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "-b", name.clone(), "$root/trees/project/$name"])?
+    }
+}
+
+priv fn inventory(root: str, cwd: str) -> bprune.shared.ScanReport needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, bprune.shared.sys.DiskSpace,
+} {
+    provide { bprune.shared.sys.LiveGitInspect } {
+        bprune.features.scan.scan(.{ roots: [root.clone(), "$root/trees"], cwd: cwd.clone() })
+    }
+}
+
+priv fn work(mut state: bprune.features.prune.State) needs {
+    std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+} {
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let commands = std.sync.Channel.new<bprune.features.prune.DeleteCmd>(8)
+    defer std.sync.Channel.release(move commands)
+    let events = std.sync.Channel.new<bprune.features.prune.WorkerEvent>(32)
+    defer std.sync.Channel.release(move events)
+    state.dispatch(commands)
+    commands.close()
+    provide { bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
+        bprune.features.prune.workers(commands, events, std.sync.Atomic.new(false), wake.waker())
+    }
+    while events.try_recv() is .Ok(event) { state.apply(event) }
+}
+
+test "merged worktree owns all three builds and yes unregisters it exactly once" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["merged"])?
+        std.sys.write_text("$root/.gitignore", "trees/\n")?
+        let wt = "$root/trees/project/merged"
+        for dir in ["target", "packages/web/node_modules", ".build"] {
+            std.sys.Fs.make_dir_all("$wt/$dir")?
+            std.sys.write_text("$wt/$dir/cache", "artifact")?
+        }
+        std.os.link("$wt/target/cache", "$wt/.build/hardlink")?
+        let scan = inventory(root, root)
+        assert !scan.incomplete && scan.items.len() == 4
+        assert scan.items[0].kind == .Worktree && scan.items[0].status == .Merged
+        for i in 1..4 { assert scan.items[i].parent == .Some(0) }
+        let bytes = scan.items[0].bytes
+        let state = bprune.features.prune.State { items: [], jobs: [] }
+        state.loaded(move scan)
+        assert state.capacity == bytes
+        let app = tui.TestApp.new<bprune.features.prune.Msg>(120, 32)
+        bprune.pages.live.render(mut app.rt, mut state, app.now_ns)
+        assert app.contains("└─ target") && app.contains("└─ packages/web/node_modules")
+        let preview = std.json.decode<Data>(invoke("$root/repo", ["--worktrees-dir=$root/trees", "--dry-run", "--json"])?)?
+        assert preview.items.len() == 4 && preview.summary.reclaimable_bytes == bytes
+        assert preview.items[0].state == "merged" && preview.items[0].kind == "worktree"
+        std.sys.Env.Test.set("BPRUNE_WORKTREES_DIR", "$root/trees")
+        let options = parse(["--root=$root/repo", "--scope=worktrees"])?
+        let injected = prepare(options, root, false)?
+        assert injected.roots.len() == 2 && injected.roots[1] == "$root/trees"
+        assert invoke(root, ["--scope=worktrees"])?.contains("items[1]")
+        assert invoke(root, ["--scope=build"])?.contains("items[3]")
+        assert invoke(root, ["--ignore=trees/project"])?.contains("items[0]")
+        let result = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"])?)?
+        assert result.cleared.len() == 1 && result.cleared[0].path == wt && result.summary.cleared_bytes == bytes
+        assert !std.sys.Fs.exists(wt)? && std.sys.Fs.exists("$root/repo/.git")?
+        assert !bprune.shared.sys.fixture_git("$root/repo", ["worktree", "list", "--porcelain"])?.contains(wt)
+    }
+}
+
+test "caution worktrees survive yes and require explicit live confirmation on the same row" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["dirty", "unmerged", "ignored"])?
+        let base = "$root/trees/project"
+        std.sys.write_text("$base/dirty/source", "edited")?
+        let _ = bprune.shared.sys.fixture_git("$base/unmerged", ["commit", "--allow-empty", "-qm", "ahead"])?
+        std.sys.Fs.make_dir_all("$base/ignored/private/sub")?
+        std.sys.write_text("$base/ignored/private/sub/.env.local", "keep")?
+        let result = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"])?)?
+        assert result.skipped.len() == 3 && result.cleared.is_empty()
+        for skip in result.skipped {
+            assert skip.path == "$base/${skip.reason}" && std.sys.Fs.exists(skip.path)?
+        }
+        assert std.sys.Fs.read_text("$base/ignored/private/sub/.env.local")? == "keep"
+        let state = bprune.features.prune.State { items: [], jobs: [] }
+        state.loaded(inventory(root, root))
+        let app = tui.TestApp.new<bprune.features.prune.Msg>(120, 32)
+        bprune.pages.live.render(mut app.rt, mut state, app.now_ns)
+        assert app.contains("0 blocked") && app.contains("[.env]") && app.contains("[unmerged]") && app.contains("[dirty]")
+        for id in 0..3 {
+            state.cursor = id
+            state.update(.Space)
+            state.update(.Space)
+            assert state.asking == .Some(id) && state.pending.is_empty()
+            state.update(.Accept(id + 1))
+            assert state.jobs[id].status == .Idle
+            state.update(.Move(1))
+            state.update(.Accept(id))
+            assert state.pending.is_empty()
+            state.cursor = id
+            state.update(.Space)
+            state.update(.Escape)
+            state.update(.Accept(id))
+            assert state.pending.is_empty()
+            state.cursor = id
+            state.update(.Space)
+            let key = if id == 0 { "y" } else { "\r" }
+            for event in app.feed_bytes(key) { assert !bprune.pages.live.route(mut app.rt, mut state, event) }
+            assert state.pending.len() == 1 && state.pending[0].force
+            work(mut state)
+            assert state.jobs[id].status == .Done && !std.sys.Fs.exists("$base/${state.items[id].name}")?
+        }
+    }
+}
+
+test "hard blocks override dirty status and cannot be approved in either live mode or yes" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["locked", "rebasing", "orphan", "nested", "cwd"])?
+        let base = "$root/trees/project"
+        let _ = bprune.shared.sys.fixture_git("$root/repo", ["worktree", "lock", "$base/locked"])?
+        std.sys.Fs.make_dir_all("$root/repo/.git/worktrees/rebasing/rebase-merge")?
+        std.sys.write_text("$base/orphan/.git", "gitdir: ../missing\n")?
+        std.sys.Fs.make_dir_all("$base/nested/private/sub/.git")?
+        std.sys.write_text("$base/locked/source", "dirty")?
+        let cwd = if std.sys.Fs.exists("$base/CWD")? { "$base/CWD/packages/web" } else { "$base/cwd/packages/web" }
+        let result = std.json.decode<Pruned>(invoke(cwd, ["--root", root.clone(), "--yes", "--json"])?)?
+        assert result.skipped.len() == 5 && result.cleared.is_empty()
+        for skip in result.skipped {
+            assert skip.path == "$base/${skip.reason}" && std.sys.Fs.exists(skip.path)?
+        }
+        let state = bprune.features.prune.State { items: [], jobs: [] }
+        state.loaded(inventory(root, cwd))
+        assert state.items.len() == 5
+        for id in 0..5 {
+            state.cursor = id
+            assert !state.available(id) && state.items[id].badge() == state.items[id].name
+            state.update(.Space)
+            state.update(.Accept(id))
+            assert state.asking.is_none() && state.jobs[id].status == .Idle
+        }
+    }
+}
+
+test "post-scan tracked edits fail stale before draining any build or unregistering the worktree" {
+    provide {
+        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["merged"])?
+        let wt = "$root/trees/project/merged"
+        std.sys.Fs.make_dir_all("$wt/target")?
+        std.sys.write_text("$wt/target/file", "build")?
+        let scan = inventory(root, root)
+        assert scan.items.len() == 2 && scan.items[0].status == .Merged
+        std.sys.write_text("$wt/source", "new edits")?
+        let result = bprune.features.prune.batch(scan, root)
+        assert result.status() == 1 && result.failed.len() == 1 && result.failed[0].code == "stale"
+        assert result.failed[0].cleared_bytes == 0 && result.cleared.is_empty()
+        assert std.sys.Fs.read_text("$wt/source")? == "new edits" && std.sys.Fs.read_text("$wt/target/file")? == "build"
+        assert bprune.shared.sys.fixture_git("$root/repo", ["worktree", "list", "--porcelain"])?.contains(wt)
+    }
+}
+
+test "a live merged parent waits for a child drain and absorbs its measured bytes once" {
+    provide {
+        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["queued", "done"])?
+        for name in ["queued", "done"] {
+            let wt = "$root/trees/project/$name"
+            std.sys.Fs.make_dir_all("$wt/target")?
+            std.sys.write_text("$wt/target/file", "build")?
+            let state = bprune.features.prune.State { items: [], jobs: [] }
+            let scan = provide { bprune.shared.sys.LiveGitInspect } {
+                bprune.features.scan.scan(.{ roots: [wt.clone()], cwd: root.clone() })
+            }
+            state.loaded(move scan)
+            assert state.items.len() == 2 && state.items[1].parent == .Some(0)
+            state.update(.Pick(1))
+            if name == "done" { work(mut state) }
+            state.update(.Pick(0))
+            assert state.asking.is_none() && state.included(1)
+            if name == "queued" { work(mut state) }
+            assert state.pending.len() == 1 && !state.pending[0].force
+            assert state.totals().requested == state.capacity && state.totals().reclaimed == state.items[1].bytes
+            work(mut state)
+            assert state.totals().done == 1 && state.totals().worktrees == 1
+            assert state.totals().reclaimed == state.capacity && !std.sys.Fs.exists(wt)?
+        }
+    }
+}
+
+test "default branch, detached HEAD and non-build secrets require confirmation and build scope preserves checkouts" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["clean", "ignored"])?
+        let repo = "$root/repo"
+        let base = "$root/trees/project"
+        let _ = bprune.shared.sys.fixture_git(repo, ["update-ref", "refs/remotes/origin/clean", "HEAD"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/clean"])?
+        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "--detach", "$base/unmerged"])?
+        std.sys.Fs.make_dir_all("$base/ignored/private/target")?
+        std.sys.write_text("$base/ignored/private/target/secrets.json", "unknown")?
+        std.sys.Fs.make_dir_all("$base/clean/target")?
+        std.sys.write_text("$base/clean/target/output", "build")?
+        let scan = inventory(root, root)
+        assert scan.items.len() == 4
+        for c in scan.items {
+            if c.kind is .Worktree { assert c.badge() == c.name && c.tier() == .Confirm }
+        }
+        let result = std.json.decode<Pruned>(invoke(root, ["--scope=worktrees", "--yes", "--json"])?)?
+        assert result.skipped.len() == 3 && result.cleared.is_empty()
+        for skip in result.skipped { assert skip.path == "$base/${skip.reason}" }
+        assert std.sys.Fs.exists("$base/clean/target/output")?
+        let build = std.json.decode<Pruned>(invoke(root, ["--scope=build", "--yes", "--json"])?)?
+        assert build.cleared.len() == 1 && build.cleared[0].path == "$base/clean/target"
+        assert !std.sys.Fs.exists("$base/clean/target")? && std.sys.Fs.exists("$base/clean/.git")?
+        assert std.sys.Fs.read_text("$base/ignored/private/target/secrets.json")? == "unknown"
+    }
+}
+
+test "relative pointers, ignored globs and a lock acquired after live confirmation" {
+    provide {
+        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["relative"])?
+        let wt = "$root/trees/project/relative"
+        let common = "$root/repo/.git"
+        let gitdir = "$common/worktrees/relative"
+        std.sys.write_text("$wt/.git", "gitdir: ../../../repo/.git/worktrees/relative\n")?
+        std.sys.write_text("$wt/.gitignore", "target/*\n.env*\n")?
+        let _ = bprune.shared.sys.fixture_git(wt, ["add", ".gitignore"])?
+        let _ = bprune.shared.sys.fixture_git(wt, ["commit", "-qm", "glob"])?
+        let _ = bprune.shared.sys.fixture_git("$root/repo", ["merge", "-q", "--ff-only", "relative"])?
+        std.sys.Fs.make_dir_all("$wt/target")?
+        std.sys.write_text("$wt/target/data", "build")?
+        assert inventory(root, root).items[0].status == .Merged
+        std.sys.write_text("$common/index.lock", "")?
+        assert inventory(root, root).items[0].status == .InProgressGit
+        std.sys.Fs.remove("$common/index.lock")?
+        std.sys.write_text("$wt/source", "new edits")?
+        let state = bprune.features.prune.State { items: [], jobs: [] }
+        state.loaded(inventory(root, root))
+        state.update(.Space)
+        state.update(.Accept(0))
+        assert state.pending.len() == 1 && state.pending[0].force
+        std.sys.write_text("$gitdir/locked", "new lock")?
+        work(mut state)
+        assert state.totals().failed == 1 && state.totals().reclaimed == 0
+        assert std.sys.Fs.read_text("$wt/source")? == "new edits" && std.sys.Fs.exists("$wt/target/data")?
+        std.sys.Fs.remove("$gitdir/locked")?
+        std.sys.Fs.remove("$gitdir/commondir")?
+        assert inventory(root, root).items[0].status == .Orphan
+    }
+}

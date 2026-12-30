@@ -22,39 +22,91 @@ priv fn width() -> u64 needs { std.tasks.Tasks } {
     std.num.clamp(std.tasks.Tasks.width(), 1u64, 4u64)
 }
 
-pub fn skip_reason(c: bprune.shared.Candidate) -> Option<str> {
-    if c.tier() == .Blocked { return .Some("blocked") }
-    if c.tier() == .Confirm { return .Some("confirmation required") }
-    match c.kind {
-        .Worktree => .Some("worktree"),
-        .Build(_) => .None,
-    }
+priv fn skip_reason(c: bprune.shared.Candidate) -> Option<str> {
+    if c.tier() == .Instant { return .None }
+    .Some(if c.status == .UnknownIgnored { "ignored" } else { c.badge() })
 }
 
-fn command(id: u64, c: bprune.shared.Candidate) -> Option<DeleteCmd> {
-    if skip_reason(c).is_some() { return .None }
+priv fn covered(c: bprune.shared.Candidate, items: [bprune.shared.Candidate]) -> bool {
+    if c.parent is .Some(id) { return items[id].tier() == .Instant }
+    false
+}
+
+pub fn reclaimable(items: [bprune.shared.Candidate], interactive: bool) -> u64 {
+    let bytes = 0u64
+    for c in items {
+        if c.tier() == .Blocked || (!interactive && c.tier() == .Confirm) { continue }
+        if covered(c, items) { continue }
+        if interactive && c.parent is .Some(id) && items[id].tier() == .Confirm { continue }
+        bytes = bytes.saturating_add(c.bytes)
+    }
+    bytes
+}
+
+fn command(id: u64, c: bprune.shared.Candidate, approved: bool = false) -> Option<DeleteCmd> {
+    if c.tier() == .Blocked || (c.tier() == .Confirm && !approved) { return .None }
     let .Some(entry) = c.entry else { return .None }
-    .Some(.{ id, path: "${c.root}${c.name}", entry })
+    .Some(.{ id, path: "${c.root}${c.name}", entry, worktree: c.kind is .Worktree,
+             force: approved && c.tier() == .Confirm, bytes: c.bytes })
+}
+
+priv fn stale(id: u64, cleared: u64) -> WorkerEvent {
+    .Failed { id, code: "stale", message: "Worktree changed or Git refused removal", cleared_bytes: cleared }
+}
+
+priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ()) -> WorkerEvent needs {
+    FsDrainer, bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.os.Libc,
+} {
+    if !cmd.worktree { return FsDrainer.drain(cmd, cancel, progress) }
+    let id = cmd.id
+    let cleared = cmd.prior
+    let entry = cmd.entry
+    if !bprune.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
+    if !cmd.force {
+        let wt = bprune.shared.sys.GitInspect.inspect(cmd.path, ".", Set.new<std.sys.FileId>(), cancel)
+        if wt.status != .Merged || !bprune.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
+        for output in wt.outputs {
+            let child = DeleteCmd { id, path: output.path.clone(), entry: output.entry }
+            let base = cleared
+            let event = FsDrainer.drain(child, cancel) { n => progress(base.saturating_add(n)) }
+            match move event {
+                .Done { cleared_bytes, parent, .. } => {
+                    cleared = cleared.saturating_add(cleared_bytes)
+                    progress(cleared)
+                    if parent is .Some(current) && current.dev == entry.dev && current.ino == entry.ino {
+                        entry = current
+                    }
+                },
+                .Failed { code, message, cleared_bytes, .. } => {
+                    return .Failed { id, code: move code, message: move message, cleared_bytes: cleared.saturating_add(cleared_bytes) }
+                },
+                .Progress { .. } => return stale(id, cleared),
+            }
+        }
+    }
+    if !bprune.shared.sys.GitRemove.remove(cmd.path, entry, cmd.force, cancel) { return stale(id, cleared) }
+    .Done { id, cleared_bytes: cmd.bytes, parent: .None }
 }
 
 pub fn batch(scan: bprune.shared.ScanReport, disk_path: str) -> PruneReport needs {
-    FsDrainer, std.tasks.Tasks, bprune.shared.sys.DiskSpace,
+    FsDrainer, bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, bprune.shared.sys.DiskSpace,
 } {
     let start = std.perf.now_ns()
     let report = PruneReport { disk_before: scan.disk, disk_after: scan.disk }
     let cmds = Vec.new<DeleteCmd>()
     for id in 0..scan.items.len() {
         let c = scan.items[id]
+        if covered(c, scan.items) { continue }
         if command(id, c) is .Some(cmd) { cmds.push(move cmd) }
         else { report.skipped.push(.{ path: "${c.root}${c.name}", reason: skip_reason(c) ?? "missing identity" }) }
     }
     let cancel = std.sync.Atomic.new(false)
     let results = std.tasks.for_n_bounded(cmds.len(), width()) { i =>
-        FsDrainer.drain(cmds[i], cancel, { _ => () })
+        execute(cmds[i], cancel, { _ => () })
     }
     for event in move results {
         match move event {
-            .Done { id, cleared_bytes } => {
+            .Done { id, cleared_bytes, .. } => {
                 let c = scan.items[id]
                 report.cleared.push(.{ path: "${c.root}${c.name}", cleared_bytes })
             },
@@ -72,13 +124,13 @@ pub fn batch(scan: bprune.shared.ScanReport, disk_path: str) -> PruneReport need
 
 pub fn workers(commands: std.sync.Channel<DeleteCmd>, events: std.sync.Channel<WorkerEvent>,
                cancel: std.sync.Atomic<bool>, waker: terminal.Waker) needs {
-    FsDrainer, std.tasks.Tasks, terminal.TermWakeSys,
+    FsDrainer, bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, terminal.TermWakeSys,
 } {
     let count = width()
     let _ = std.tasks.for_n_bounded(count, count) { _ =>
         while !cancel.load(.Relaxed) {
             let cmd = commands.recv() catch { std.sync.ChannelClosed {} => break }
-            let event = FsDrainer.drain(cmd, cancel) { bytes =>
+            let event = execute(cmd, cancel) { bytes =>
                 if events.try_send(.Progress { id: cmd.id, cleared_bytes: bytes }).is_ok() { let _ = waker.wake() }
             }
             // Only intermediate progress is lossy. Shutdown closes the
