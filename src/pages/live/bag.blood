@@ -3,30 +3,28 @@ namespace bprune.pages.live
 // Draw in the reference's 110 x 114 viewBox, then pack each 2 x 4 tile
 // into a terminal cell. Block terminals sample two rows per cell instead.
 priv struct Sprite {
-    w: u64, h: u64, pixels: Vec<u32>,
+    w: u64, h: u64, step: u64, pixels: Vec<u32>,
 }
 
 priv fn Sprite.x(p: Sprite, x: u64) -> u64 { ((x - 9) * p.w + 55) / 110 }
 priv fn Sprite.y(p: Sprite, y: u64) -> u64 { ((y + 1) * p.h + 57) / 114 }
 
+// Details already snapped to the subpixel grid must not be rescaled.
+priv fn Sprite.fill(mut p: Sprite, x: u64, y: u64, w: u64, h: u64, color: u32) {
+    for j in y..std.num.min(p.h, y+h) {
+        for i in x..std.num.min(p.w, x+w) { p.pixels[j*p.w+i] = color }
+    }
+}
+
 priv fn Sprite.rect(mut p: Sprite, x: u64, y: u64, w: u64, h: u64, color: u32) {
     let left = p.x(x)
     let top = p.y(y)
-    let right = std.num.min(p.w, std.num.max(left + 1, p.x(x + w)))
-    let bottom = std.num.min(p.h, std.num.max(top + 1, p.y(y + h)))
-    for j in top..bottom {
-        for i in left..right { p.pixels[j * p.w + i] = color }
-    }
+    p.fill(left, top, std.num.max(1u64, p.x(x+w)-left), std.num.max(1u64, p.y(y+h)-top), color)
 }
 
 // The shoulders and lower weld mirror about x=64.
 priv fn Sprite.shell(mut p: Sprite) {
     p.rect(10, 4, 108, 1, 0x33404b)
-    p.rect(61, 0, 6, 4, 0x8699af)
-    p.rect(62, 4, 4, 7, 0xc5d8e0)
-    p.rect(58, 6, 3, 3, 0xc5d8e0)
-    p.rect(56, 8, 3, 4, 0xc5d8e0)
-    p.rect(58, 11, 6, 3, 0xc5d8e0)
     for (x, y, bottom) in [
         (60u64, 10u64, 86u64), (54, 13, 86), (45, 15, 83), (38, 17, 80),
         (35, 20, 80), (33, 24, 76), (39, 80, 83), (51, 83, 86),
@@ -39,12 +37,24 @@ priv fn Sprite.shell(mut p: Sprite) {
     ] {
         p.rect(x, y, 128 - 2*x, bottom - y, 0x354252)
     }
-    p.rect(61, 13, 6, 2, 0x101620)
+    // Draw the hanger over the weld so its return reaches the eyelet.
+    let mid = p.w/2
+    let stem = std.num.max(1u64, p.w/48)
+    let eye = p.y(13)
+    let bend = std.num.min(p.y(6), eye-2)
+    let left = mid - std.num.max(4u64, mid - p.x(56))
+    p.fill(mid-stem-1, 0, 2*stem+2, p.y(4), 0x8699af)
+    p.fill(mid-stem-1, eye, 2*stem+2, std.num.max(1u64, p.y(16)-eye), 0x101620)
+    p.fill(mid-stem, p.y(4), 2*stem, eye-p.y(4), 0xc5d8e0)
+    p.fill(left, bend, 2*stem, stem, 0xc5d8e0)
+    p.fill(left, bend, stem, eye-bend, 0xc5d8e0)
+    p.fill(left, eye-stem, mid-left, stem, 0xc5d8e0)
     p.rect(39, 24, 50, 51, 0x536477)
     p.rect(41, 25, 46, 49, 0x233142)
-    for i in 0u64..10 {
-        p.rect(16, 24 + i*6, 4, 1, 0x435665)
-        p.rect(108, 24 + i*6, 4, 1, 0x435665)
+    let marks = std.num.min(10u64, (p.y(78)-p.y(24))/2+1)
+    for i in 0..marks {
+        let y = p.y(24) + i*(p.y(78)-p.y(24))/(marks-1)
+        for x in [16u64,108] { p.fill(p.x(x), y, p.x(x+4)-p.x(x), 1, 0x435665) }
     }
 }
 
@@ -81,7 +91,13 @@ priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.f
         }
     }
     if t.active > 0 {
-        for i in 0u64..15 { p.rect(28 + i*5, goal, 3, 1, 0xff96a3) }
+        let dash = std.num.max(1u64, (p.w*3+55)/110)
+        let gap = std.num.max(1u64, (p.w*2+55)/110)
+        let x = p.x(28)
+        while x < p.x(100) {
+            p.fill(x, p.y(goal), dash, 1, 0xff96a3)
+            x += dash + gap
+        }
     }
 }
 
@@ -90,82 +106,185 @@ priv fn Sprite.details(mut p: Sprite, busy: bool, drip: f64) {
     p.rect(41, 28, 2, 28, 0xffaeb6)
     p.rect(41, 59, 2, 5, 0xff889c)
     p.rect(90, 26, 1, 48, 0xf9abb3)
-    for i in 0u64..12 {
-        let w = if i % 2 == 0 { 6u64 } else { 3u64 }
-        p.rect(87-w, 29+4*i, w, 1, 0xfcdce3)
+    let right = p.x(87)
+    let ticks = std.num.min(12u64, (p.y(73)-p.y(29))/2+1)
+    for i in 0..ticks {
+        let len = if i%2 == 0 { std.num.max(2u64, right-p.x(81)) } else { std.num.max(1u64, right-p.x(84)) }
+        let y = p.y(29) + i*(p.y(73)-p.y(29))/(ticks-1)
+        p.fill(right-len, y, len, 1, 0xfcdce3)
     }
-    p.rect(50, 45, 27, 24, 0x960824)
-    p.rect(49, 44, 27, 23, 0xffefdf)
-    // Reserve a complete three-dot cross even on the 20-dot block sprite.
-    if p.h <= 28 {
-        let cx = p.w / 2 - 1
-        let cy = p.y(53)
-        for offset in 0u64..3 {
-            p.pixels[(cy + offset - 1)*p.w + cx] = 0xdc1030
-            p.pixels[cy*p.w + cx + offset - 1] = 0xdc1030
+    p.label()
+    p.ports(busy, drip)
+}
+
+// Keep the barcode in its own terminal row. Its dark bars and the red
+// cross would otherwise compete for the same ink against the cream paper.
+priv fn Sprite.label(mut p: Sprite) {
+    let left = p.x(49)/2*2
+    let right = (p.x(76)+1)/2*2
+    let top = p.y(44)
+    let bottom = (p.y(67)+p.step-1)/p.step*p.step
+    let height = bottom-top
+    p.fill(left+1, top+1, right-left, height, 0x960824)
+    p.fill(left, top, right-left, height, 0xffefdf)
+    let first = (top+p.step-1)/p.step*p.step
+    let bars = if bottom-first >= p.step+3 { p.step } else { 0u64 }
+    let arm = (bottom-bars-first-1)/2
+    let half = arm/3
+    let cx = (left+right)/2
+    let cy = first+arm
+    let wide = if p.step == 2 { std.num.min(arm*2, (right-left)/2-1) } else { arm }
+    p.fill(cx-half, cy-arm, 2*half+1, 2*arm+1, 0xdc1030)
+    p.fill(cx-wide, cy-half, 2*wide+1, 2*half+1, 0xdc1030)
+    if bars > 0 {
+        let x = left+1
+        while x < right-1 {
+            p.fill(x, bottom-bars+1, 1, bars/2, 0x383240)
+            x += 2
         }
-    } else {
-        p.rect(60, 47, 5, 13, 0xdc1030)
-        p.rect(56, 51, 13, 5, 0xdc1030)
-        for x in 0u64..11 { p.rect(52+x*2, 62, 1, 3, 0x383240) }
-    }
-    p.rect(49, 84, 6, 5, 0x97acc1)
-    p.rect(48, 88, 8, 2, 0xe2495e)
-    p.rect(61, 85, 6, 5, 0xbdcddd)
-    p.rect(59, 89, 10, 15, 0x8c9eb1)
-    p.rect(60, 91, 8, 11, 0x182031)
-    let tip = if busy { 0xff3859u32 } else { 0x8399acu32 }
-    p.rect(60, 100, 8, 3, tip)
-    p.rect(62, 104, 4, 3, 0x93a5b9)
-    p.rect(63, 107, 2, 5, tip)
-    if busy {
-        let y = 92 + (6.0 * drip).to_u64()
-        p.rect(63, y, 2, 3, tip)
-        p.rect(62, y+2, 4, 2, tip)
     }
 }
 
-// Prioritize fine bright strokes over the darker backing in two-color cells.
+priv fn Sprite.ports(mut p: Sprite, busy: bool, drip: f64) {
+    let mid = p.w/2
+    let port = p.x(52)/2*2
+    let cap = (p.y(86)+p.step-1)/p.step*p.step
+    let neck = std.num.max(1u64, p.w/32)
+    p.fill(port-neck, p.y(83), 2*neck, cap-p.y(83), 0x97acc1)
+    p.fill(port-neck-1, cap, 2*neck+2, p.step/2, 0xe2495e)
+
+    // Keep both side walls out of the cells carrying the falling drop.
+    let half = if mid%2 == 0 { 3u64 } else { 2u64 }
+    let top = (p.y(89)+1)/p.step*p.step-1
+    let bottom = p.y(104)
+    let pool = std.num.min(bottom-1, p.y(100))
+    let tip = if busy { 0xff3859u32 } else { 0x8399acu32 }
+    p.fill(mid-neck, p.y(85), 2*neck, top-p.y(85), 0xbdcddd)
+    p.fill(mid-half, top, 2*half, bottom-top, 0x8c9eb1)
+    p.fill(mid-half+1, top+1, 2*half-2, pool-top-1, 0x182031)
+    p.fill(mid-half+1, pool, 2*half-2, bottom-pool, tip)
+    p.fill(mid-neck, bottom, 2*neck, p.y(107)-bottom, 0x93a5b9)
+    p.fill(mid-1, p.y(107), 2, p.y(112)-p.y(107), tip)
+    if busy && pool > top+2 {
+        let y = top+1 + ((pool-top-2).to_f64()*drip).to_u64()
+        p.fill(mid-1, y, 2, 1, tip)
+        p.fill(mid-half+1, y+1, 2*half-2, 1, tip)
+    }
+}
+
+priv fn distance(a: u32, b: u32) -> u32 {
+    let r = (a >> 16).to_i32() - (b >> 16).to_i32()
+    let g = ((a >> 8) & 255).to_i32() - ((b >> 8) & 255).to_i32()
+    let blue = (a & 255).to_i32() - (b & 255).to_i32()
+    (r*r + g*g + blue*blue).to_u32()
+}
+
+// One terminal cell can only have two colors. Pick the source pair with
+// least squared RGB error, keeping the common one- and two-ink cases exact.
+priv fn quantize(dots: [u32; 8]) -> (u8, u32, u32) {
+    let colors: [u32; 8] = [0; 8]
+    let n = 0u64
+    let mask = 0u8
+    for k in 0u64..8 {
+        let c = dots[k]
+        if c == dots[0] { mask = mask | (1u8 << k.to_u8()) }
+        let seen = for i in 0..n { if colors[i] == c { break true } } else { false }
+        if !seen {
+            colors[n] = c
+            n += 1
+        }
+    }
+    if n == 1 { return (255, colors[0], bprune.shared.ui.BG_RGB) }
+    if n == 2 { return (mask, colors[0], colors[1]) }
+    let best = std.u32.MAX
+    let pair = (mask, colors[0], colors[1])
+    for i in 0..n {
+        for j in i+1..n {
+            let error = 0u32
+            let bits = 0u8
+            for k in 0u64..8 {
+                let a = distance(dots[k], colors[i])
+                let b = distance(dots[k], colors[j])
+                if a <= b { bits = bits | (1u8 << k.to_u8()) }
+                error += std.num.min(a, b)
+            }
+            if error < best {
+                best = error
+                pair = (bits, colors[i], colors[j])
+            }
+        }
+    }
+    pair
+}
+
+priv fn silhouette(dots: [u32; 8]) -> (u8, u32, u32) {
+    let mask = 0u8
+    let ink = 0u32
+    for k in 0u64..8 {
+        if dots[k] >= 0x800000 && dots[k] != 0xdc1030 {
+            mask = mask | (1u8 << k.to_u8())
+            ink = dots[k]
+        }
+    }
+    (mask, ink, bprune.shared.ui.BG_RGB)
+}
+
 priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
-    let step = p.h / a.h.to_u64()
+    let step = p.step
+    let cols = p.w/2
+    let x0 = a.x.to_u64() + (a.w.to_u64()-cols)/2
     for y in 0..a.h.to_u64() {
-        for x in 0..a.w.to_u64() {
+        for x in 0..cols {
             let dots: [u32; 8] = [0; 8]
-            let fg = 0u32
-            let bg = 0xffffffu32
+            let empty = true
             for k in 0u64..8 {
                 let rgb = p.pixels[(y*step + k*step/8)*p.w + x*2 + k%2]
-                dots[k] = rgb
-                fg = std.num.max(fg, rgb)
-                bg = std.num.min(bg, rgb)
+                dots[k] = if rgb == 0 { bprune.shared.ui.BG_RGB } else { rgb }
+                if dots[k] != bprune.shared.ui.BG_RGB { empty = false }
             }
-            if fg == 0 { continue }
-            if g.glyphs == .Ascii && x == (p.w/2 - 1)/2 && y == p.y(53)/step {
-                terminal.put_char(mut g, a.x.to_u64()+x, a.y.to_u64()+y, std.text.Char('+'),
+            if empty { continue }
+            let row = a.y.to_u64()+y
+            if g.glyphs == .Ascii && x == (cols-1)/2 && y == p.y(53)/step {
+                terminal.put_char(mut g, x0+x, row, std.text.Char('+'),
                     terminal.style_fg_bg(terminal.hex_color(0xdc1030), terminal.hex_color(0xffefdf)))
                 continue
             }
-            let mask = 0u8
-            for k in 0u64..8 {
-                let on = if mono || g.glyphs == .Ascii {
-                    dots[k] >= 0x800000 && dots[k] != 0xdc1030
-                } else { dots[k] == fg }
-                if on { mask = mask | (1u8 << k.to_u8()) }
-            }
-            let paper = if bg == 0 || g.glyphs == .Ascii { bprune.shared.ui.BG_RGB } else { bg }
-            let style = terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(paper))
-            terminal.put_octant(mut g, a.x.to_u64()+x, a.y.to_u64()+y, mask, style)
+            let (mask, fg, bg) = if mono || g.glyphs == .Ascii { silhouette(dots) } else { quantize(dots) }
+            let style = terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bg))
+            terminal.put_octant(mut g, x0+x, row, mask, style)
         }
     }
 }
 
 priv fn bag(s: bprune.features.prune.State, t: bprune.features.prune.Totals, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
-    if a.w < 4 || a.h < 4 { return }
-    let w = a.w.to_u64() * 2
-    let h = a.h.to_u64() * if g.glyphs == .Octant { 4u64 } else { 2u64 }
-    let p = Sprite { w, h, pixels: Vec.filled(w*h, 0u32) }
+    if a.w < 19 || a.h < 10 { return }
+    // The SVG is 110:114 and terminal cells are twice as tall as wide.
+    let cols = std.num.min(a.w.to_u64(), (a.h.to_u64()*220 + 57)/114)
+    let w = cols*2
+    let step = if g.glyphs == .Octant { 4u64 } else { 2u64 }
+    let h = a.h.to_u64() * step
+    let p = Sprite { w, h, step, pixels: Vec.filled(w*h, 0u32) }
     p.shell()
     p.liquid(s, t)
     p.details(t.active > 0 && !s.no_anim, s.drip_phase)
+    p.blit(a, mut g, mono)
+}
+
+priv fn drop(a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
+    if a.w < 4 || a.h != 3 { return }
+    // Rows 2..9 of the 12-dot header center the icon on the title baseline.
+    let p = Sprite { w: 8, h: 12, step: 4, pixels: Vec.filled(96, 0u32) }
+    let red = bprune.shared.ui.DROP
+    p.fill(3, 2, 2, 2, red)
+    p.fill(2, 4, 4, 5, red)
+    p.fill(1, 5, 6, 4, red)
+    p.fill(0, 6, 8, 2, red)
+    p.fill(1, 5, 1, 3, 0xff6976)
+    p.fill(0, 6, 1, 2, 0xff6976)
+    p.fill(1, 8, 6, 1, 0xa50629)
+    p.fill(2, 9, 4, 1, 0xa50629)
+    let cross = if mono { bprune.shared.ui.BG_RGB } else { 0xffefdfu32 }
+    p.fill(3, 5, 2, 3, cross)
+    p.fill(2, 6, 4, 1, cross)
     p.blit(a, mut g, mono)
 }

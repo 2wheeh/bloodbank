@@ -4,24 +4,32 @@ namespace bprune.pages.live
 struct Layout {
     ascii: bool, width: u16, panel: u16, bag_height: u16,
     body: u16, stride: u16, count: u64,
+    top_pad: u16, bottom_pad: u16, foot_h: u16, pad_x: u8,
 }
 
+fn Layout.inner(l: Layout, width: u16) -> u16 { width - 2 - 2*l.pad_x.to_u16() }
+
 fn layout(cols: u16, rows: u16, ascii: bool) -> Layout {
-    let (panel, bag_height) = if cols >= 140 && rows >= 40 { (50u16, 21u16) }
-        else if cols >= 112 && rows >= 32 { (34u16, 14u16) }
+    let (panel, bag_height) = if cols >= 140 && rows >= 40 { (44u16, 22u16) }
+        else if cols >= 112 && rows >= 32 { (32u16, 16u16) }
         else if cols >= 80 && rows >= 24 { (26u16, 10u16) }
         else { (0u16, 0u16) }
-    let reserved = if panel == 0 { 8u16 } else { 7u16 }
-    let body = std.num.max(rows, reserved + 6) - reserved
-    let stride = if rows >= 32 { 2u16 } else { 1u16 }
+    let pad_x = if panel >= 32 { 2u8 } else { 1u8 }
+    let foot_h = if rows >= 30 { 3u16 } else { 2u16 }
+    let top_pad = if rows >= 26 { 1u16 } else { 0u16 }
+    let bottom_pad = if rows >= 30 { 1u16 } else { 0u16 }
+    let stride = 1u16
+    // Panel height includes both borders. The narrow meter occupies its own row.
+    let body = std.num.max(rows, 14u16) - if panel == 0 { 6u16 } else { 5u16 }
+    let count = body - 2 - top_pad - 1 - bottom_pad - 1 - foot_h
     let width = std.num.max(cols, 40u16) - 2 - if panel == 0 { 0u16 } else { panel + 2 }
-    Layout { ascii, width, panel, bag_height, body, stride, count: ((body - 5) / stride).to_u64() }
+    Layout { ascii, width, panel, bag_height, body, stride, count: count.to_u64(), top_pad, bottom_pad, foot_h, pad_x }
 }
 
 priv fn header(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
     v.row(width: .Fill, height: .Fixed(3), align: .Center, gap: 1) { mut v =>
         if l.ascii { v.text("+", foreground: bprune.shared.ui.RED, bold: true) }
-        else { v.canvas("drop", width: .Fixed(3), height: .Fixed(2)) }
+        else { v.canvas("drop", width: .Fixed(4), height: .Fixed(3)) }
         v.text("bprune", foreground: bprune.shared.ui.CYAN, bold: true)
         if s.dry_run {
             v.text("DRY RUN", foreground: bprune.shared.ui.AMBER)
@@ -47,15 +55,23 @@ priv fn top(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: 
     let corner = if l.ascii { "+" } else { "┌" }
     let end = if l.ascii { "+" } else { "┐" }
     v.row(width: .Fill, height: .Fixed(1)) { mut v =>
-        let compact = right && width == 26
-        v.text(if compact { "$corner " } else { "$corner$dash " }, foreground: bprune.shared.ui.LINE)
+        v.text("$corner$dash ", foreground: bprune.shared.ui.LINE)
         if right {
-            v.text("COLLECTION ", foreground: bprune.shared.ui.CYAN, bold: true)
-            let target = if t.active > 0 { "-- ${bprune.shared.size(t.requested)} " } else { "" }
-            let used = (if compact { 14u64 } else { 15u64 }) + target.len()
-            let rest = std.num.max(width.to_u64(), used) - used
-            if rest > 0 { v.text("${std.text.repeat(dash, rest-1)} ", foreground: bprune.shared.ui.LINE) }
-            v.text(target, foreground: bprune.shared.ui.TARGET)
+            v.text("COLLECTION", foreground: bprune.shared.ui.CYAN, bold: true)
+            // Reserve the left title and both end caps, including their spaces.
+            let room = width.to_u64().saturating_sub(17)
+            if t.active == 0 {
+                v.text(" ${std.text.repeat(dash, room+1)}", foreground: bprune.shared.ui.LINE)
+            } else {
+                let size = bprune.shared.size(t.requested)
+                let target = if room >= size.len()+3 { "-- $size" }
+                    else if room >= size.len()+2 { "- $size" } else { "-$size" }
+                let rest = room.saturating_sub(target.len())
+                v.text(" ${std.text.repeat(dash, rest.saturating_sub(1))}", foreground: bprune.shared.ui.LINE)
+                if rest > 0 { v.text(" ") }
+                v.text(target, foreground: bprune.shared.ui.TARGET)
+                v.text(" ")
+            }
         } else {
             tab(mut v, "All", .All, s.scope == .All)
             v.text("  ")
@@ -66,22 +82,25 @@ priv fn top(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: 
             let sep = if l.ascii { "-" } else { "–" }
             let range = if s.scanning { "" } else if n == 0 { " 0 / 0 " }
                 else { " ${s.first+1}$sep${std.num.min(s.first+l.count,n)} / $n " }
-            let rest = width.to_u64().saturating_sub(28 + range.str_width())
+            if 29 + range.str_width() > width.to_u64() { range = " ${s.first+1}/$n " }
+            if 29 + range.str_width() > width.to_u64() { range = "" }
+            let rest = width.to_u64().saturating_sub(29 + range.str_width())
             v.text(" ${std.text.repeat(dash, rest)}", foreground: bprune.shared.ui.LINE)
             if !range.is_empty() { v.text(range, foreground: bprune.shared.ui.QUIET) }
         }
-        v.text(end, foreground: bprune.shared.ui.LINE)
+        v.text("$dash$end", foreground: bprune.shared.ui.LINE)
     }
 }
 
-priv fn rule(mut v: tui.View<bprune.features.prune.Msg>, width: u16) {
-    v.text(std.text.repeat("- ", (width.to_u64()-2)/2), foreground: bprune.shared.ui.LINE, height: .Fixed(1))
+priv fn rule(l: Layout, width: u16, mut v: tui.View<bprune.features.prune.Msg>) {
+    let dash = if l.ascii { "-" } else { "┄" }
+    v.text(std.text.repeat(dash, l.inner(width).to_u64()), foreground: bprune.shared.ui.LINE, height: .Fixed(1))
 }
 
 priv fn columns(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
     let arrow = if l.ascii { "v" } else { "↓" }
     let size = s.order == .Size
-    v.row(width: .Fill, height: .Fixed(2), padding: .{ left: 3, right: 1 }, gap: 1) { mut v =>
+    v.row(width: .Fill, height: .Fixed(1), padding: .{ left: 2, right: 1 }, gap: 1) { mut v =>
         v.text("Source", width: .Fill, foreground: bprune.shared.ui.QUIET)
         v.text(if size { "Size $arrow" } else { "Size" }, width: .Fixed(8), align: .End, foreground: if size { bprune.shared.ui.CYAN } else { bprune.shared.ui.QUIET })
         v.on_click(.Order(.Size))
@@ -142,9 +161,9 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
     let note = if done || included { fg } else if blocked && !focused { bprune.shared.ui.BLOCKED }
         else if c.tier() == .Instant { bprune.shared.ui.TEAL } else { bprune.shared.ui.AMBER }
     let marker = if !focused { " " } else if l.ascii { ">" } else { "❯" }
-    v.row(width: .Fill, height: .Fixed(1), background: bg, padding: .x(1), gap: 1) { mut v =>
+    v.row(width: .Fill, height: .Fixed(1), background: bg, padding: .{ right: 1 }, gap: 1) { mut v =>
         v.text(marker, width: .Fixed(1), foreground: if ask { bprune.shared.ui.AMBER } else { bprune.shared.ui.CYAN })
-        v.row(width: .Fill, height: .Fixed(1)) { mut v =>
+        v.row(width: .Fill, height: .Fixed(1), background: bg) { mut v =>
             let (dir, leaf) = path.fitted(l.ascii)
             let mono = v.color_depth() == .Mono
             v.text_untrusted(dir, foreground: root, dim: mono)
@@ -169,19 +188,20 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
 }
 
 priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
-    rule(mut v, l.width)
+    rule(l, l.width, mut v)
+    let inner = l.inner(l.width).to_u64()
     if !s.editing && !s.scanning && s.cursor < s.visible.len() {
         let path = row_path(s, l, s.visible[s.cursor])
         if path.truncated {
-            v.row(width: .Fill, height: .Fixed(2), padding: .x(1)) { mut v => reveal(path, l, mut v) }
+            v.row(width: .Fill, height: .Fixed(l.foot_h), align: .Center) { mut v => reveal(path, l, mut v) }
             return
         }
     }
-    v.row(width: .Fill, height: .Fixed(2), gap: 1, padding: .x(1), justify: .SpaceBetween) { mut v =>
+    v.row(width: .Fill, height: .Fixed(l.foot_h), gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
         if s.editing {
             let text = single_line(s.query, l.ascii)
             let pos = text.str_width().to_u32()
-            let limit = l.width.to_u32() - 7
+            let limit = inner.to_u32() - 3
             v.text("/", foreground: bprune.shared.ui.CYAN)
             v.input_box("query", if text.is_empty() { "Search" } else { text.clone() },
                 foreground: bprune.shared.ui.PAPER, placeholder_color: bprune.shared.ui.QUIET, is_placeholder: text.is_empty(),
@@ -195,12 +215,12 @@ priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, 
                 v.on_click(.Age)
             }
             if t.failed > 0 && s.query.is_empty() {
-                let room = l.width.to_u64().saturating_sub(6 + done.len() + age.len())
+                let room = inner.saturating_sub(2 + done.len() + age.len())
                 let error = single_line("${t.failed} failed  ${s.last_error}", l.ascii)
                 v.text_untrusted(fit(error, room, l.ascii), width: .Fill, align: .End, foreground: bprune.shared.ui.QUIET)
             } else if !s.query.is_empty() {
-                let fixed = 5 + done.len() + if age.is_empty() { 0u64 } else { 1 + age.len() }
-                let room = l.width.to_u64().saturating_sub(fixed)
+                let fixed = 1 + done.len() + if age.is_empty() { 0u64 } else { 1 + age.len() }
+                let room = inner.saturating_sub(fixed)
                 let query = single_line("/${s.query}", l.ascii)
                 v.text_untrusted(fit(query, room, l.ascii), width: .Fill, align: .End, foreground: bprune.shared.ui.CYAN)
                 v.on_click(.ClearQuery)
@@ -216,39 +236,40 @@ priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, 
 }
 
 priv fn scanning(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
-    let width = l.width - 2
+    let width = l.inner(l.width)
     let sep = if l.ascii { " / " } else { " · " }
-    let count = "${s.scan_found} found"
+    let count = "${s.scan_found}"
     let bytes = bprune.shared.size(s.scan_bytes)
-    let room = width.to_u64().saturating_sub(6 + count.len() + bytes.len())
+    let room = width.to_u64().saturating_sub(12 + count.len() + bytes.len())
     let root = fit(single_line(shortened(s.scan_root, s.home), l.ascii), room, l.ascii)
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
-        if l.body >= 12 {
+        if l.count >= 7 {
             v.canvas("scan", width: .Fixed(std.num.min(42u16, width)), height: .Fixed(6))
-            if l.body >= 13 { v.text("", height: .Fixed(1)) }
+            if l.count >= 8 { v.text("", height: .Fixed(1)) }
         }
         v.rich(width: .Fill, height: .Fixed(1), align: .Center, foreground: bprune.shared.ui.QUIET) { mut v =>
             v.span("$root$sep")
             v.span(count, foreground: bprune.shared.ui.CYAN)
-            v.span(sep)
+            v.span(" found$sep", foreground: bprune.shared.ui.QUIET)
             v.span(bytes, foreground: bprune.shared.ui.PAPER)
         }
     }
 }
 
 priv fn sources(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+    if l.top_pad > 0 { v.text("", height: .Fixed(l.top_pad)) }
     columns(s, l, mut v)
     if s.scanning {
         scanning(s, l, mut v)
-        footer(s, t, l, mut v)
-        return
-    }
-    v.col(width: .Fill, height: .Fill, gap: (l.stride-1).to_u8()) { mut v =>
-        for index in s.first..std.num.min(s.first + l.count, s.visible.len()) {
-            source(s, l, index, mut v)
+    } else {
+        v.col(width: .Fill, height: .Fill, gap: (l.stride-1).to_u8()) { mut v =>
+            for index in s.first..std.num.min(s.first + l.count, s.visible.len()) {
+                source(s, l, index, mut v)
+            }
+            if s.visible.is_empty() { v.text("No matches", width: .Fill, align: .Center, foreground: bprune.shared.ui.QUIET) }
         }
-        if s.visible.is_empty() { v.text("No matches", width: .Fill, align: .Center, foreground: bprune.shared.ui.QUIET) }
     }
+    if l.bottom_pad > 0 { v.text("", height: .Fixed(l.bottom_pad)) }
     footer(s, t, l, mut v)
 }
 
@@ -274,21 +295,24 @@ priv fn collection(s: bprune.features.prune.State, t: bprune.features.prune.Tota
         v.text("+${bprune.shared.size(t.reclaimed)}", foreground: bprune.shared.ui.RED, bold: true)
         v.text("RECLAIMED", foreground: bprune.shared.ui.QUIET)
     }
-    rule(mut v, l.panel)
-    v.row(width: .Fill, height: .Fixed(2)) { mut v =>
-        summary(t, l.ascii, mut v)
+    rule(l, l.panel, mut v)
+    v.row(width: .Fill, height: .Fixed(l.foot_h), align: .Center, justify: .SpaceBetween) { mut v =>
+        if t.active > 0 {
+            v.text("${t.active} active", foreground: bprune.shared.ui.CYAN)
+            v.text("${bprune.shared.size(t.rate.to_u64())}/s", foreground: bprune.shared.ui.QUIET)
+        } else { summary(t, l.ascii, mut v) }
     }
 }
 
 priv fn panel(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bprune.features.prune.Msg>) {
     let width = if right { l.panel } else { l.width }
     let bar = if l.ascii { "|" } else { "│" }
-    let side = "${std.text.repeat("$bar\n", l.body.to_u64()-1)}$bar"
+    let side = "${std.text.repeat("$bar\n", l.body.to_u64()-3)}$bar"
     v.col(width: .Fixed(width), height: .Fill) { mut v =>
         top(s, t, l, right, mut v)
         v.row(width: .Fill, height: .Fill) { mut v =>
             v.text(side, width: .Fixed(1), height: .Fill, foreground: bprune.shared.ui.LINE)
-            v.col(width: .Fill, height: .Fill) { mut v =>
+            v.col(width: .Fill, height: .Fill, padding: .x(l.pad_x)) { mut v =>
                 if right { collection(s, t, l, mut v) }
                 else { sources(s, t, l, mut v) }
             }
@@ -378,13 +402,7 @@ fn after_paint(s: bprune.features.prune.State, t: bprune.features.prune.Totals, 
     tui.paint_canvas(d, laid, tui.ROOT_ID.child("bag"), mut g) { area, mut grid =>
         bag(s, t, area, mut grid, mono)
     }
-    tui.paint_canvas(d, laid, tui.ROOT_ID.child("drop"), mut g) { a, mut grid =>
-        let style = terminal.style_fg_bg(terminal.hex_color(bprune.shared.ui.DROP), terminal.hex_color(bprune.shared.ui.BG_RGB))
-        for i in 0u64..3 {
-            let x = a.x.to_u64()+i
-            let y = a.y.to_u64()
-            terminal.put_octant(mut grid, x, y, if i == 1 { 255 } else if i == 0 { 128 } else { 64 }, style)
-            terminal.put_octant(mut grid, x, y+1, if i == 1 { 255 } else if i == 0 { 47 } else { 31 }, style)
-        }
+    tui.paint_canvas(d, laid, tui.ROOT_ID.child("drop"), mut g) { area, mut grid =>
+        drop(area, mut grid, mono)
     }
 }

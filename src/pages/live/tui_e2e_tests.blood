@@ -20,18 +20,31 @@ priv fn advance(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.fea
 }
 
 test "live screen keeps one cursor column, routes scope before focus and filters in place" {
-    for (cols, rows) in [(140u16,40u16), (112,32), (80,24)] {
+    for (cols, rows, count) in [(140u16,40u16,26u64), (112,32,18), (80,24,13)] {
         let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
         let s = bprune.features.prune.demo(.{})
         frame(mut a, mut s)
         let l = layout(cols, rows, false)
-        assert !a.contains("LIVE") && a.contains("[All]") && a.contains("-- 71.2 GB")
-        assert a.contains("+56.2 GB") && a.contains(">>>") && a.row(6).contains("done")
+        let first = if rows >= 26 { 6u64 } else { 5u64 }
+        let x = 2 + l.pad_x.to_u64()
+        assert l.count == count && l.stride == 1
+        assert a.row(first+2).contains("app-auth [merged]") && a.row(first+3).contains("└─ target")
+        assert a.row(rows.to_u64()-5).contains("1 active") && a.row(rows.to_u64()-5).contains("3.1 GB/s")
+        let rule_y = rows.to_u64()-4-l.foot_h.to_u64()
+        for col in [x, x+l.width.to_u64()+2] {
+            assert terminal.cell_text(a.rt.grid, col, rule_y) == "┄"
+            assert terminal.cell_text(a.rt.grid, col-1, rule_y) == " "
+        }
+        assert !a.contains("LIVE") && a.contains("[All]")
+        assert a.row(3).contains(if cols == 80 { "COLLECTION - 71.2 GB ─┐" } else { "-- 71.2 GB ─┐" })
+        assert terminal.cell_style(a.rt.grid, x-1, first+2).bg == terminal.hex_color(0x0d151e)
+        assert terminal.cell_style(a.rt.grid, x, first+2).bg == terminal.hex_color(0x16383d)
+        assert a.contains("+56.2 GB") && a.contains(">>>") && a.row(first).contains("done")
         for i in 0..l.count {
-            let mark = terminal.cell_text(a.rt.grid, 3, 6 + i*l.stride.to_u64())
+            let mark = terminal.cell_text(a.rt.grid, x, first+i)
             assert mark == if i == 2 { "❯" } else { " " }
         }
-        let dim = terminal.cell_style(a.rt.grid, 5, 6).fg
+        let dim = terminal.cell_style(a.rt.grid, x+2, first).fg
         assert dim == terminal.hex_color(0x788e9f)
         input(mut a, mut s, b"\t")
         assert a.contains("[Worktrees]") && !a.contains("forge/target")
@@ -40,9 +53,12 @@ test "live screen keeps one cursor column, routes scope before focus and filters
         input(mut a, mut s, b"/\x1b[Z")
         assert a.contains("[Worktrees]") && !s.editing
         input(mut a, mut s, b"/dirty")
+        assert a.row(rows.to_u64()-5).contains("/ dirty")
         assert a.contains("[Enter] Apply") && a.contains("[dirty]") && s.visible.len() == 1
         input(mut a, mut s, b"\r  ")
         assert a.contains("Delete? [y/Enter]") && a.contains("[Esc] Cancel") && a.contains("[Enter] Confirm delete")
+        assert terminal.cell_style(a.rt.grid, x-1, first).bg == terminal.hex_color(0x0d151e)
+        assert terminal.cell_style(a.rt.grid, x, first).bg == terminal.hex_color(0x362729)
         input(mut a, mut s, b"y")
         assert a.contains("2 active") && !a.contains("Delete?")
         input(mut a, mut s, b"/")
@@ -57,8 +73,8 @@ test "live screen keeps one cursor column, routes scope before focus and filters
         input(mut a, mut s, b"as")
         advance(mut a, mut s, 6000)
         assert a.contains("Size ↓") && a.contains("3 done") && !a.contains(">>>")
-        assert a.row(6 + l.stride.to_u64()).contains("done")
-        assert terminal.cell_style(a.rt.grid, 5, 6 + l.stride.to_u64()).fg == dim
+        assert a.row(first+1).contains("done")
+        assert terminal.cell_style(a.rt.grid, x+2, first+1).fg == dim
     }
 }
 
@@ -122,16 +138,16 @@ test "mouse presses cannot approve, target stale rows or bypass a hidden list" {
     let s = bprune.features.prune.demo(.{})
     frame(mut a, mut s)
     // Press where the prompt appears on billing, then click the same cell again.
-    input(mut a, mut s, b"\x1b[<0;40;11M")
+    input(mut a, mut s, b"\x1b[<0;40;10M")
     assert s.asking == .Some(4)
-    input(mut a, mut s, b"\x1b[<0;40;11M")
+    input(mut a, mut s, b"\x1b[<0;40;10M")
     assert s.asking == .Some(4) && s.jobs[4].status == .Idle
     input(mut a, mut s, b"\x1b")
     a.tick(200_000_000)
     input(mut a, mut s, b"")
     assert s.asking is .None
     // Tab invalidates both the old row and the new row under this press.
-    input(mut a, mut s, b"\t\x1b[<0;10;9M")
+    input(mut a, mut s, b"\t\x1b[<0;10;8M")
     assert s.scope == .Worktrees && s.cursor == 0 && s.totals().active == 1
     input(mut a, mut s, b"j ")
     assert s.asking == .Some(4)
@@ -139,7 +155,7 @@ test "mouse presses cannot approve, target stale rows or bypass a hidden list" {
     assert s.asking is .None
     frame(mut a, mut s)
     assert a.contains("enlarge terminal")
-    input(mut a, mut s, b" y\rk \x1b[<0;10;7M")
+    input(mut a, mut s, b" y\rk \x1b[<0;10;6M")
     assert s.jobs[4].status == .Idle && s.jobs[2].status == .Idle
     assert !route(mut a.rt, mut s, .Resize { cols: 112, rows: 32, width: 0, height: 0, inband: false })
     input(mut a, mut s, b"\r")
@@ -155,7 +171,7 @@ test "narrow ASCII frames preserve safety badges and sanitize paths and pasted s
     s.items[0].bytes = std.u64.MAX
     s.disk.total = 0
     frame(mut a, mut s)
-    assert a.contains("bill\\nend\\e[2J [dirty]") && a.row(3).contains("-- 18.4 EB")
+    assert a.contains("bill\\nend\\e[2J [dirty]") && a.row(3).contains("COLLECTION - 18.4 EB -+")
     s.items[4].name = std.text.repeat("bill", 30)
     s.capacity = 0
     a.resize(42, 14)
@@ -220,7 +236,7 @@ test "scan animates one trace across resizes, streams counts and locks actions u
         s.no_anim = false
         s.begin_scan(anim, "/home/dev/code")
         assert s.scan_found == 0 && s.scan_bytes == 0 && s.scan_ms == 0
-        for (cols, rows) in [(112u16,32u16), (80,24)] {
+        for (cols, rows) in [(140u16,40u16), (112,32), (80,24)] {
             a.resize(cols, rows)
             frame(mut a, mut s)
             assert !a.contains("SCANNING") && !a.contains("0 / 0") && a.contains("DISK FREE")
@@ -265,15 +281,16 @@ test "focused paths drop whole parents and reveal the full path in the fixed foo
             .{ root: "/home/dev/w/", name: "branch", kind: .Worktree, status: .Dirty, bytes: 150, age_hours: 24 },
             .{ root: deep.clone(), name: "app-auth", kind: .Worktree, status: .Unmerged, bytes: 100, age_hours: 24 },
         ] })
-        let stride = layout(cols, rows, false).stride.to_u64()
+        let first = if cols == 80 { 5u64 } else { 6u64 }
+        let path_x = 4 + layout(cols, rows, false).pad_x.to_u64()
         frame(mut a, mut s)
-        assert a.row(6).contains("…/") && a.row(6).contains("apps/hub/target")
+        assert a.row(first).contains("…/") && a.row(first).contains("apps/hub/target")
         if cols == 80 {
             assert a.row(19).contains("~/projects/company/workspace/packages/") && a.row(20).contains("frontend/apps/hub/target")
         } else { assert a.row(27).contains("~/projects/company/workspace/packages/frontend/apps/hub/target") }
         assert !a.contains("0 blocked")
-        assert a.row(6+stride).contains("~/src/bprune/target") && a.row(6+2*stride).contains("~/w/branch [dirty]")
-        for (y, x) in [(6+stride,11u64), (6+2*stride,9u64)] {
+        assert a.row(first+1).contains("~/src/bprune/target") && a.row(first+2).contains("~/w/branch [dirty]")
+        for (y, x) in [(first+1,path_x+6), (first+2,path_x+4)] {
             assert terminal.cell_style(a.rt.grid, x-1, y).fg == terminal.hex_color(0x93aabd)
             assert terminal.cell_style(a.rt.grid, x, y).fg == terminal.hex_color(0xe6edf3)
         }
@@ -281,7 +298,7 @@ test "focused paths drop whole parents and reveal the full path in the fixed foo
         assert a.contains("0 blocked") && !a.contains("~/projects/company/")
         a.rt.grid.glyphs = .Ascii
         input(mut a, mut s, b"jj")
-        assert a.row(6+3*stride).contains(".../") && a.contains("app-auth [unmerged]")
+        assert a.row(first+3).contains(".../") && a.contains("app-auth [unmerged]")
         assert a.contains("~/projects/company/") && !a.contains("0 blocked")
         assert s.items[1].root == "/home/dev/src/bprune/" && s.items[1].name == "target"
     }

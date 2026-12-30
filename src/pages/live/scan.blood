@@ -86,9 +86,9 @@ fn trace(s: bprune.features.prune.State, a: ui.tokens.Area, mut g: terminal.Grid
         .Pulse => p.pulse(t),
         .Lens => p.lens(t),
     }
-    let offset = (42 - a.w.to_u64()) / 2
-    for y in 0..a.h.to_u64() {
-        for x in 0..a.w.to_u64() {
+    let offset = 42u64.saturating_sub(a.w.to_u64()) / 2
+    for y in 0..std.num.min(6u64, a.h.to_u64()) {
+        for x in 0..std.num.min(42u64, a.w.to_u64()) {
             let i = y*42 + x + offset
             if p.dots[i] == 0 { continue }
             let ink = p.inks[i]
