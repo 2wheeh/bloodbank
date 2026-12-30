@@ -1,10 +1,18 @@
 namespace bprune.shared
 
-pub fn gb(bytes: u64) -> str {
-    let n = (bytes + 50_000_000) / 100_000_000
-    "${n / 10}.${n % 10} GB"
+pub fn size(bytes: u64) -> str {
+    let unit = "GB"
+    let step = 100_000_000u64
+    // Keep the rounded value within the eight-cell size column.
+    for larger in ["TB", "PB", "EB"] {
+        if bytes < step * 10_000 - step / 2 { break }
+        step *= 1000
+        unit = larger.clone()
+    }
+    let n = bytes / step + (bytes % step + step / 2) / step
+    "${n / 10}.${n % 10} $unit"
 }
 
 pub fn age(hours: u64) -> str {
-    if hours % 24 == 0 { "${hours / 24}d" } else { "${hours}h" }
+    if hours < 24 { "${hours}h" } else { "${hours / 24}d" }
 }

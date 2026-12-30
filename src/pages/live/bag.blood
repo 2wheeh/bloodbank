@@ -50,30 +50,33 @@ priv fn Sprite.shell(mut p: Sprite) {
 
 priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.features.prune.Totals) {
     let scale = 53.0 / s.capacity.to_f64()
-    let goal = std.f64.round(79.0 - scale * t.requested.to_f64()).to_u64()
-    let level = 79.0 - scale * t.reclaimed.to_f64()
-    let remaining = (t.requested - t.reclaimed).to_f64()
-    let strength = if t.rate > 0.0 { s.energy * std.num.min(1.0, remaining / (0.4 * t.rate)) } else { 0.0 }
+    let goal = std.num.clamp(std.f64.round(79.0 - scale * t.requested.to_f64()).to_u64(), 24u64, 79u64)
+    let level = 79.0 - scale * std.num.min(t.reclaimed, s.capacity).to_f64()
+    let remaining = t.requested.saturating_sub(t.reclaimed).to_f64()
+    let strength = if !s.no_anim && t.rate > 0.0 { s.energy * std.num.min(1.0, remaining / (0.4 * t.rate)) } else { 0.0 }
     let angle = s.wave_phase * 6.283185307
     for i in 0u64..18 {
         let x = 38 + i*3
         let fx = x.to_f64()
         let crest = strength * (0.85 * std.f64.sin((fx - 38.0)*0.15 - angle) + 0.32 * std.f64.sin(fx*0.35 + angle))
-        let top = std.f64.round(level + crest).to_u64()
+        let top = std.num.max(24u64, std.f64.round(level + crest).to_u64())
         let bottom = if x < 41 || x >= 87 { 75u64 } else if x < 52 || x >= 76 { 78u64 } else { 80u64 }
         let width = std.num.min(3u64, 90 - x)
         if goal < bottom { p.rect(x, goal, width, bottom - goal, 0x512337) }
-        if top < bottom {
-            p.rect(x, top, width, bottom - top, 0xec143c)
-            p.rect(x, top, width, 2, 0xff6976)
-            let shadow = std.num.max(top, if x < 49 || x >= 79 { 69u64 } else { 72u64 })
-            if shadow < bottom { p.rect(x, shadow, width, bottom - shadow, 0xa50629) }
-        }
+        if top >= bottom { continue }
+        let height = bottom.saturating_sub(top)
+        p.rect(x, top, width, height, 0xec143c)
+        p.rect(x, top, width, std.num.min(2u64, height), 0xff6976)
+        let shadow = std.num.max(top, if x < 49 || x >= 79 { 69u64 } else { 72u64 })
+        if shadow < bottom { p.rect(x, shadow, width, bottom - shadow, 0xa50629) }
         if strength > 2.0 && (i == 3 || i == 14) {
             let phase = s.wave_phase + if i == 3 { 0.0 } else { 0.5 }
             let f = phase - std.f64.floor(phase)
             let lift = (5.0 * (strength - 2.0) * std.f64.sin(3.14159265 * f / 0.42)).to_u64()
-            if f < 0.42 && lift > 1 { p.rect(x, top - lift - 1, 2, 2, 0xff7785) }
+            if f < 0.42 && lift > 1 {
+                let y = std.num.max(24u64, top.saturating_sub(lift).saturating_sub(1))
+                p.rect(x, y, 2, std.num.min(2u64, bottom.saturating_sub(y)), 0xff7785)
+            }
         }
     }
     if t.active > 0 {
@@ -162,6 +165,6 @@ priv fn bag(s: bprune.features.prune.State, t: bprune.features.prune.Totals, a: 
     let p = Sprite { w, h, pixels: Vec.filled(w*h, 0u32) }
     p.shell()
     p.liquid(s, t)
-    p.details(t.active > 0, s.drip_phase)
+    p.details(t.active > 0 && !s.no_anim, s.drip_phase)
     p.blit(a, mut g, mono)
 }

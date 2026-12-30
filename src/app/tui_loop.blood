@@ -1,22 +1,8 @@
 namespace bprune.app
 
-// An idle demo has no deadline. With motion disabled the next frame is a job
-// completion, while input and terminal reports can still wake the host.
-priv fn deadline(s: bprune.features.prune.State, last: u64) -> u64 {
-    let totals = s.totals()
-    if totals.active == 0 { return 0 }
-    if !s.no_anim { return last + 65_000_000 }
-    let wait = std.u64.MAX
-    for i in 0..s.jobs.len() {
-        let job = s.jobs[i]
-        if job.status == .Deleting {
-            let bytes = (s.items[i].bytes - job.cleared).to_f64()
-            let ms = 1000.0 * bytes / (job.bytes_per_second * totals.share)
-            wait = std.num.min(wait, ms.to_u64() + 1)
-        }
-    }
-    last + wait * 1_000_000
-}
+// Reduced motion still samples progress, so the fallback and worker use
+// the same cadence without estimating completion times from byte rates.
+priv const FRAME_NS: u64 = 65_000_000
 
 // A single simulated clock drives all jobs. Park the producer between bursts
 // and close its control channel before joining, including on terminal loss.
@@ -30,13 +16,13 @@ priv fn clock(control: std.sync.Channel<bool>, inbox: std.sync.Channel<bprune.fe
             last = std.perf.now_ns()
             continue
         }
-        match control.recv_timeout(65_000_000) {
+        match control.recv_timeout(FRAME_NS) {
             .Ok(on) => active = on,
             .Err(.Closed) => return,
             .Err(.Timeout) => {
-                let ms = (std.perf.now_ns() - last) / 1_000_000
+                let ms = std.perf.now_ns().saturating_sub(last) / 1_000_000
                 if inbox.try_send(.Tick(ms)).is_ok() {
-                    last += ms * 1_000_000
+                    last = last.saturating_add(ms.saturating_mul(1_000_000))
                     let _ = waker.wake()
                 }
             },
@@ -48,9 +34,6 @@ priv fn run(options: Options) -> u8 needs {
     std.tasks.Tasks, terminal.TermWakeSys,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env,
 } {
-    let cfg = tui.RunConfig { title: "bprune" }
-    let caps = terminal.caps_from_env()
-    if options.ascii { caps.glyphs = .Ascii; caps.glyph_override = true }
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return 2 }
@@ -59,32 +42,48 @@ priv fn run(options: Options) -> u8 needs {
     let control = std.sync.Channel.new<bool>(2)
     defer std.sync.Channel.release(control)
     if options.no_anim || std.tasks.Tasks.width() == 1 {
-        return session(options, cfg, caps, wake, inbox, control, false)
+        return session(options, wake, inbox, control, false)
     }
     let waker = wake.waker()
     scope {
         let producer = fork { clock(control, inbox, waker) }
-        let result = session(options, cfg, caps, wake, inbox, control, true)
+        let result = session(options, wake, inbox, control, true)
         control.close()
         std.tasks.Task.join_ok(move producer)
         result
     }
 }
 
-priv fn session(options: Options, cfg: tui.RunConfig, caps: terminal.Caps, wake: terminal.WakeChannel,
+priv fn session(options: Options, wake: terminal.WakeChannel,
                 inbox: std.sync.Channel<bprune.features.prune.Msg>, control: std.sync.Channel<bool>,
                 threaded: bool) -> u8 needs {
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env,
 } {
+    let cfg = tui.RunConfig { title: "bprune" }
+    let caps = terminal.caps_from_env()
+    if options.ascii { caps.glyphs = .Ascii; caps.glyph_override = true }
     let host = tui.open_host(cfg)
-    defer { let _ = host.close() }
-    if !host.is_tty() { return 2 }
+    if !host.is_tty() {
+        let _ = host.close()
+        return 2
+    }
     let size = host.size()
     let rt = tui.Runtime.new<bprune.features.prune.Msg>(size.ws_col, size.ws_row, .Dark, caps, cfg)
+    rt.note_host_size(size)
     let state = bprune.features.prune.demo(.{
         scope: options.scope, dry_run: options.dry_run,
         older_hours: options.older_hours, no_anim: options.no_anim,
     })
+    let result = drive(mut host, mut rt, mut state, wake, inbox, control, threaded)
+    if host.close() != 0 { 2 } else { result }
+}
+
+priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
+              mut state: bprune.features.prune.State, wake: terminal.WakeChannel,
+              inbox: std.sync.Channel<bprune.features.prune.Msg>, control: std.sync.Channel<bool>,
+              threaded: bool) -> u8 needs {
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
+} {
     let scratch: [u8; 4096] = [0; 4096]
     let events = Vec.with_capacity<terminal.Event>(64)
     let last = host.now()
@@ -94,14 +93,17 @@ priv fn session(options: Options, cfg: tui.RunConfig, caps: terminal.Caps, wake:
             state.update(msg)
             rt.mark_dirty()
         }
+        if rt.modes.want != 0 && !host.apply(mut rt.modes) { return 2 }
         if rt.is_dirty() {
             bprune.pages.live.render(mut rt, mut state, host.now())
             if !rt.flush(mut host) { return 2 }
         }
         let active = state.totals().active > 0
         if threaded && active != ticking && control.try_send(active).is_ok() { ticking = active }
-        let next = if threaded { 0u64 } else { deadline(state, last) }
-        let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now() + 1_000_000 } else { next })
+        let next = if !threaded && active { last.saturating_add(FRAME_NS) } else { 0u64 }
+        // Retry a full control queue even when no input or timer wake is pending.
+        let retry = rt.is_dirty() || (threaded && active != ticking)
+        let until = rt.keys.wait_deadline(if retry { host.now().saturating_add(1_000_000) } else { next })
         rt.compact_rx()
         if rt.poll_host(mut host, wake, until, mut scratch) < 0 { return 2 }
         let now = host.now()
@@ -109,17 +111,22 @@ priv fn session(options: Options, cfg: tui.RunConfig, caps: terminal.Caps, wake:
         rt.step_bytes(b"", now, mut events)
         host.sync_input_deadline(rt.keys.deadline)
         // Account for elapsed work before a key can start another job.
+        let progressed = false
         if next != 0 && (now >= next || !events.is_empty()) {
-            let ms = (now - last) / 1_000_000
+            let ms = now.saturating_sub(last) / 1_000_000
             if ms > 0 {
                 state.update(.Tick(ms))
-                rt.mark_dirty()
-                last += ms * 1_000_000
+                progressed = true
+                last = last.saturating_add(ms.saturating_mul(1_000_000))
             }
         } else if next == 0 { last = now }
         for ev in events {
+            // Stop hit-testing this batch when the displayed targets change.
+            // Keep decoding keys and host reports, then repaint before polling.
+            if rt.layout_dirty && ev is .Mouse { continue }
             if bprune.pages.live.route(mut rt, mut state, ev) { return 0 }
         }
+        if progressed { rt.mark_dirty() }
     }
     2
 }

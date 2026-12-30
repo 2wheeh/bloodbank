@@ -3,6 +3,7 @@ namespace bprune.pages.live
 priv fn frame(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State) {
     render(mut a.rt, mut s, a.now_ns)
     assert tui.lint_layout(a.rt.view.decl, a.rt.laid).is_empty()
+    assert tui.audit_frame(a.rt.view.decl, a.rt.laid, a.rt.grid).is_empty()
 }
 
 priv fn input(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, bytes: [u8]) {
@@ -46,7 +47,9 @@ test "live screen keeps one cursor column, routes scope before focus and filters
         assert a.contains("2 active") && !a.contains("Delete?")
         input(mut a, mut s, b"/")
         input(mut a, mut s, b"\x1b")
-        advance(mut a, mut s, 100)
+        a.tick(200_000_000)
+        input(mut a, mut s, b"")
+        assert !s.editing && s.query.is_empty()
         input(mut a, mut s, b"\x1b[Zsa")
         assert a.contains("[All]") && a.contains("Age ↓") && a.contains("14d+")
         input(mut a, mut s, b"aa")
@@ -95,10 +98,65 @@ test "canvas follows the worker clock, settles at idle and respects glyph and mo
     }
     let mono = tui.TestApp.new_mono<bprune.features.prune.Msg>(80, 24)
     let still = bprune.features.prune.demo(.{ no_anim: true, dry_run: true })
+    let initial = still.totals().reclaimed
     advance(mut mono, mut still, 500)
+    assert still.totals().reclaimed > initial
     assert still.energy == 0.0 && still.wave_phase == 0.0 && still.drip_phase == 0.0
     assert mono.contains("DRY RUN") && !sprite(mono).trim().is_empty()
     mono.resize(70, 20)
     frame(mut mono, mut still)
     assert sprite(mono).is_empty() && mono.contains("RECLAIMED")
+}
+
+test "mouse presses cannot approve, target stale rows or bypass a hidden list" {
+    let a = tui.TestApp.new<bprune.features.prune.Msg>(80, 24)
+    let s = bprune.features.prune.demo(.{})
+    frame(mut a, mut s)
+    // Press where the prompt appears on billing, then click the same cell again.
+    input(mut a, mut s, b"\x1b[<0;40;11M")
+    assert s.asking == .Some(4)
+    input(mut a, mut s, b"\x1b[<0;40;11M")
+    assert s.asking == .Some(4) && s.jobs[4].status == .Idle
+    input(mut a, mut s, b"\x1b")
+    a.tick(200_000_000)
+    input(mut a, mut s, b"")
+    assert s.asking is .None
+    // Tab invalidates both the old row and the new row under this press.
+    input(mut a, mut s, b"\t\x1b[<0;10;9M")
+    assert s.scope == .Worktrees && s.cursor == 0 && s.totals().active == 1
+    input(mut a, mut s, b"j ")
+    assert s.asking == .Some(4)
+    a.resize(38, 11)
+    frame(mut a, mut s)
+    assert a.contains("enlarge terminal") && s.asking is .None
+    input(mut a, mut s, b" y\rk \x1b[<0;10;7M")
+    assert s.jobs[4].status == .Idle && s.jobs[2].status == .Idle
+    a.resize(80, 24)
+    input(mut a, mut s, b"\r")
+    assert s.jobs[4].status == .Idle
+    input(mut a, mut s, b" \r")
+    assert s.jobs[4].status == .Deleting
+}
+
+test "narrow ASCII frames preserve safety badges and sanitize paths and pasted searches" {
+    let a = tui.TestApp.new_mono<bprune.features.prune.Msg>(80, 24)
+    let s = bprune.features.prune.demo(.{})
+    s.items[4].name = "bill\nend\x1b[2J"
+    s.items[0].bytes = std.u64.MAX
+    s.disk.total = 0
+    frame(mut a, mut s)
+    assert a.contains("bill\\nend\\e[2J [dirty]") && a.row(3).contains("-- 18.4 EB")
+    s.items[4].name = std.text.repeat("bill", 30)
+    s.capacity = 0
+    a.resize(42, 14)
+    input(mut a, mut s, b"jj ")
+    assert a.contains("...") && a.contains("[dirty]") && a.contains("Delete? [y/Enter]")
+    assert std.text.is_ascii(a.text())
+    input(mut a, mut s, b"/\x1b[200~a\nb\x1b[31m\x1b[201~")
+    assert s.query == "a b"
+    input(mut a, mut s, b"abcdefghijklmnopqrstuvwxyz0123456789\r")
+    assert std.text.is_ascii(a.text()) && a.contains("...") && a.contains("[Space] Delete")
+    input(mut a, mut s, b"a")
+    input(mut a, mut s, b"\x1b[<0;35;9M")
+    assert s.query.is_empty() && a.contains("14d+")
 }

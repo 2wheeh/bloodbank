@@ -3,10 +3,13 @@ namespace bprune.pages.live
 priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
                 page: i64) -> Option<bprune.features.prune.Msg> {
     if code == terminal.KEY_ESCAPE { return .Some(.Escape) }
-    if code == terminal.KEY_ENTER && !repeat { return .Some(.Enter) }
+    if !repeat && code == terminal.KEY_ENTER && s.editing { return .Some(.ApplySearch) }
+    if !repeat && !s.editing && (code == terminal.KEY_ENTER || code == 'y') && s.asking is .Some(id) {
+        return .Some(.Accept(id))
+    }
     if s.editing {
         if code == terminal.KEY_BACKSPACE { return .Some(.Backspace) }
-        if code >= 32 && (code < 57344 || code > 63743) && std.text.Char.check(code) is .Some(ch) {
+        if !terminal.is_term_hazard(code) && (code < 57344 || code > 63743) && std.text.Char.check(code) is .Some(ch) {
             return .Some(.Type(ch))
         }
         return .None
@@ -20,7 +23,6 @@ priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
     if repeat { return .None }
     match code {
         ' ' => .Some(.Space),
-        'y' => .Some(.Accept),
         's' => .Some(.Sort),
         'a' => .Some(.Age),
         '/' => .Some(.Search),
@@ -28,27 +30,44 @@ priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
     }
 }
 
+fn too_small(cols: u16, rows: u16) -> bool { cols < 42 || rows < 14 }
+
 // Tab belongs to the page even while the search input owns widget focus.
 pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.features.prune.State,
              ev: terminal.Event) -> bool {
+    let small = too_small(rt.cols, rt.rows)
+    if small { s.asking = .None }
     let page = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii).count
     let msg: Option<bprune.features.prune.Msg> = .None
     if ev is .Key { code, mods, kind, .. } {
         if kind == terminal.KEY_RELEASE { return false }
         if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) || code == 3 { return true }
         if mods != 0 && mods != terminal.MOD_SHIFT { return false }
-        if code == 'q' && !s.editing { return true }
+        if code == 'q' && (small || !s.editing) { return true }
+        if small && code != terminal.KEY_ESCAPE { return false }
         if code == terminal.KEY_TAB {
             if kind != terminal.KEY_REPEAT { msg = .Some(.Scope(mods == terminal.MOD_SHIFT)) }
         } else {
             msg = key_msg(s, code, kind == terminal.KEY_REPEAT, page.to_i64())
         }
+    } else if ev is .Paste(span) {
+        if s.editing && !small {
+            let raw = std.text.from_utf8_slice(rt.rx.view_span(span)) catch { std.Malformed { .. } => return false }
+            let clean = std.bytes.Bytes.new()
+            terminal.push_sanitized(mut clean, raw, false)
+            s.append_search(std.bytes.Bytes.into_str_lossy(move clean))
+            rt.mark_dirty()
+        }
+    } else if ev is .Mouse && (small || rt.layout_dirty) {
+        // Coordinates from an earlier frame cannot authorize a new row.
+        return false
     } else if rt.route_event(ev) is .Some(ix) {
         msg = rt.msg_at(ix)
     } else if ev is .Mouse { kind, .. } {
         if kind == terminal.MOUSE_SCROLL_UP { msg = .Some(.Move(-1)) }
         if kind == terminal.MOUSE_SCROLL_DOWN { msg = .Some(.Move(1)) }
     }
+    if too_small(rt.cols, rt.rows) { s.asking = .None }
     if msg is .Some(m) {
         s.update(m)
         s.fit(page)
@@ -58,6 +77,7 @@ pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.featu
 }
 
 pub fn render(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, now: u64) {
+    if too_small(rt.cols, rt.rows) { s.asking = .None }
     let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
     let mono = rt.caps.color == .Mono
     s.fit(l.count)

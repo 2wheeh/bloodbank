@@ -6,11 +6,12 @@ Simulate parallel cleanup in a terminal. No files are scanned or deleted.
   --scope all|worktrees|build    Initial tab
   --older DURATION              Minimum age (14d, 30d, 3M, 1y)
   --dry-run                     Show the dry-run indicator
-  --no-anim                     Disable motion
+  --no-anim                     Keep progress updates without animation
   --ascii                       Use ASCII glyphs
   --llms                        Print the Markdown command manifest
   -h, --help                    Show help
 
+Options take --flag value or --flag=value.
 Space deletes a simulated item. Confirm prompts with y or Enter.
 Tab changes scope, / searches, Esc cancels, q quits.
 
@@ -30,7 +31,7 @@ pub const MANIFEST: str = r#"# bprune
 - `--help` or `-h` prints usage. `--llms` prints this manifest.
 
 ## Reserved for scanning and batch output
-This build has no scanner or batch execution. These flags are parsed only.
+This build has no scanner or batch execution. Batch flags (`--yes`, `--format`, `--json` and `--full-output`) cannot be used with `--demo`.
 - `--root PATH` and `--ignore PATH` are repeatable. `--worktrees-dir PATH` and `--no-default-worktrees` control worktree discovery.
 - `--dry-run` previews candidates. `--yes` applies only to Tier 1.
 - `--format toon|json|jsonl` defaults to `toon`. `--json` means `--format json`. `--full-output` includes the `{ ok, data, meta }` envelope.
@@ -84,10 +85,17 @@ pub fn duration_hours(value: str) -> u64 fails { Error } {
 
 pub fn parse(args: [str]) -> Options fails { Error } {
     let o = Options {}
+    let batch = false
     let i = 0u64
     while i < args.len {
-        let flag = args[i]
+        let arg = args[i]
         i += 1
+        let eq = arg.find("=") ?? arg.len()
+        let flag = arg[0..eq]
+        let inline_value = eq < arg.len()
+        let takes_value = flag is "--root" | "--ignore" | "--worktrees-dir" | "--scope" | "--older" | "--format"
+        if inline_value && !takes_value { fail .Invalid("'$flag' does not accept a value") }
+        if flag is "--format" | "--json" | "--yes" | "--full-output" { batch = true }
         match flag {
             "--help" | "-h" => o.help = true,
             "--demo" => o.demo = true,
@@ -99,16 +107,19 @@ pub fn parse(args: [str]) -> Options fails { Error } {
             "--no-default-worktrees" => o.no_default_worktrees = true,
             "--no-anim" => o.no_anim = true,
             "--ascii" => o.ascii = true,
-            "--root" | "--ignore" | "--worktrees-dir" | "--scope" | "--older" | "--format" => {
-                if i == args.len || args[i].is_empty() || args[i].starts_with("-") {
-                    fail .Invalid("$flag requires a value")
+            _ if takes_value => {
+                let value = if inline_value {
+                    arg[eq+1..arg.len()].clone()
+                } else {
+                    if i == args.len || args[i].starts_with("-") { fail .Invalid("$flag requires a value") }
+                    i += 1
+                    args[i-1].clone()
                 }
-                let value = args[i]
-                i += 1
+                if value.is_empty() { fail .Invalid("$flag requires a value") }
                 match flag {
-                    "--root" => o.roots.push(value.clone()),
-                    "--ignore" => o.ignore.push(value.clone()),
-                    "--worktrees-dir" => o.worktrees_dir = .Some(value.clone()),
+                    "--root" => o.roots.push(move value),
+                    "--ignore" => o.ignore.push(move value),
+                    "--worktrees-dir" => o.worktrees_dir = .Some(move value),
                     "--older" => o.older_hours = duration_hours(value)?,
                     "--format" => o.format = match value {
                         "toon" => .Toon,
@@ -127,5 +138,6 @@ pub fn parse(args: [str]) -> Options fails { Error } {
             _ => fail .Invalid("unknown argument '$flag'"),
         }
     }
+    if o.demo && batch { fail .Invalid("--demo cannot be combined with batch output or --yes") }
     o
 }
