@@ -1,0 +1,8 @@
+# Build output
+/bprune
+
+# Local Blood store/artifacts (if overridden locally)
+.blood/
+
+# OS
+.DS_Store

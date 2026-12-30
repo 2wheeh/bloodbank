@@ -1,0 +1,36 @@
+Package {
+    name: "bprune"
+    version: "0.1.0"
+    src: "src"
+    entry: "bprune.main"
+    toolchain: "0.0.28"
+    caps: [.Env, .Fs, .Stdio, .Tty, .Clock, .Process, .Scheduler]
+    deps: [
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["tui", "terminal"], source: .Blood, caps: [.Env], allow_ffi: true }
+        Grant {
+            via: ["git", "diff"]
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: [
+                "blood_diff_abi_version",
+                "blood_diff_lines",
+                "blood_diff_patch",
+                "blood_diff_unified",
+                "blood_differ_free",
+                "blood_differ_lines",
+                "blood_differ_new",
+                "blood_differ_unified",
+                "blood_edit_find",
+                "blood_edit_replace",
+            ]
+        }
+    ]
+}
