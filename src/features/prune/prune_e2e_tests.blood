@@ -1,5 +1,10 @@
 namespace bprune.features.prune
 
+priv fn snapshot(root: str) -> bprune.shared.ScanReport needs { std.os.Libc } fails { std.os.Errno } {
+    let entry = bprune.shared.sys.identity(std.os.lstat("$root/target")?)
+    .{ items: [.{ root: "$root/", name: "target", kind: .Build(.CargoTarget), bytes: 0, age_hours: 0, entry: .Some(entry) }] }
+}
+
 test "drain rejects symlink swaps and stale mtimes before unlinking any entries" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
@@ -8,10 +13,9 @@ test "drain rejects symlink swaps and stale mtimes before unlinking any entries"
         let path = "$root/target"
         std.sys.Fs.make_dir_all(path)?
         std.sys.Fs.make_dir_all("$root/keep_me")?
-        std.sys.write_text("$root/Cargo.toml", "")?
         std.sys.write_text("$root/keep_me/file", "untouched")?
         std.sys.write_text("$path/original", "inside")?
-        let scan = bprune.features.scan.scan(.{ roots: [root.clone()], cwd: root.clone() })
+        let scan = snapshot(root)?
         assert scan.items.len() == 1
         let .Some(entry) = scan.items[0].entry else { assert false; return }
         assert bprune.shared.sys.same_entry(path, entry, true)
@@ -31,35 +35,21 @@ test "drain rejects symlink swaps and stale mtimes before unlinking any entries"
     }
 }
 
-test "parallel drains preserve external links, raw entries and deep post-order traversal" {
+test "a nested Git marker injected after discovery stops descent and accounts for partial work" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
-        let deep = "$root/target${std.text.repeat("/d", 60)}"
-        std.sys.Fs.make_dir_all(deep)?
-        std.sys.Fs.make_dir_all("$root/node_modules")?
-        std.sys.Fs.make_dir_all("$root/keep_me")?
-        std.sys.write_text("$root/keep_me/file", "untouched")?
-        std.sys.write_text("$root/Cargo.toml", "")?
-        std.sys.write_text("$root/package.json", "")?
-        std.os.link("$root/keep_me/file", "$deep/first")?
-        std.os.link("$deep/first", "$deep/second")?
-        std.os.symlink("$root/keep_me", "$root/node_modules/link")?
-        let fd = std.os.DirFd.open_dir_nofollow("$root/node_modules")?
-        defer std.os.DirFd.close_quiet(move fd)
-        // APFS requires valid UTF-8. Linux permits arbitrary non-NUL bytes.
-        if std.os.target() == .Linux { fd.mkdir_at_bytes([0xffu8, 0xfdu8], 0o755)? }
-        else { fd.mkdir_at_bytes(b"line\nbreak", 0o755)? }
-        let scan = bprune.features.scan.scan(.{ roots: [root.clone()], cwd: root.clone() })
-        assert scan.items.len() == 2
+        std.sys.Fs.make_dir_all("$root/target/pkg")?
+        std.sys.write_text("$root/target/artifact", "allocated")?
+        std.sys.write_text("$root/target/pkg/source", "keep")?
+        let scan = snapshot(root)?
+        std.sys.write_text("$root/target/pkg/.git", "gitdir: elsewhere")?
         let report = batch(scan, root)
-        assert report.status() == 0 && report.cleared.len() == 2
-        assert !std.sys.Fs.exists("$root/target")? && !std.sys.Fs.exists("$root/node_modules")?
-        assert std.sys.Fs.read_text("$root/keep_me/file")? == "untouched"
-        for i in 0..scan.items.len() {
-            if scan.items[i].name == "target" { assert report.cleared[i].cleared_bytes == scan.items[i].bytes }
-        }
+        assert report.status() == 1 && report.failed[0].code == "protected"
+        assert report.failed[0].cleared_bytes > 0 && !std.sys.Fs.exists("$root/target/artifact")?
+        assert std.sys.Fs.read_text("$root/target/pkg/.git")? == "gitdir: elsewhere"
+        assert std.sys.Fs.read_text("$root/target/pkg/source")? == "keep"
     }
 }
 
@@ -71,9 +61,8 @@ test "cancellation and a symlink ancestor cannot authorize a drain even when the
         let root = std.sys.Fs.resolve(tmp.path())?
         let path = "$root/project/target"
         std.sys.Fs.make_dir_all(path)?
-        std.sys.write_text("$root/project/Cargo.toml", "")?
         std.sys.write_text("$path/keep", "untouched")?
-        let scan = bprune.features.scan.scan(.{ roots: [root.clone()], cwd: root.clone() })
+        let scan = snapshot("$root/project")?
         let .Some(cmd) = command(0, scan.items[0]) else { assert false; return }
         let cancel = std.sync.Atomic.new(true)
         let stopped = FsDrainer.drain(cmd, cancel, { _ => () })

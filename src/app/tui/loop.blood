@@ -147,7 +147,9 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
             // Stop hit-testing this batch when the displayed targets change.
             // Keep decoding keys and host reports, then repaint before polling.
             if rt.layout_dirty && ev is .Mouse { continue }
-            if bprune.pages.live.route(mut rt, mut state, ev) { return 0 }
+            if bprune.pages.live.route(mut rt, mut state, ev) {
+                return if state.totals().failed > 0 { 1 } else { 0 }
+            }
         }
         if progressed { rt.mark_dirty() }
     }

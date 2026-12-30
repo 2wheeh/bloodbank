@@ -20,7 +20,6 @@ pub struct State {
     editing: bool = false,
     query: str = "",
     dry_run: bool = false,
-    preview: bool = false,
     live: bool = false,
     pending: Vec<u64> = [],
     sent: u64 = 0,
@@ -38,7 +37,7 @@ pub struct State {
 
 pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
     s.scanning = false
-    s.live = !s.preview && !s.dry_run
+    s.live = !s.dry_run
     s.pending.clear()
     s.sent = 0
     s.last_error = ""
@@ -59,14 +58,12 @@ fn State.reset(mut s: State) {
     s.cursor = 0
     let query = std.text.lower(s.query)
     let ids = Vec.new<u64>()
-    if s.preview { s.capacity = 0 }
     for i in 0..s.items.len() {
         let c = s.items[i]
         if c.age_hours < s.older_hours { continue }
         if s.scope == .Worktrees && c.kind is .Build(_) { continue }
         if s.scope == .Build && c.kind is .Worktree { continue }
         if !query.is_empty() && !std.text.lower("${c.root}${c.name} ${c.badge()}").contains(query) { continue }
-        if s.preview { s.capacity = s.capacity.saturating_add(c.bytes) }
         ids.push(i)
     }
     ids.sort_by { a, b =>
@@ -92,7 +89,7 @@ pub fn State.included(s: State, id: u64) -> bool {
 }
 
 pub fn State.available(s: State, id: u64) -> bool {
-    if s.preview || s.jobs[id].status != .Idle || s.included(id) || s.items[id].tier() == .Blocked { return false }
+    if s.jobs[id].status != .Idle || s.included(id) || s.items[id].tier() == .Blocked { return false }
     if s.live { return s.items[id].entry.is_some() && skip_reason(s.items[id]).is_none() }
     if s.items[id].kind is .Worktree {
         for child in s.items {
@@ -298,20 +295,23 @@ pub fn State.apply_progress(mut s: State, id: u64, cleared_bytes: u64) {
     s.jobs[id].cleared = cleared_bytes
     let elapsed = s.elapsed_ms.saturating_sub(s.jobs[id].sample_ms)
     if elapsed > 0 {
-        s.jobs[id].bytes_per_second = (cleared_bytes - previous).to_f64() * 1000.0 / elapsed.to_f64()
+        s.jobs[id].bytes_per_second = (cleared_bytes - s.jobs[id].sample_bytes).to_f64() * 1000.0 / elapsed.to_f64()
         s.jobs[id].sample_ms = s.elapsed_ms
+        s.jobs[id].sample_bytes = cleared_bytes
     }
 }
 
 pub fn State.apply_done(mut s: State, id: u64, cleared_bytes: u64) {
     if id >= s.jobs.len() || s.jobs[id].status != .Deleting { return }
     s.jobs[id] = .{ status: .Done, cleared: cleared_bytes }
+    if s.totals().active == 0 { s.energy = 0.0 }
 }
 
 pub fn State.apply_failed(mut s: State, id: u64, reason: str) {
     if id >= s.jobs.len() || s.jobs[id].status != .Deleting { return }
     s.jobs[id].status = .Failed
     s.last_error = reason.clone()
+    if s.totals().active == 0 { s.energy = 0.0 }
 }
 
 pub fn State.apply(mut s: State, event: WorkerEvent) {

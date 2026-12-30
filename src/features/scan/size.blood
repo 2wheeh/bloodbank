@@ -18,29 +18,55 @@ struct Measurement {
     bytes: u64 = 0,
 }
 
+priv struct Frame {
+    entry: bprune.shared.EntryId,
+    names: Vec<str>,
+}
+
+priv fn frame(dir: std.os.DirFd, st: std.sys.CStat, mut scratch: std.bytes.Bytes, cancelled: std.sync.Atomic<bool>)
+              -> Frame needs { std.os.Libc } fails { std.os.Errno, std.Malformed, Stop } {
+    let entry = bprune.shared.sys.identity(st)
+    if !bprune.shared.sys.matches_entry(dir.borrow().fstat()?, entry, true) { fail .Changed }
+    if bprune.shared.sys.mount_root(dir)? { fail .Protected }
+    .{ entry, names: bprune.shared.sys.names(dir, mut scratch, cancelled)? }
+}
+
+// Keep only the current descriptor and its replacement open. On ascent
+// verify ".." against the original parent before using its saved names.
 fn Measurement.measure(mut m: Measurement, parent: std.os.DirFd, name: str, st: std.sys.CStat,
                        counted: Set<std.sys.FileId>, ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>)
-                       needs { std.os.Libc } fails { std.os.Errno, Stop } {
+                       needs { std.os.Libc } fails { std.os.Errno, std.Malformed, Stop } {
+    if bprune.shared.sys.mount_at(parent, name)? { fail .Protected }
     let dir = parent.open_dir_at_nofollow(name)?
     defer std.os.DirFd.close_quiet(move dir)
     let dev = std.sys.stat_dev(st)
-    let opened = dir.borrow().fstat()?
-    if !bprune.shared.sys.resident(opened, dev) || file_id(opened) != file_id(st) { fail .Changed }
-    m.bytes = m.bytes.saturating_add(allocated(st))
-    let entries = dir.list_dir()?
-    for entry in entries {
+    let scratch = std.bytes.Bytes.new()
+    let stack = Vec.new<Frame>()
+    stack.push(frame(dir, st, mut scratch, cancelled)?)
+    m.bytes = allocated(st)
+    loop {
         if cancelled.load(.Relaxed) { fail .Cancelled }
-        if std.text.eq_ignore_ascii_case(entry.name, ".git") { fail .Protected }
-        let child = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !bprune.shared.sys.resident(child, dev) { continue }
+        let top = stack.len() - 1
+        let .Ok(leaf) = try stack[top].names.pop() else {
+            if !bprune.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top].entry, true) { fail .Changed }
+            if top == 0 { return }
+            stack.truncate(top)
+            let up = dir.open_dir_at_nofollow("..")?
+            std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+            if !bprune.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) { fail .Changed }
+            continue
+        }
+        if std.text.eq_ignore_ascii_case(leaf, ".git") { fail .Protected }
+        let child = dir.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !bprune.shared.sys.resident(child, dev) || bprune.shared.sys.mount_at(dir, leaf)? { fail .Protected }
         let id = file_id(child)
         let meta = std.sys.stat_meta(child)
         if meta.kind == .Dir {
             if ignored.contains(id) { fail .Protected }
-            m.measure(dir, entry.name, child, counted, ignored, cancelled)?
-        } else if meta.kind == .File {
-            if meta.nlink > 1 && (counted.contains(id) || !m.links.insert(id)) { continue }
-            m.bytes = m.bytes.saturating_add(allocated(child))
-        }
+            let next = dir.open_dir_at_nofollow_bytes(leaf)?
+            std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
+            stack.push(frame(dir, child, mut scratch, cancelled)?)
+        } else if meta.nlink > 1 && (counted.contains(id) || !m.links.insert(id)) { continue }
+        m.bytes = m.bytes.saturating_add(allocated(child))
     }
 }

@@ -20,7 +20,7 @@ pub shareable service FsDrainer {
 priv enum Stop { Stale, Symlink, Protected, Cancelled }
 
 priv struct Child {
-    name: Vec<u8>,
+    name: str,
     entry: bprune.shared.EntryId,
     bytes: u64,
 }
@@ -31,7 +31,7 @@ priv struct Frame {
 }
 
 priv struct Drain {
-    seen: Set<std.sys.FileId> = Set.new(),
+    links: view std.sync.Mutex<Set<std.sys.FileId>>,
     cleared: u64 = 0,
     last: u64 = std.perf.now_ns(),
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -51,14 +51,17 @@ priv fn verify(st: std.sys.CStat, id: bprune.shared.EntryId, exact: bool) fails 
 
 priv fn open_child(parent: std.os.DirFd, child: Child) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno, Stop } {
     verify(parent.fstatat_bytes(child.name, std.os.AT_SYMLINK_NOFOLLOW)?, child.entry, true)?
+    if bprune.shared.sys.mount_at(parent, child.name)? { fail .Protected }
     let dir = parent.open_dir_at_nofollow_bytes(child.name)?
     errdefer std.os.DirFd.close_quiet(move dir)
     verify(dir.borrow().fstat()?, child.entry, true)?
+    if bprune.shared.sys.mount_root(dir)? { fail .Protected }
     dir
 }
 
 priv fn remove_dir(parent: std.os.DirFd, child: Child) needs { std.os.Libc } fails { std.os.Errno, Stop } {
     // Our own unlinks have changed mtime. Recheck the directory identity.
+    if bprune.shared.sys.mount_at(parent, child.name)? { fail .Protected }
     verify(parent.fstatat_bytes(child.name, std.os.AT_SYMLINK_NOFOLLOW)?, child.entry, false)?
     parent.unlink_at_bytes(child.name, std.os.AT_REMOVEDIR)?
 }
@@ -72,30 +75,46 @@ priv fn Drain.account(mut d: Drain, bytes: u64, progress: u64 -> ()) {
     }
 }
 
-// Snapshot raw names before modifying the directory. Directory offsets need
-// not remain stable across unlinks, and filenames need not be UTF-8.
-priv fn Drain.enter(mut d: Drain, dir: std.os.DirFd, move child: Child, cancel: std.sync.Atomic<bool>,
+// The last link can already have nlink == 1 by the time another worker
+// sees it. Publish a shared inode under the lock that performs the unlink,
+// so the final link cannot be counted before the first worker records it.
+priv fn Drain.unlink(d: Drain, dir: std.os.DirFd, name: str, st: std.sys.CStat) -> bool
+                     needs { std.os.Libc } fails { std.os.Errno, Stop } {
+    let current = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if bprune.shared.sys.identity(current) != bprune.shared.sys.identity(st) ||
+       !bprune.shared.sys.resident(current, std.sys.stat_dev(st)) ||
+       std.sys.stat_meta(current).kind != std.sys.stat_meta(st).kind { fail .Stale }
+    let fid = std.sys.FileId { dev: std.sys.stat_dev(st), low: std.sys.stat_ino(st) }
+    if std.sys.stat_meta(current).nlink == 1 {
+        dir.unlink_at_bytes(name, 0)?
+        return d.links.with { mut seen => !seen.contains(fid) }
+    }
+    d.links.with { mut seen =>
+        dir.unlink_at_bytes(name, 0)?
+        seen.insert(fid)
+    }
+}
+
+priv fn Drain.enter(mut d: Drain, parent: std.os.DirFd, dir: std.os.DirFd, move child: Child, cancel: std.sync.Atomic<bool>,
                     progress: u64 -> ()) -> Frame needs { std.os.Libc } fails { std.os.Errno, Stop } {
     let frame = Frame { dir: move child }
-    let names = Vec.new<Vec<u8>>()
-    let cursor = std.os.DirCursor.new()
-    while cursor.next(dir, mut d.scratch, 32768)? is .Some(ent) {
-        if cancel.load(.Relaxed) { fail .Cancelled }
-        let name = d.scratch.view_range(ent.name_off, ent.name_off + ent.name_len)
-        if name.len() == 4 && std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(name), ".git") { fail .Protected }
-        names.push(name.to_vec())
+    let names = bprune.shared.sys.names(dir, mut d.scratch, cancel) catch {
+        std.Malformed { .. } => fail .Protected,
+        _ => ?,
     }
+    for name in names {
+        if std.text.eq_ignore_ascii_case(name, ".git") { fail .Protected }
+    }
+    // Verify the name is still bound to the opened directory after listing.
+    verify(parent.fstatat_bytes(frame.dir.name, std.os.AT_SYMLINK_NOFOLLOW)?, frame.dir.entry, true)?
     for name in move names {
         if cancel.load(.Relaxed) { fail .Cancelled }
         let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !bprune.shared.sys.resident(st, frame.dir.entry.dev) { fail .Protected }
+        if !bprune.shared.sys.resident(st, frame.dir.entry.dev) || bprune.shared.sys.mount_at(dir, name)? { fail .Protected }
         let id = bprune.shared.sys.identity(st)
         if std.sys.stat_meta(st).kind == .Dir {
             frame.children.push(.{ name: move name, entry: id, bytes: allocated(st) })
-        } else {
-            dir.unlink_at_bytes(name, 0)?
-            if d.seen.insert(.{ dev: id.dev, low: id.ino }) { d.account(allocated(st), progress) }
-        }
+        } else if d.unlink(dir, name, st)? { d.account(allocated(st), progress) }
     }
     frame
 }
@@ -109,18 +128,19 @@ priv fn Drain.run(mut d: Drain, cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, p
     defer std.os.DirFd.close_quiet(move parent)
     let st = parent.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
     verify(st, cmd.entry, true)?
-    let root = Child { name: std.bytes.of_str(leaf), entry: cmd.entry, bytes: allocated(st) }
+    let root = Child { name: move leaf, entry: cmd.entry, bytes: allocated(st) }
     let dir = open_child(parent, root)?
     defer std.os.DirFd.close_quiet(move dir)
     let stack = Vec.new<Frame>()
-    stack.push(d.enter(dir, move root, cancel, progress)?)
+    stack.push(d.enter(parent, dir, move root, cancel, progress)?)
     loop {
         if cancel.load(.Relaxed) { fail .Cancelled }
         let top = stack.len() - 1
         if (try stack[top].children.pop()) is .Ok(child) {
             let next = open_child(dir, child)?
+            errdefer std.os.DirFd.close_quiet(move next)
+            stack.push(d.enter(dir, next, move child, cancel, progress)?)
             std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
-            stack.push(d.enter(dir, move child, cancel, progress)?)
             continue
         }
         let .Ok(frame) = try stack.pop() else { fail .Stale }
@@ -137,9 +157,16 @@ priv fn Drain.run(mut d: Drain, cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, p
     }
 }
 
+priv fn release_links(move links: std.sync.Mutex<Set<std.sys.FileId>>) {
+    let _ = std.sync.Mutex.into_inner(move links)
+}
+
 pub layer LiveFsDrainer: FsDrainer needs { std.os.Libc } {
+    let links: std.sync.Mutex<Set<std.sys.FileId>> = std.sync.Mutex.new(Set.new<std.sys.FileId>())
+    defer release_links(move links)
+
     fn drain(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ()) -> WorkerEvent {
-        let d = Drain {}
+        let d = Drain { links }
         let id = cmd.id
         d.run(cmd, cancel, progress) catch {
             Stop.Cancelled => return .Failed { id, code: "cancelled", message: "Cancelled", cleared_bytes: d.cleared },
@@ -147,7 +174,13 @@ pub layer LiveFsDrainer: FsDrainer needs { std.os.Libc } {
             Stop.Symlink => return .Failed { id, code: "symlink", message: "Symlink refused", cleared_bytes: d.cleared },
             Stop.Stale => return .Failed { id, code: "stale", message: "Entry changed", cleared_bytes: d.cleared },
             std.os.Errno { code } => {
-                if code == std.os.ENOENT || code == std.os.ENOTDIR || code == std.os.ELOOP {
+                if code == std.os.ELOOP {
+                    return .Failed { id, code: "symlink", message: "Symlink refused", cleared_bytes: d.cleared }
+                }
+                if code == std.os.ECANCELED {
+                    return .Failed { id, code: "cancelled", message: "Cancelled", cleared_bytes: d.cleared }
+                }
+                if code == std.os.ENOENT || code == std.os.ENOTDIR {
                     return .Failed { id, code: "stale", message: "Entry changed", cleared_bytes: d.cleared }
                 }
                 let err = std.os.Errno { code }

@@ -53,6 +53,7 @@ priv struct Scanner {
     incomplete: bool = false,
     items: Vec<bprune.shared.Candidate> = [],
     gitignore: walk.Ignore,
+    scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
 // Canonical spelling alone is insufficient on case-insensitive volumes.
@@ -109,7 +110,7 @@ priv fn Scanner.collect(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str
     let m = Measurement {}
     m.measure(dir, rule.name, st, s.counted, s.ignored, plan.cancelled) catch {
         Stop.Protected | Stop.Cancelled => return,
-        std.os.Errno { .. } | Stop.Changed => { s.incomplete = true; return },
+        std.os.Errno { .. } | std.Malformed { .. } | Stop.Changed => { s.incomplete = true; return },
     }
     if plan.cancelled.load(.Relaxed) { return }
     let entry = bprune.shared.sys.identity(st)
@@ -123,11 +124,17 @@ priv fn Scanner.collect(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str
 
 // Return the newest source timestamp to the parent. Discover outputs before
 // applying gitignore, since most manifests deliberately ignore those outputs.
-priv fn Scanner.visit(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, rel: str,
+priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, rel: str,
                       dev: u64, in_git: bool) -> Option<i64> needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
     if !bprune.shared.sys.resident(opened, dev) { return .None }
-    let entries = dir.list_dir() catch { std.os.Errno { .. } => return .None }
+    if !rel.is_empty() {
+        let mounted = bprune.shared.sys.mount_root(dir) catch { std.os.Errno { .. } => return .None }
+        if mounted { return .None }
+    }
+    let entries = bprune.shared.sys.names(dir, mut s.scratch, plan.cancelled) catch {
+        std.os.Errno { .. } | std.Malformed { .. } => return .None,
+    }
     let mark = s.gitignore.mark()
     defer s.gitignore.rewind(mark)
     let complete = true
@@ -136,17 +143,19 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, 
     let dirs = Vec.new<str>()
     for entry in entries {
         if plan.cancelled.load(.Relaxed) { return .None }
-        if entry.name == ".swiftpm" { continue }
-        if std.text.eq_ignore_ascii_case(entry.name, ".git") { repo = true; continue }
-        let child = std.path.join(path, entry.name)
+        if entry == ".swiftpm" { continue }
+        if std.text.eq_ignore_ascii_case(entry, ".git") { repo = true; continue }
+        let child = std.path.join(path, entry)
         if excluded(child, plan.ignore) { continue }
-        let st = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => { complete = false; continue } }
+        let st = dir.fstatat(entry, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => { complete = false; continue } }
         if !bprune.shared.sys.resident(st, dev) || s.ignored.contains(file_id(st)) { continue }
+        let mounted = bprune.shared.sys.mount_at(dir, entry) catch { std.os.Errno { .. } => { complete = false; continue } }
+        if mounted { continue }
         match std.sys.stat_meta(st).kind {
-            .Dir => dirs.push(entry.name.clone()),
+            .Dir => dirs.push(entry.clone()),
             .File => {
-                files.insert(entry.name.clone(), std.sys.stat_mtime(st).sec)
-                if entry.name == ".gitignore" {
+                files.insert(entry.clone(), std.sys.stat_mtime(st).sec)
+                if entry == ".gitignore" {
                     let .Ok(data) = walk.read_ignore_file_fs(child) else { return .None }
                     s.gitignore.add_bytes_tiered(rel, .UnderRoot, data.view_of(), .Gitignore)
                 }
@@ -177,11 +186,15 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, 
         let sub = std.path.join(rel, name)
         if s.gitignore.ignored(sub, .Dir) { continue }
         let fd = dir.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => { complete = false; continue } }
-        defer std.os.DirFd.close_quiet(move fd)
-        let .Some(stamp) = s.visit(plan, fd, std.path.join(path, name), sub, dev, repo) else {
-            complete = false
-            continue
-        }
+        // Borrow the same descriptor slot down the source tree too.
+        // An ascent must recover this exact parent before scanning siblings.
+        std.os.DirFd.close_quiet(std.mem.replace(mut dir, move fd))
+        let result = s.visit(plan, mut dir, std.path.join(path, name), sub, dev, repo)
+        let up = dir.open_dir_at_nofollow("..") catch { std.os.Errno { .. } => return .None }
+        std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+        let recovered = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
+        if file_id(recovered) != file_id(opened) { return .None }
+        let .Some(stamp) = result else { complete = false; continue }
         newest = std.num.max(newest, stamp)
     }
     if !complete { return .None }
@@ -211,7 +224,11 @@ pub fn scan(plan: Plan) -> bprune.shared.ScanReport needs {
             if !s.protect(skip, true) { return .{ disk, incomplete: true } }
         }
         let walked = Set.new<std.sys.FileId>()
-        for root in plan.roots {
+        // Preserve the caller's first root for disk samples. Only traversal
+        // needs the shortest enclosing root first.
+        let roots = plan.roots.clone()
+        roots.sort_by { a, b => a.len().cmp(b.len()) }
+        for root in roots {
             if plan.cancelled.load(.Relaxed) { break }
             if excluded(root, plan.ignore) { continue }
             let st = std.os.lstat(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
@@ -224,7 +241,8 @@ pub fn scan(plan: Plan) -> bprune.shared.ScanReport needs {
             let _ = walked.insert(file_id(st))
             let fd = std.os.DirFd.open_dir_nofollow(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             defer std.os.DirFd.close_quiet(move fd)
-            if s.visit(plan, fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
+            let opened = fd.borrow().fstat() catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
+            if file_id(opened) != file_id(st) || s.visit(plan, mut fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
         }
     }
     s.items.sort_by { a, b =>

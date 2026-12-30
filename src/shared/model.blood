@@ -74,6 +74,7 @@ pub struct DeleteJob {
     status: DeleteStatus = .Idle,
     cleared: u64 = 0,
     sample_ms: u64 = 0,
+    sample_bytes: u64 = 0,
     bytes_per_second: f64 = 0.0,
 }
 

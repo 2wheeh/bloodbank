@@ -22,16 +22,12 @@ priv fn width() -> u64 needs { std.tasks.Tasks } {
     std.num.clamp(std.tasks.Tasks.width(), 1u64, 4u64)
 }
 
-// Only the six regenerable outputs are in scope. The scanner also
-// inventories .gradle caches and future worktree candidates.
 pub fn skip_reason(c: bprune.shared.Candidate) -> Option<str> {
     if c.tier() == .Blocked { return .Some("blocked") }
     if c.tier() == .Confirm { return .Some("confirmation required") }
     match c.kind {
         .Worktree => .Some("worktree"),
-        .Build(.GradleCache) => .Some("cache"),
-        .Build(.NodeModules) | .Build(.CargoTarget) | .Build(.Next) |
-        .Build(.Turbo) | .Build(.SwiftBuild) | .Build(.GradleBuild) => .None,
+        .Build(_) => .None,
     }
 }
 

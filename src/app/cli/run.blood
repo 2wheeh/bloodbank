@@ -55,13 +55,33 @@ priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
     }
 }
 
+// TOON §7.1 permits short control escapes only for LF, CR and TAB.
+// Encode from the original text so literal backslashes stay unambiguous.
+priv fn quoted(value: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for ch in value {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if ch < 32 => { out.push_str("\\u"); out.push_hex(ch.to_u64(), 4, .Lower) },
+            _ => out.push_byte(ch),
+        }
+    }
+    out.push_byte('"')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
 priv fn cell(value: str) -> str {
-    if value.is_empty() || value.trim() != value || value.starts_with("-") ||
+    if value.is_empty() || value.trim() != value || value.starts_with("-") || value.starts_with("#") ||
        value is "true" | "false" | "null" || (try std.num.parse_f64(value)).is_ok() {
-        return std.json.encode(value)
+        return quoted(value)
     }
     for ch in value.chars() {
-        if ch < 32 || (ch >= 127 && ch <= 159) || ch is ',' | '"' | '\\' | ':' | '[' | ']' | '{' | '}' { return std.json.encode(value) }
+        if ch < 32 || (ch >= 127 && ch <= 159) || ch is ',' | '"' | '\\' | ':' | '[' | ']' | '{' | '}' { return quoted(value) }
     }
     value.clone()
 }
@@ -115,14 +135,14 @@ priv fn write(text: str, status: u8) -> u8 needs { std.sys.Stdio } {
     status
 }
 
-priv fn problem(o: Options, code: str, message: str) -> u8 needs { std.sys.Stdio } {
+priv fn problem(o: Options, code: str, message: str, status: u8 = 2) -> u8 needs { std.sys.Stdio } {
     let error = Problem { code: code.clone(), message: message.clone() }
     let text = match o.format {
         .Toon => wrap(o, "code: $code\nmessage: ${cell(message)}\n", false),
         .Json => "${wrap(o, std.json.encode(error), false)}\n",
         .Jsonl => record(o, "error", std.json.encode(error)),
     }
-    write(text, 2)
+    write(text, status)
 }
 
 // Preserve the requested error format even when parsing stopped at an earlier flag.
@@ -155,6 +175,7 @@ priv fn worktrees_dir(o: Options) -> Option<str> needs { std.sys.Env } {
 }
 
 priv fn directory(path: str, explicit: bool) -> Option<str> needs { std.sys.Fs } {
+    let original: Option<std.sys.FileId> = .None
     if explicit {
         let leaf = std.path.trim_dir_in(.Posix, path)
         while leaf.ends_with("/.") {
@@ -162,10 +183,13 @@ priv fn directory(path: str, explicit: bool) -> Option<str> needs { std.sys.Fs }
         }
         let st = std.sys.Fs.lstat(leaf) catch { std.sys.IoError { .. } => return .None }
         if st.kind != .Dir { return .None }
+        original = st.file_id()
+        if original.is_none() { return .None }
     }
     let resolved = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return .None }
     let st = std.sys.Fs.lstat(resolved) catch { std.sys.IoError { .. } => return .None }
-    if st.kind == .Dir { .Some(move resolved) } else { .None }
+    if st.kind != .Dir || (explicit && st.file_id() != original) { return .None }
+    .Some(move resolved)
 }
 
 priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan.Plan needs { std.sys.Fs, std.sys.Env } fails { Error } {
@@ -175,17 +199,17 @@ priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan
         older_hours: if interactive { 0 } else { o.older_hours },
     }
     let roots: Vec<str> = if o.roots.is_empty() { [cwd.clone()] } else { o.roots.clone() }
-    if worktrees_dir(o) is .Some(extra) {
-        if o.worktrees_dir.is_some() { roots.push(move extra) }
-        else if plan.builds && directory(std.path.join(cwd, extra), false) is .Some(path) {
-            plan.roots.push(move path)
-        }
-    }
+    if o.worktrees_dir is .Some(extra) { roots.push(extra.clone()) }
     for input in roots {
         let .Some(path) = directory(std.path.join(cwd, input), true) else {
             fail .Invalid("root '$input' must be an accessible, non-symlink directory")
         }
         if !plan.roots.contains(path) { plan.roots.push(move path) }
+    }
+    if plan.builds && o.worktrees_dir.is_none() && worktrees_dir(o) is .Some(extra) {
+        if directory(std.path.join(cwd, extra), false) is .Some(path) && !plan.roots.contains(path) {
+            plan.roots.push(move path)
+        }
     }
     for skip in o.ignore {
         let absolute = std.path.is_abs(skip)
@@ -210,7 +234,6 @@ priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan
             if absolute { break }
         }
     }
-    plan.roots.sort_by { a, b => a.len().cmp(b.len()) }
     plan
 }
 
@@ -230,6 +253,7 @@ fn execute(args: [str], cwd: str) -> u8 needs {
     if !interactive {
         let report = bprune.features.scan.scan(plan)
         if o.yes {
+            if report.incomplete { return problem(o, "incomplete_scan", "Scan incomplete. Nothing was deleted.", 1) }
             let result = provide { bprune.features.prune.LiveFsDrainer } {
                 bprune.features.prune.batch(report, plan.roots[0])
             }

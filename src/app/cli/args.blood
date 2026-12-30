@@ -11,7 +11,7 @@ Inspect and prune local build artifacts.
   --worktrees-dir PATH          Include builds under PATH instead of the default
   --no-default-worktrees        Skip BPRUNE_WORKTREES_DIR or ~/.t3/worktrees
   --dry-run                     Print a preview with suggested next commands
-  --yes                         Delete eligible build outputs in batch
+  --yes                         Delete Tier 1 build outputs, including .gradle
   --format toon|json|jsonl      Select batch output (default toon)
   --json                        Shorthand for --format json
   --full-output                 Wrap results in {ok, data, meta}
@@ -23,7 +23,7 @@ Inspect and prune local build artifacts.
 
 Explicit roots and worktree directories must not be symbolic links.
 With two TTYs, Space deletes the selected eligible output. Tab changes
-scope, / searches, a filters age and q quits. .gradle caches are skipped.
+scope, / searches, a filters age and q quits.
 Piping stdin or stdout defaults to dry-run. Use --flag=value or --flag
 value. Git worktree discovery is planned for layer 4.
 "#
@@ -39,15 +39,15 @@ pub const MANIFEST: str = r#"# bprune
 - With stdin and stdout connected to a TTY, the default opens a live inventory. Space deletes an eligible output, q or Ctrl+C cancels remaining work. Otherwise bprune prints a dry run and exits. `--demo` needs a TTY and only simulates cleanup. `--no-anim` disables motion and `--ascii` selects ASCII.
 
 ## Prune
-- `bprune --yes --root PATH --no-default-worktrees` deletes eligible node_modules, .next, .turbo, target, .build and build directories. The same root, worktree directory, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
-- .gradle caches and worktrees are skipped. Symlinks are never followed during deletion. An item that changes identity or cannot be removed fails independently.
+- `bprune --yes --root PATH --no-default-worktrees` deletes eligible Tier 1 outputs (node_modules, .next, .turbo, target, .build, build and .gradle). The same root, worktree directory, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
+- Tracked outputs and worktrees are skipped. An incomplete scan stops the batch before deletion. Symlinks are never followed during deletion. An item that changes identity or cannot be removed fails independently.
 - Prune results include disk_before, disk_after, elapsed_ms, summary, cleared, skipped, failed and next. JSONL emits one summary followed by individual records. Cleared bytes count allocated blocks and may differ from the change in free space.
 
 ## Batch output
 - `--dry-run`, `--format toon|json|jsonl`, `--json` (JSON shorthand) or `--full-output` selects batch mode. TOON is the default.
 - Preview results include mode, disk, summary, items and suggested commands in next. JSONL emits summary, item and next records. `summary.incomplete` indicates that some paths could not be inspected.
 - `--full-output` adds {ok, data, meta} with version, mode and format per result or JSONL record.
-- Exit 0 means success, including `--help`, `-h` and `--llms`. Exit 1 means some deletions failed. Exit 2 means invalid input or terminal failure. Batch errors include code and message.
+- Exit 0 means success, including `--help`, `-h` and `--llms`. Exit 1 means an incomplete scan prevented pruning or a deletion failed. Exit 2 means invalid input or terminal failure. Batch errors include code and message.
 "#
 
 @derive(Copy, Eq)
