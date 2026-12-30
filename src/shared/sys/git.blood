@@ -215,7 +215,7 @@ priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path:
         defer std.os.DirFd.close_quiet(move parent)
         let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
         if std.sys.stat_meta(st).kind == .Dir {
-            if size.env_dirs.contains(file_id(st)) {
+            if env_name(name) || size.env_dirs.contains(file_id(st)) {
                 result.has_env = true
                 return true
             }

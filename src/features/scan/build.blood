@@ -47,6 +47,7 @@ struct Scanner {
     cache: bprune.shared.sys.GitCache = .{},
     jobs: Vec<Output> = [],
     in_tree: bool = false,
+    tree_incomplete: bool = false,
     tree: bprune.shared.sys.Measurement = .{},
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
@@ -122,10 +123,16 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     if checkout {
         s.flush(plan)
         s.in_tree = true
+        s.tree_incomplete = false
         s.tree = .{ bytes: bprune.shared.sys.allocated(opened) }
     }
-    // Discard unfinished work on cancellation or a failed descent.
+    // Linked checkouts own their ignore rules, even when discovered
+    // beneath a non-ignored directory or scanning just builds.
+    let outer: Option<walk.Ignore> = if linked {
+        .Some(std.mem.replace(mut s.gitignore, walk.Ignore.empty()))
+    } else { .None }
     defer {
+        if move outer is .Some(rules) { s.gitignore = move rules }
         if checkout && s.in_tree { s.jobs.clear(); s.in_tree = false }
     }
     let next_mode: WalkMode = if linked { .Checkout } else { mode }
@@ -204,15 +211,9 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         if bprune.shared.sys.file_id(actual) != child.id { return .None }
         if s.in_tree { s.tree.add(child) }
         let child_path = std.path.join(path, name)
-        let result = if hidden && !searching {
-            let outer = std.mem.replace(mut s.gitignore, walk.Ignore.empty())
-            let stamp = s.visit(plan, mut dir, child_path, sub, dev, repo, .Search(0), tree_depth+1)
-            s.gitignore = move outer
-            stamp
-        } else {
-            let next: WalkMode = if next_mode is .Search(level) { .Search(level+1) } else { next_mode }
-            s.visit(plan, mut dir, child_path, sub, dev, repo, next, tree_depth+1)
-        }
+        let next: WalkMode = if next_mode is .Search(level) { .Search(level+1) }
+            else if hidden { .Search(0) } else { next_mode }
+        let result = s.visit(plan, mut dir, child_path, sub, dev, repo, next, tree_depth+1)
         let up = dir.open_dir_at_nofollow("..") catch { std.os.Errno { .. } => return .None }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
         let recovered = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }

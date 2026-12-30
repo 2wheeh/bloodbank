@@ -23,7 +23,10 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
     }
     if eligible && repo {
         eligible = bprune.shared.sys.GitInspect.untracked(mut s.cache, path, child.name, true) catch {
-            std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => { s.incomplete = true; false },
+            std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => {
+                if s.in_tree { s.tree_incomplete = true } else { s.incomplete = true }
+                false
+            },
         }
     }
     if !s.in_tree && !eligible { return true }

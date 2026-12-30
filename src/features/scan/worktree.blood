@@ -27,8 +27,13 @@ fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CS
     let wt = bprune.shared.sys.GitInspect.inspect(mut s.cache, path, plan.cwd, size, plan.cancelled)
     let bytes = size.total(s.counted)
     let first = s.items.len()
+    // An orphan's broken Git pointer can also prevent index inspection.
+    // Its builds are suppressed, so that failure cannot affect siblings.
     if wt.status == .Orphan && !wt.submodule { s.jobs.clear() }
-    else { s.publish(plan, results) }
+    else {
+        if s.tree_incomplete { s.incomplete = true }
+        s.publish(plan, results)
+    }
     if wt.submodule || age < plan.older_hours || plan.cancelled.load(.Relaxed) { return }
     let entry = bprune.shared.sys.identity(opened)
     if !bprune.shared.sys.same_entry(path, entry, true) { s.incomplete = true; return }
