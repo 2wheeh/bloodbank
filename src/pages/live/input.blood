@@ -49,7 +49,7 @@ pub fn route(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank
              ev: terminal.Event) -> bool {
     let small = too_small(rt.cols, rt.rows)
     if small { s.asking = .None }
-    let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
+    let l = layout_for(rt)
     if ev is .Resize { s.path_scroll = 0 }
     let msg: Option<bloodbank.features.prune.Msg> = .None
     if ev is .Key { code, mods, kind, .. } {
@@ -57,7 +57,7 @@ pub fn route(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank
         if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) || code == 3 { return true }
         if mods != 0 && mods != terminal.MOD_SHIFT { return false }
         if code == 'q' && (small || !s.editing) { return true }
-        if s.scanning {
+        if s.scan.active {
             if !small && kind != terminal.KEY_REPEAT && code == terminal.KEY_ENTER && s.stop_ready() {
                 msg = .Some(.StopScan)
             } else { return false }
@@ -67,12 +67,12 @@ pub fn route(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank
         } else {
             msg = key_msg(s, code, kind == terminal.KEY_REPEAT, l)
         }
-    } else if s.scanning && ev is .Mouse {
+    } else if s.scan.active && ev is .Mouse {
         let .Mouse { kind, button, col, row, .. } = ev else { return false }
-        if !small && !rt.layout_dirty && kind == terminal.MOUSE_PRESS && button == 0 && s.stop_ready() && stop_hit_for(l, s.kitty_graphics, col, row) {
+        if !small && !rt.layout_dirty && kind == terminal.MOUSE_PRESS && button == 0 && s.stop_ready() && stop_hit_for(l, l.kitty, col, row) {
             msg = .Some(.StopScan)
         } else { return false }
-    } else if s.scanning && ev is .Paste {
+    } else if s.scan.active && ev is .Paste {
         return false
     } else if ev is .Paste(span) {
         if s.editing && !small {
@@ -102,7 +102,7 @@ pub fn route(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank
 
 pub fn render(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank.features.prune.State, now: u64) {
     if too_small(rt.cols, rt.rows) { s.asking = .None }
-    let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
+    let l = layout_for(rt)
     let mono = rt.caps.color == .Mono
     s.fit(l.count)
     let t = s.totals()

@@ -47,7 +47,7 @@ test "quitting during a scan clears OSC progress on the terminal" {
         let sent = std.os.Libc.write(master, b"q") catch { std.os.Errno { .. } => 0 }
         let rc = if sent == 1 { drive(mut host, mut rt, mut state, wake, mail) } else { 2u8 }
         let closed = host.close()
-        assert rc == 0 && closed == 0 && state.scanning
+        assert rc == 0 && closed == 0 && state.scan.active
         let wire = std.bytes.Bytes.new()
         while std.os.term_poll(master, std.os.POLLIN, 50) == 1 {
             if wire.read_from_fd_upto(fd, 4096)? == 0 { break }

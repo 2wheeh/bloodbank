@@ -25,77 +25,31 @@ pub struct State {
     live: bool = false,
     pending: Vec<DeleteCmd> = [],
     last_error: str = "",
-    scanning: bool = false,
-    scan_root: str = "",
-    scan_found: u64 = 0,
-    scan_bytes: u64 = 0,
-    scan_blocked: u64 = 0,
-    scan_ms: u64 = 0,
-    scan_elapsed_ms: u64 = 0,
-    stop_revealed: bool = false,
-    stop_lift_ms: u64 = 0,
-    stop_pressed: bool = false,
-    stop_press_ms: u64 = 0,
-    stop_requested: bool = false,
-    rescan_requested: bool = false,
+    scan: ScanProgress = .{},
     home: str = "",
-    incomplete: bool = false,
-    partial: bool = false,
     no_anim: bool = false,
-    kitty_graphics: bool = false,
     capacity: u64 = 0,
-    disk: bloodbank.shared.DiskStats = .{ free: 38_600_000_000, total: 926_000_000_000 },
+    disk: bloodbank.shared.DiskStats = DEMO_DISK,
     elapsed_ms: u64 = 0,
-    energy: f64 = 0.0,
-    wave_phase: f64 = 0.0,
-    drip_phase: f64 = 0.0,
+    motion: BagMotion = .{},
 }
 
-pub fn State.stop_ready(s: State) -> bool {
-    s.scanning && s.scan_elapsed_ms >= 500 && s.scan_found > 0 && !s.stop_pressed
-}
+pub fn State.stop_ready(s: State) -> bool { s.scan.stop_ready() }
 
-pub fn State.stop_visible(s: State) -> bool {
-    s.scanning && (s.stop_pressed || (s.scan_elapsed_ms >= 500 && s.scan_found > 0))
-}
+pub fn State.stop_visible(s: State) -> bool { s.scan.stop_visible() }
 
-pub fn State.stop_animating(s: State) -> bool {
-    s.scanning && !s.no_anim && ((s.stop_revealed && s.stop_lift_ms < 300) || (s.stop_pressed && !s.stop_requested))
-}
+pub fn State.stop_animating(s: State) -> bool { s.scan.stop_animating(s.no_anim) }
 
 pub fn State.can_rescan(s: State) -> bool {
-    s.partial && !s.scanning && !s.editing && s.asking.is_none() && s.pending.is_empty() && s.totals().active == 0
+    s.scan.partial && !s.scan.active && !s.editing && s.asking.is_none() && s.pending.is_empty() && s.totals().active == 0
 }
 
 pub fn State.sync_scan(mut s: State, found: u64, bytes: u64, blocked: u64) -> bool {
-    let was_visible = s.stop_visible()
-    let changed = found != s.scan_found || bytes != s.scan_bytes || blocked != s.scan_blocked
-    s.scan_found = found
-    s.scan_bytes = bytes
-    s.scan_blocked = blocked
-    if !s.stop_revealed && s.stop_ready() {
-        s.stop_revealed = true
-        s.stop_lift_ms = if s.no_anim { 300 } else { 0 }
-    }
-    changed || s.stop_visible() != was_visible
+    s.scan.sync(found, bytes, blocked, s.no_anim)
 }
 
 pub fn State.begin_scan(mut s: State, root: str) {
-    s.scanning = true
-    s.partial = false
-    s.incomplete = false
-    s.scan_root = root.clone()
-    s.scan_found = 0
-    s.scan_bytes = 0
-    s.scan_blocked = 0
-    s.scan_ms = 0
-    s.scan_elapsed_ms = 0
-    s.stop_revealed = false
-    s.stop_lift_ms = 0
-    s.stop_pressed = false
-    s.stop_press_ms = 0
-    s.stop_requested = false
-    s.rescan_requested = false
+    s.scan.begin(root)
     s.asking = .None
     s.editing = false
     s.query = ""
@@ -109,21 +63,11 @@ pub fn State.begin_scan(mut s: State, root: str) {
     s.pending.clear()
     s.last_error = ""
     s.capacity = 0
-    s.energy = 0.0
-    s.wave_phase = 0.0
-    s.drip_phase = 0.0
+    s.motion.reset()
 }
 
 pub fn State.loaded(mut s: State, move report: bloodbank.shared.ScanReport) {
-    s.scanning = false
-    s.partial = report.partial
-    s.incomplete = report.incomplete
-    s.stop_revealed = false
-    s.stop_lift_ms = 0
-    s.stop_pressed = false
-    s.stop_press_ms = 0
-    s.stop_requested = false
-    s.rescan_requested = false
+    s.scan.finish(report)
     s.order = .Size
     s.live = !s.dry_run
     s.pending.clear()
@@ -207,28 +151,7 @@ fn State.start(mut s: State, id: u64, initial: u64, approved: bool = false) {
         s.pending.push(move cmd)
         return
     }
-    // Only one job owns any allocation, even when the child finished first.
-    let cleared = initial
-    for i in 0..s.items.len() {
-        if s.items[i].parent == .Some(id) {
-            cleared = cleared.saturating_add(s.jobs[i].cleared)
-            s.jobs[i] = bloodbank.shared.DeleteJob {}
-        }
-    }
-    cleared = std.num.min(cleared, s.items[id].bytes)
-    let remaining = s.items[id].bytes.saturating_sub(cleared).to_f64()
-    let duration = 3.0 + 1.9 * (1.0 - std.f64.exp(-remaining / 5_500_000_000.0))
-    s.jobs[id] = bloodbank.shared.DeleteJob {
-        status: if remaining == 0.0 { .Done } else { .Deleting },
-        cleared, bytes_per_second: remaining / duration,
-    }
-    if remaining == 0.0 { s.sample_disk(s.totals().reclaimed) }
-}
-
-// Host samples exclude blocks that remain shared. Divide first to bound the product.
-priv fn State.sample_disk(mut s: State, reclaimed: u64) {
-    let freed = reclaimed / 1000 * 952 + reclaimed % 1000 * 952 / 1000
-    s.disk.free = std.num.min(s.disk.total, 38_600_000_000u64.saturating_add(freed))
+    demo_start(mut s, id, initial)
 }
 
 pub fn State.append_search(mut s: State, text: str) {
@@ -294,7 +217,7 @@ pub fn State.update(mut s: State, msg: Msg) {
         },
         _ if s.editing => (),
         .RevealScroll(delta) => {
-            if !s.scanning { s.path_scroll = std.num.max(0i64, s.path_scroll.to_i64().saturating_add(delta)).to_u64() }
+            if !s.scan.active { s.path_scroll = std.num.max(0i64, s.path_scroll.to_i64().saturating_add(delta)).to_u64() }
         },
         .Move(delta) => {
             s.path_scroll = 0
@@ -313,16 +236,11 @@ pub fn State.update(mut s: State, msg: Msg) {
         .Search => { s.path_scroll = 0; s.asking = .None; s.editing = true },
         .Space => s.act(.None),
         .Accept(id) => s.act(.Some(id)),
-        .StopScan => {
-            if !s.stop_ready() { return }
-            s.stop_pressed = true
-            s.stop_press_ms = 0
-            if s.no_anim { s.stop_requested = true }
-        },
+        .StopScan => s.scan.press_stop(s.no_anim),
         .Rescan => {
             if !s.can_rescan() { return }
-            s.begin_scan(s.scan_root.clone())
-            s.rescan_requested = true
+            s.begin_scan(s.scan.root.clone())
+            s.scan.rescan_requested = true
         },
         .Type(_) | .Backspace => (),
     }
@@ -366,53 +284,16 @@ pub fn State.totals(s: State) -> Totals {
 }
 
 pub fn State.tick(mut s: State, dt_ms: u64) {
-    if s.scanning {
-        if s.stop_pressed {
-            if !s.stop_requested {
-                s.stop_press_ms = s.stop_press_ms.saturating_add(dt_ms)
-                if s.stop_press_ms >= 160 { s.stop_requested = true }
-            }
-            return
-        }
-        s.scan_elapsed_ms = s.scan_elapsed_ms.saturating_add(dt_ms)
-        if !s.no_anim { s.scan_ms = s.scan_ms.saturating_add(dt_ms) }
-        if !s.stop_revealed && s.stop_ready() {
-            s.stop_revealed = true
-            s.stop_lift_ms = if s.no_anim { 300 } else { 0 }
-        } else if s.stop_revealed && s.stop_lift_ms < 300 {
-            s.stop_lift_ms = std.num.min(300u64, s.stop_lift_ms.saturating_add(dt_ms))
-        }
+    if s.scan.active {
+        s.scan.tick(dt_ms, s.no_anim)
         return
     }
     let t = s.totals()
     if t.active == 0 { return }
     let dt = dt_ms.to_f64() / 1000.0
     s.elapsed_ms = s.elapsed_ms.saturating_add(dt_ms)
-    if s.live { s.animate(t.active, dt); return }
-    for i in 0..s.jobs.len() {
-        let job = s.jobs[i]
-        if job.status != .Deleting { continue }
-        let delta = (dt * t.share * job.bytes_per_second).to_u64()
-        let size = s.items[i].bytes
-        if delta >= size.saturating_sub(job.cleared) {
-            s.jobs[i] = bloodbank.shared.DeleteJob { status: .Done, cleared: size }
-        } else {
-            s.jobs[i] = bloodbank.shared.DeleteJob { cleared: job.cleared + delta, ..job }
-        }
-    }
-    let now = s.totals()
-    s.sample_disk(now.reclaimed)
-    s.animate(now.active, dt)
-}
-
-priv fn State.animate(mut s: State, active: u64, dt: f64) {
-    if s.no_anim || active == 0 { s.energy = 0.0; return }
-    let workers = std.num.min(active, 3u64).to_f64()
-    s.energy += (workers - s.energy) * (1.0 - std.f64.exp(-dt * 8.0))
-    let wave = s.wave_phase + dt * s.energy * 0.45
-    let drip = s.drip_phase + dt * s.energy * 1.05
-    s.wave_phase = wave - std.f64.floor(wave)
-    s.drip_phase = drip - std.f64.floor(drip)
+    if s.live { s.motion.step(t.active, dt, s.no_anim); return }
+    demo_tick(mut s, dt, t.share)
 }
 
 // Backpressure leaves unsent ids in state. Every terminal event wakes the
@@ -463,14 +344,14 @@ pub fn State.apply_progress(mut s: State, id: u64, cleared_bytes: u64) {
 pub fn State.apply_done(mut s: State, id: u64, cleared_bytes: u64) {
     if id >= s.jobs.len() || s.jobs[id].status != .Deleting { return }
     s.jobs[id] = .{ status: .Done, cleared: cleared_bytes }
-    if s.totals().active == 0 { s.energy = 0.0 }
+    if s.totals().active == 0 { s.motion.settle() }
 }
 
 pub fn State.apply_failed(mut s: State, id: u64, reason: str) {
     if id >= s.jobs.len() || s.jobs[id].status != .Deleting { return }
     s.jobs[id].status = .Failed
     s.last_error = reason.clone()
-    if s.totals().active == 0 { s.energy = 0.0 }
+    if s.totals().active == 0 { s.motion.settle() }
 }
 
 pub fn State.apply(mut s: State, event: WorkerEvent) {

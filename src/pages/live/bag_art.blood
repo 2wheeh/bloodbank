@@ -35,9 +35,9 @@ priv fn drect(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, vs: i64,
 }
 
 // Header drop logo mapped from assets/icons/bloodbank-mark.svg viewBox="7 3 18 26".
-fn drop_kitty_key(s: bloodbank.features.prune.State, area: Option<ui.tokens.Area>,
+fn drop_kitty_key(kitty: bool, area: Option<ui.tokens.Area>,
                   cell_w: u32, cell_h: u32) -> Option<DropKittyKey> {
-    if !s.kitty_graphics { return .None }
+    if !kitty { return .None }
     let .Some(a) = area else { return .None }
     if a.w < 4 || a.h != 3 { return .None }
     let (px_cw, px_ch) = bloodbank.shared.ui.phys_cell(cell_w, cell_h)
@@ -109,9 +109,9 @@ priv fn bag_shade_top(x: i64) -> i64 {
 }
 
 // Collection blood bag mapped verbatim from v4.html viewBox="9 -1 110 114".
-fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals,
+fn bag_kitty_key(kitty: bool, s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals,
                  area: Option<ui.tokens.Area>, cell_w: u32, cell_h: u32) -> Option<BagKittyKey> {
-    if !s.kitty_graphics { return .None }
+    if !kitty { return .None }
     let .Some(a) = area else { return .None }
     if a.w < 19 || a.h < 10 { return .None }
     let (px_cw, px_ch) = bloodbank.shared.ui.phys_cell(cell_w, cell_h)
@@ -142,7 +142,7 @@ fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.prune.
     let busy = active && !s.no_anim
     let strength = if busy && t.rate > 0.0 {
         let rem = t.requested.saturating_sub(t.reclaimed).to_f64()
-        s.energy * std.num.min(1.0, rem / (0.4 * t.rate))
+        s.motion.energy * std.num.min(1.0, rem / (0.4 * t.rate))
     } else { 0.0 }
     let strength_q = if busy {
         std.num.min(255u64, std.f64.round(strength * 10.0).to_u64()).to_u8()
@@ -150,10 +150,10 @@ fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.prune.
     let wave_step = if !busy || strength_q == 0 {
         0u8
     } else {
-        (std.f64.floor(s.wave_phase * 24.0).to_u64() % 24).to_u8()
+        (std.f64.floor(s.motion.wave_phase * 24.0).to_u64() % 24).to_u8()
     }
     let drip_y = if busy {
-        std.num.min(6u64, std.f64.floor(6.0 * s.drip_phase).to_u64()).to_u8()
+        std.num.min(6u64, std.f64.floor(6.0 * s.motion.drip_phase).to_u64()).to_u8()
     } else { 255u8 }
     .Some(BagKittyKey {
         x: bx,

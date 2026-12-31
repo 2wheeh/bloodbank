@@ -64,8 +64,8 @@ priv fn Sprite.liquid(mut p: Sprite, s: bloodbank.features.prune.State, t: blood
     let goal = std.num.clamp(std.f64.round(80.0 - scale * std.num.min(t.requested, s.capacity).to_f64()).to_u64(), 24u64, 80u64)
     let level = 80.0 - scale * std.num.min(t.reclaimed, s.capacity).to_f64()
     let remaining = t.requested.saturating_sub(t.reclaimed).to_f64()
-    let strength = if !s.no_anim && t.rate > 0.0 { s.energy * std.num.min(1.0, remaining / (0.4 * t.rate)) } else { 0.0 }
-    let angle = s.wave_phase * 6.283185307
+    let strength = if !s.no_anim && t.rate > 0.0 { s.motion.energy * std.num.min(1.0, remaining / (0.4 * t.rate)) } else { 0.0 }
+    let angle = s.motion.wave_phase * 6.283185307
     for i in 0u64..18 {
         let x = 38 + i*3
         let fx = x.to_f64()
@@ -81,7 +81,7 @@ priv fn Sprite.liquid(mut p: Sprite, s: bloodbank.features.prune.State, t: blood
         let shadow = std.num.max(top, if x < 49 || x >= 79 { 69u64 } else { 72u64 })
         if shadow < bottom { p.rect(x, shadow, width, bottom - shadow, 0xa50629) }
         if strength > 2.0 && (i == 3 || i == 14) {
-            let phase = s.wave_phase + if i == 3 { 0.0 } else { 0.5 }
+            let phase = s.motion.wave_phase + if i == 3 { 0.0 } else { 0.5 }
             let f = phase - std.f64.floor(phase)
             if f >= 0.42 { continue }
             let lift = (5.0 * (strength - 2.0) * std.f64.sin(3.14159265 * f / 0.42)).to_u64()
@@ -257,8 +257,9 @@ priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bo
     }
 }
 
-priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
-    if s.kitty_graphics { return }
+priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, a: ui.tokens.Area,
+            mut g: terminal.Grid, mono: bool, kitty: bool = false) {
+    if kitty { return }
     if a.w < 19 || a.h < 10 { return }
     // The SVG is 110:114 and terminal cells are twice as tall as wide.
     let cols = std.num.min(a.w.to_u64(), (a.h.to_u64()*220 + 57)/114)
@@ -268,7 +269,7 @@ priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Total
     let p = Sprite { w, h, step, pixels: Vec.filled(w*h, 0u32) }
     p.shell()
     let goal = p.liquid(s, t)
-    p.details(t.active > 0 && !s.no_anim, s.drip_phase, goal)
+    p.details(t.active > 0 && !s.no_anim, s.motion.drip_phase, goal)
     p.blit(a, mut g, mono)
 }
 

@@ -117,13 +117,13 @@ test "canvas follows the worker clock, settles at idle and respects glyph and mo
             }
         }
         advance(mut a, mut s, 250)
-        assert s.energy == 1.0 && s.wave_phase > 0.1 && s.drip_phase > 0.25
+        assert s.motion.energy == 1.0 && s.motion.wave_phase > 0.1 && s.motion.drip_phase > 0.25
         input(mut a, mut s, b" jjj ")
         advance(mut a, mut s, 350)
-        assert s.totals().active == 3 && s.energy > 2.8 && sprite(a) != first
+        assert s.totals().active == 3 && s.motion.energy > 2.8 && sprite(a) != first
         advance(mut a, mut s, 6000)
         let idle = sprite(a)
-        assert s.energy == 0.0 && !a.contains("active") && a.contains("1 worktree")
+        assert s.motion.energy == 0.0 && !a.contains("active") && a.contains("1 worktree")
         advance(mut a, mut s, 500)
         assert sprite(a) == idle && s.totals().requested == s.totals().reclaimed
     }
@@ -141,7 +141,7 @@ test "canvas follows the worker clock, settles at idle and respects glyph and mo
     let initial = still.totals().reclaimed
     advance(mut mono, mut still, 500)
     assert still.totals().reclaimed > initial
-    assert still.energy == 0.0 && still.wave_phase == 0.0 && still.drip_phase == 0.0
+    assert still.motion.energy == 0.0 && still.motion.wave_phase == 0.0 && still.motion.drip_phase == 0.0
     assert mono.contains("DRY RUN") && !sprite(mono).trim().is_empty()
     mono.resize(70, 20)
     frame(mut mono, mut still)
@@ -208,7 +208,7 @@ test "narrow ASCII frames preserve safety badges and sanitize paths and pasted s
 test "live deletion frames follow worker totals, including partial failures and empty outputs" {
     for (cols, rows) in [(112u16, 32u16), (80, 24), (42, 14)] {
         let a = tui.TestApp.new<bloodbank.features.prune.Msg>(cols, rows)
-        let s = bloodbank.features.prune.State { items: [], jobs: [], scanning: true }
+        let s = bloodbank.features.prune.State { items: [], jobs: [], scan: .{ active: true } }
         let entry = bloodbank.shared.EntryId { dev: 1, ino: 1, mtime_sec: 0, mtime_nsec: 0 }
         s.loaded(.{ items: [
             .{ root: "/a/", name: "target", kind: .Build(.CargoTarget), bytes: 3_000_000_000, age_hours: 12, entry: .Some(entry) },
@@ -237,7 +237,7 @@ test "live deletion frames follow worker totals, including partial failures and 
         assert a.contains("/target")
         s.apply_done(0, 3_000_000_000)
         s.apply_done(2, 0)
-        assert s.energy == 0.0
+        assert s.motion.energy == 0.0
         frame(mut a, mut s)
         assert a.contains("2 done") && a.contains("+3.6 GB")
         assert s.totals().requested == s.totals().reclaimed && s.totals().active == 0
@@ -249,7 +249,7 @@ test "scan animates one trace across resizes, streams counts and locks actions u
     let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
     s.no_anim = false
     s.begin_scan("/home/dev/code")
-    assert s.scan_found == 0 && s.scan_bytes == 0 && s.scan_ms == 0
+    assert s.scan.found == 0 && s.scan.bytes == 0 && s.scan.anim_ms == 0
     for (cols, rows) in [(140u16,40u16), (112,32), (80,24)] {
         a.resize(cols, rows)
         frame(mut a, mut s)
@@ -269,17 +269,17 @@ test "scan animates one trace across resizes, streams counts and locks actions u
         a.rt.grid.glyphs = .Octant
         input(mut a, mut s, b"j\t/as \x1b[<0;12;4M")
         assert s.scope == .All && !s.editing && s.order == .Size && s.older_hours == 0
-        s.scan_found = 7
-        s.scan_bytes = 2_500_000_000
+        s.scan.found = 7
+        s.scan.bytes = 2_500_000_000
         advance(mut a, mut s, 325)
         assert sprite(a, "scan") != first
         assert a.contains("~/code · 7 found · 2.5 GB")
         s.no_anim = true
         frame(mut a, mut s)
         let still = sprite(a, "scan")
-        let ms = s.scan_ms
+        let ms = s.scan.anim_ms
         advance(mut a, mut s, 500)
-        assert s.scan_ms == ms && sprite(a, "scan") == still && !still.trim().is_empty()
+        assert s.scan.anim_ms == ms && sprite(a, "scan") == still && !still.trim().is_empty()
         s.no_anim = false
     }
     a.resize(42, 14)
@@ -395,9 +395,9 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
         a.resize(cols, rows)
         for glyphs in [terminal.Glyphs.Octant, .Block, .Ascii] {
             a.rt.grid.glyphs = glyphs
-            s.stop_lift_ms = 60
+            s.scan.stop.lift_ms = 60
             frame(mut a, mut s)
-            s.stop_lift_ms = 300
+            s.scan.stop.lift_ms = 300
             frame(mut a, mut s)
             let ov = tui.ROOT_ID.child("stop_ov").child("stop")
             if tui.canvas_area(a.rt.view.decl, a.rt.laid, ov) is .Some(area) {
@@ -419,8 +419,8 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     // Check v4 callout palette (white size + amber READY/stepped arrow), 4-phase overlapping hover, and Block-only glyphs.
     a.resize(112, 32)
     a.rt.grid.glyphs = .Octant
-    s.scan_ms = 0
-    s.stop_lift_ms = 300
+    s.scan.anim_ms = 0
+    s.scan.stop.lift_ms = 300
     frame(mut a, mut s)
     let sg = stop_geom_for(layout(112, 32, false), false)
     let cx = (sg.x + sg.callout_x).to_u64()
@@ -433,23 +433,23 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     assert arrow_st0.fg == terminal.hex_color(0xffc367) || arrow_st0.bg == terminal.hex_color(0xffc367)
     let arrow_low = terminal.cell_text(a.rt.grid, cx + 5, sz_y + 2)
     // 500ms: overlapping rise (text floats up 1 row while arrow stays on hw_y - 1).
-    s.scan_ms = 500
+    s.scan.anim_ms = 500
     frame(mut a, mut s)
     assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY")
     assert terminal.cell_text(a.rt.grid, cx + 5, sz_y + 2) != arrow_low
     // 1000ms: fully elevated (text at hw_y - 4, arrow at hw_y - 2).
-    s.scan_ms = 1000
+    s.scan.anim_ms = 1000
     frame(mut a, mut s)
     assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY")
     let arrow_st1 = terminal.cell_style(a.rt.grid, cx + 5, sz_y + 1)
     assert arrow_st1.fg == terminal.hex_color(0xffc367) || arrow_st1.bg == terminal.hex_color(0xffc367)
     for ms in [0u64, 60, 130, 200, 300] {
-        s.stop_lift_ms = ms
+        s.scan.stop.lift_ms = ms
         frame(mut a, mut s)
     }
     a.rt.grid.glyphs = .Block
-    s.scan_ms = 0
-    s.stop_lift_ms = 300
+    s.scan.anim_ms = 0
+    s.scan.stop.lift_ms = 300
     frame(mut a, mut s)
     for y in sg.hw_y.to_u64()..(sg.hw_y + 3).to_u64() {
         for x in cx..(sg.x + sg.w).to_u64() {
@@ -459,10 +459,10 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
         }
     }
     assert a.row(sz_y).contains("2.5 GB") && a.row(sz_y + 1).contains("READY") && a.row(sz_y + 2).contains("▜▛")
-    s.scan_ms = 500
+    s.scan.anim_ms = 500
     frame(mut a, mut s)
     assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY") && a.row(sz_y + 2).contains("▜▛")
-    s.scan_ms = 1000
+    s.scan.anim_ms = 1000
     frame(mut a, mut s)
     assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY") && a.row(sz_y + 1).contains("▜▛")
     for x in (cx + 4)..(cx + 8) {
@@ -480,18 +480,18 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     let hit_x = (sg.x + sg.callout_x + 4).to_u64() + 1
     let hit_y = (sg.hw_y + 5).to_u64() + 1
     input(mut a, mut s, " \t\x1b[<0;$notch_x;${notch_y}M")
-    assert !s.stop_pressed && s.scope == .All
+    assert !s.scan.stop.pressed && s.scope == .All
     input(mut a, mut s, "\x1b[<0;$hit_x;${hit_y}M")
-    assert s.stop_pressed && !s.stop_requested
+    assert s.scan.stop.pressed && !s.scan.stop.requested
     frame(mut a, mut s)
     assert !a.contains("READY")
     for ms in [0u64, 60, 130] {
-        s.stop_press_ms = ms
+        s.scan.stop.press_ms = ms
         frame(mut a, mut s)
     }
-    s.stop_press_ms = 0
+    s.scan.stop.press_ms = 0
     advance(mut a, mut s, 160)
-    assert s.stop_requested
+    assert s.scan.stop.requested
 
     // Partial footer coexists with done/blocked, differs from Incomplete, and gates [r] Rescan.
     let entry = bloodbank.shared.EntryId { dev: 1, ino: 1, mtime_sec: 0, mtime_nsec: 0 }
@@ -506,7 +506,7 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     input(mut a, mut s, b"/")
     assert !a.contains("[r] Rescan")
     input(mut a, mut s, b"r")
-    assert !s.scanning
+    assert !s.scan.active
     input(mut a, mut s, b"\x1b")
     a.tick(200_000_000)
     input(mut a, mut s, b"")
@@ -519,7 +519,7 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     input(mut a, mut s, b"k ")
     assert s.totals().active == 1 && !a.contains("[r] Rescan")
     input(mut a, mut s, b"r")
-    assert !s.scanning
+    assert !s.scan.active
     let ch = std.sync.Channel.new<bloodbank.features.prune.DeleteCmd>(1)
     defer std.sync.Channel.release(move ch)
     s.dispatch(ch)
@@ -527,13 +527,13 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     frame(mut a, mut s)
     assert s.totals().active == 0 && a.contains("1 done") && a.contains("Partial") && a.contains("[r] Rescan")
     input(mut a, mut s, b"r")
-    assert s.scanning && s.rescan_requested
+    assert s.scan.active && s.scan.rescan_requested
 
     // Mono narrow size renders cleanly without invisible ASCII.
     let mono = tui.TestApp.new_mono<bloodbank.features.prune.Msg>(42, 14)
     s.sync_scan(3, 500_000_000, 1)
-    s.scan_elapsed_ms = 600
-    s.stop_revealed = true
+    s.scan.elapsed_ms = 600
+    s.scan.stop.revealed = true
     frame(mut mono, mut s)
     assert mono.contains("READY") || mono.contains("RDY")
     assert mono.contains("[Enter]")
@@ -557,10 +557,11 @@ priv fn same_pixels(a: bloodbank.shared.ui.RgbaCanvas, b: bloodbank.shared.ui.Rg
 
 test "kitty graphics stop, drop, and bag clear backing cells, render distinct frames, and preserve scan protocol events" {
     let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
-    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+    a.rt.caps.kitty_graphics = true
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
     s.begin_scan("/home/dev/code")
     s.sync_scan(7, 25_800_000_000, 2)
-    assert stop_kitty_key(s, layout(112, 32, false), 16, 34).is_none()
+    assert stop_kitty_key(s, layout_for(a.rt), 16, 34).is_none()
 
     // Protocol replies and resize events must still flow through route() while scanning.
     assert !route(mut a.rt, mut s, .Mode { mode: 2026, value: 1 })
@@ -572,11 +573,11 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
     a.resize(112, 32)
 
     advance(mut a, mut s, 500)
-    assert stop_kitty_key(s, layout(112, 32, false), 16, 34).is_some()
+    assert stop_kitty_key(s, layout_for(a.rt), 16, 34).is_some()
     for (cols, rows) in [(140u16, 40u16), (112, 32), (80, 24), (60, 18), (42, 14)] {
         a.resize(cols, rows)
         frame(mut a, mut s)
-        let l = layout(cols, rows, false)
+        let l = layout_for(a.rt)
         let drop_area = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("drop"))
         if drop_area is .Some(area) {
             for y in area.y.to_u64()..area.bottom() {
@@ -584,9 +585,9 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
                     assert terminal.cell_text(a.rt.grid, x, y) == " "
                 }
             }
-            assert drop_kitty_key(s, drop_area, 10, 20).is_some()
+            assert drop_kitty_key(true, drop_area, 10, 20).is_some()
         } else {
-            assert drop_kitty_key(s, drop_area, 10, 20).is_none()
+            assert drop_kitty_key(true, drop_area, 10, 20).is_none()
         }
         let bag_area = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag"))
         if bag_area is .Some(area) {
@@ -595,9 +596,9 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
                     assert terminal.cell_text(a.rt.grid, x, y) == " "
                 }
             }
-            assert bag_kitty_key(s, s.totals(), bag_area, 10, 20).is_some()
+            assert bag_kitty_key(true, s, s.totals(), bag_area, 10, 20).is_some()
         } else {
-            assert bag_kitty_key(s, s.totals(), bag_area, 10, 20).is_none()
+            assert bag_kitty_key(true, s, s.totals(), bag_area, 10, 20).is_none()
         }
         let sg = stop_geom_for(l, true)
         if sg.tier == .Pill {
@@ -618,42 +619,41 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
     a.resize(112, 32)
     frame(mut a, mut s)
     let drop_112 = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("drop"))
-    let .Some(dk_log) = drop_kitty_key(s, drop_112, 10, 20) else { assert false }
-    let .Some(dk_phy) = drop_kitty_key(s, drop_112, 20, 40) else { assert false }
+    let .Some(dk_log) = drop_kitty_key(true, drop_112, 10, 20) else { assert false }
+    let .Some(dk_phy) = drop_kitty_key(true, drop_112, 20, 40) else { assert false }
     assert dk_log.box_w == 80 && dk_log.box_h == 120 && dk_log == dk_phy
     assert same_pixels(render_drop_rgba(dk_log), render_drop_rgba(dk_phy))
-    let s_off = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: false }
-    assert drop_kitty_key(s_off, drop_112, 20, 40).is_none()
-    assert bag_kitty_key(s_off, s_off.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 20, 40).is_none()
+    let s_off = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    assert drop_kitty_key(false, drop_112, 20, 40).is_none()
+    assert bag_kitty_key(false, s_off, s_off.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 20, 40).is_none()
 
     let bag_112 = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag"))
-    let .Some(bk_empty) = bag_kitty_key(s, s.totals(), bag_112, 20, 40) else { assert false }
-    let .Some(bk_empty_log) = bag_kitty_key(s, s.totals(), bag_112, 10, 20) else { assert false }
+    let .Some(bk_empty) = bag_kitty_key(true, s, s.totals(), bag_112, 20, 40) else { assert false }
+    let .Some(bk_empty_log) = bag_kitty_key(true, s, s.totals(), bag_112, 10, 20) else { assert false }
     assert bk_empty.box_w == 520 && bk_empty.box_h == 560 && bk_empty == bk_empty_log
     let empty_img = render_bag_rgba(bk_empty)
     assert same_pixels(empty_img, render_bag_rgba(bk_empty_log))
 
     let d = bloodbank.features.prune.demo(.{})
-    d.kitty_graphics = true
-    let .Some(bk_act0) = bag_kitty_key(d, d.totals(), bag_112, 20, 40) else { assert false }
+    let .Some(bk_act0) = bag_kitty_key(true, d, d.totals(), bag_112, 20, 40) else { assert false }
     let act0_img = render_bag_rgba(bk_act0)
     assert bk_act0.show_contents && bk_act0.busy && !same_pixels(empty_img, act0_img)
     d.tick(250)
-    let .Some(bk_act1) = bag_kitty_key(d, d.totals(), bag_112, 20, 40) else { assert false }
+    let .Some(bk_act1) = bag_kitty_key(true, d, d.totals(), bag_112, 20, 40) else { assert false }
     let act1_img = render_bag_rgba(bk_act1)
     assert bk_act1.wave_step != bk_act0.wave_step || bk_act1.drip_y != bk_act0.drip_y
     assert !same_pixels(act0_img, act1_img)
     d.tick(6000)
-    let .Some(bk_idle) = bag_kitty_key(d, d.totals(), bag_112, 20, 40) else { assert false }
+    let .Some(bk_idle) = bag_kitty_key(true, d, d.totals(), bag_112, 20, 40) else { assert false }
     let idle_img = render_bag_rgba(bk_idle)
     assert !bk_idle.busy && bk_idle.show_contents && !same_pixels(act1_img, idle_img) && !same_pixels(empty_img, idle_img)
 
     a.resize(80, 24)
     frame(mut a, mut s)
-    assert bag_kitty_key(s, s.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 10, 20).is_some()
+    assert bag_kitty_key(true, s, s.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 10, 20).is_some()
     a.resize(60, 18)
     frame(mut a, mut s)
-    assert bag_kitty_key(s, s.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 10, 20).is_none()
+    assert bag_kitty_key(true, s, s.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 10, 20).is_none()
 
     let l_full = layout(112, 32, false)
     let sg_full = stop_geom_for(l_full, true)
@@ -662,30 +662,30 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
     assert stop_hit_for(l_full, true, (sg_full.x + sg_full.callout_x + 4).to_u32(), sg_full.y.to_u32())
     assert stop_hit_for(l_full, true, (sg_full.x + 16).to_u32(), (sg_full.hw_y + 4).to_u32())
 
-    s.stop_lift_ms = 300
-    s.scan_ms = 0
-    s.stop_pressed = false
+    s.scan.stop.lift_ms = 300
+    s.scan.anim_ms = 0
+    s.scan.stop.pressed = false
     let low = render_stop_rgba(s, sg_full, 20, 40)
     let low_logical = render_stop_rgba(s, sg_full, 10, 20)
     assert low.w == 440 && low.h == 400 && same_pixels(low, low_logical)
-    s.scan_ms = 1000
+    s.scan.anim_ms = 1000
     let high = render_stop_rgba(s, sg_full, 20, 40)
     assert !same_pixels(low, high)
 
-    s.scan_ms = 0
-    s.stop_lift_ms = 0
+    s.scan.anim_ms = 0
+    s.scan.stop.lift_ms = 0
     let lift0 = render_stop_rgba(s, sg_full, 16, 34)
-    s.stop_lift_ms = 135
+    s.scan.stop.lift_ms = 135
     let lift135 = render_stop_rgba(s, sg_full, 16, 34)
     assert !same_pixels(low, lift0) && !same_pixels(lift0, lift135)
 
-    s.stop_lift_ms = 300
-    s.stop_pressed = true
-    s.stop_press_ms = 60
+    s.scan.stop.lift_ms = 300
+    s.scan.stop.pressed = true
+    s.scan.stop.press_ms = 60
     let slam = render_stop_rgba(s, sg_full, 16, 34)
     assert !same_pixels(low, slam)
 
-    s.stop_pressed = false
+    s.scan.stop.pressed = false
     let sg_compact = stop_geom_for(layout(60, 18, false), true)
     let compact = render_stop_rgba(s, sg_compact, 16, 34)
     assert compact.w != low.w || compact.h != low.h
@@ -697,12 +697,12 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
     assert sg_180.tier == .Large && sg_180.w == 31 && sg_180.h == 13
     assert !stop_hit_for(layout(180, 50, false), true, (sg_180.x + 2).to_u32(), (sg_180.y + 1).to_u32())
     assert stop_hit_for(layout(180, 50, false), true, (sg_180.x + sg_180.callout_x + 4).to_u32(), sg_180.y.to_u32())
-    let s_big = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+    let s_big = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
     s_big.begin_scan("/home/dev/code")
     s_big.sync_scan(99, 999_900_000_000, 0)
-    s_big.scan_elapsed_ms = 600
-    s_big.stop_revealed = true
-    s_big.stop_lift_ms = 300
+    s_big.scan.elapsed_ms = 600
+    s_big.scan.stop.revealed = true
+    s_big.scan.stop.lift_ms = 300
     for (cw, ch) in [(20u32, 40u32), (18, 36), (16, 34), (16, 32)] {
         let img_180 = render_stop_rgba(s_big, sg_180, cw, ch)
         let img_140 = render_stop_rgba(s_big, sg_140, cw, ch)
@@ -711,8 +711,7 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
 
     // Kitty bag keeps the dashed goal line under --no-anim while staying distinct from idle.
     let d_still = bloodbank.features.prune.demo(.{ no_anim: true })
-    d_still.kitty_graphics = true
-    let .Some(bk_noanim) = bag_kitty_key(d_still, d_still.totals(), bag_112, 20, 40) else { assert false }
+    let .Some(bk_noanim) = bag_kitty_key(true, d_still, d_still.totals(), bag_112, 20, 40) else { assert false }
     assert bk_noanim.active && !bk_noanim.busy
     let mut_noanim = bk_noanim
     mut_noanim.active = false
@@ -750,7 +749,8 @@ test "large-screen ECG and emergency stop scale cleanly and compact scans avoid 
     for kitty in [false, true] {
         for (cols, rows) in [(60u16, 18u16), (60, 19), (79, 24)] {
             let a = tui.TestApp.new<bloodbank.features.prune.Msg>(cols, rows)
-            let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: kitty }
+            a.rt.caps.kitty_graphics = kitty
+            let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
             s.begin_scan("/home/dev/projects/very-long-workspace-name/packages/core")
             s.sync_scan(12, 2_500_000_000, 1)
             advance(mut a, mut s, 500)
@@ -762,7 +762,8 @@ test "large-screen ECG and emergency stop scale cleanly and compact scans avoid 
 
 test "KittySurface places, deduplicates, resizes, and clears all live Kitty slots" {
     let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
-    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+    a.rt.caps.kitty_graphics = true
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
     s.begin_scan("/home/dev/code")
     s.sync_scan(4, 1_500_000_000, 1)
     advance(mut a, mut s, 500)

@@ -1,0 +1,100 @@
+namespace bloodbank.features.prune
+
+pub const STOP_REVEAL_MS: u64 = 500
+pub const STOP_LIFT_MS: u64 = 300
+pub const STOP_SLAM_MS: u64 = 160
+
+@derive(Copy)
+pub struct StopControl {
+    revealed: bool = false,
+    lift_ms: u64 = 0,
+    pressed: bool = false,
+    press_ms: u64 = 0,
+    requested: bool = false,
+}
+
+pub struct ScanProgress {
+    active: bool = false,
+    root: str = "",
+    found: u64 = 0,
+    bytes: u64 = 0,
+    blocked: u64 = 0,
+    anim_ms: u64 = 0,
+    elapsed_ms: u64 = 0,
+    stop: StopControl = .{},
+    rescan_requested: bool = false,
+    incomplete: bool = false,
+    partial: bool = false,
+}
+
+pub fn ScanProgress.stop_ready(sc: ScanProgress) -> bool {
+    sc.active && sc.elapsed_ms >= STOP_REVEAL_MS && sc.found > 0 && !sc.stop.pressed
+}
+
+pub fn ScanProgress.stop_visible(sc: ScanProgress) -> bool {
+    sc.active && (sc.stop.pressed || (sc.elapsed_ms >= STOP_REVEAL_MS && sc.found > 0))
+}
+
+pub fn ScanProgress.stop_animating(sc: ScanProgress, no_anim: bool) -> bool {
+    sc.active && !no_anim && ((sc.stop.revealed && sc.stop.lift_ms < STOP_LIFT_MS) || (sc.stop.pressed && !sc.stop.requested))
+}
+
+pub fn ScanProgress.sync(mut sc: ScanProgress, found: u64, bytes: u64, blocked: u64, no_anim: bool) -> bool {
+    let was_visible = sc.stop_visible()
+    let changed = found != sc.found || bytes != sc.bytes || blocked != sc.blocked
+    sc.found = found
+    sc.bytes = bytes
+    sc.blocked = blocked
+    if !sc.stop.revealed && sc.stop_ready() {
+        sc.stop.revealed = true
+        sc.stop.lift_ms = if no_anim { STOP_LIFT_MS } else { 0 }
+    }
+    changed || sc.stop_visible() != was_visible
+}
+
+pub fn ScanProgress.begin(mut sc: ScanProgress, root: str) {
+    sc.active = true
+    sc.partial = false
+    sc.incomplete = false
+    sc.root = root.clone()
+    sc.found = 0
+    sc.bytes = 0
+    sc.blocked = 0
+    sc.anim_ms = 0
+    sc.elapsed_ms = 0
+    sc.stop = .{}
+    sc.rescan_requested = false
+}
+
+pub fn ScanProgress.finish(mut sc: ScanProgress, report: bloodbank.shared.ScanReport) {
+    sc.active = false
+    sc.partial = report.partial
+    sc.incomplete = report.incomplete
+    sc.stop = .{}
+    sc.rescan_requested = false
+}
+
+pub fn ScanProgress.press_stop(mut sc: ScanProgress, no_anim: bool) {
+    if !sc.stop_ready() { return }
+    sc.stop.pressed = true
+    sc.stop.press_ms = 0
+    if no_anim { sc.stop.requested = true }
+}
+
+pub fn ScanProgress.tick(mut sc: ScanProgress, dt_ms: u64, no_anim: bool) {
+    if sc.stop.pressed {
+        if !sc.stop.requested {
+            sc.stop.press_ms = sc.stop.press_ms.saturating_add(dt_ms)
+            if sc.stop.press_ms >= STOP_SLAM_MS { sc.stop.requested = true }
+        }
+        return
+    }
+    sc.elapsed_ms = sc.elapsed_ms.saturating_add(dt_ms)
+    if !no_anim { sc.anim_ms = sc.anim_ms.saturating_add(dt_ms) }
+    if !sc.stop.revealed && sc.stop_ready() {
+        sc.stop.revealed = true
+        sc.stop.lift_ms = if no_anim { STOP_LIFT_MS } else { 0 }
+    } else if sc.stop.revealed && sc.stop.lift_ms < STOP_LIFT_MS {
+        sc.stop.lift_ms = std.num.min(STOP_LIFT_MS, sc.stop.lift_ms.saturating_add(dt_ms))
+    }
+}

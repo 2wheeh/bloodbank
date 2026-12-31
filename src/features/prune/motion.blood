@@ -1,0 +1,28 @@
+namespace bloodbank.features.prune
+
+@derive(Copy)
+pub struct BagMotion {
+    energy: f64 = 0.0,
+    wave_phase: f64 = 0.0,
+    drip_phase: f64 = 0.0,
+}
+
+pub fn BagMotion.reset(mut m: BagMotion) {
+    m.energy = 0.0
+    m.wave_phase = 0.0
+    m.drip_phase = 0.0
+}
+
+pub fn BagMotion.settle(mut m: BagMotion) {
+    m.energy = 0.0
+}
+
+pub fn BagMotion.step(mut m: BagMotion, active: u64, dt: f64, no_anim: bool) {
+    if no_anim || active == 0 { m.energy = 0.0; return }
+    let workers = std.num.min(active, 3u64).to_f64()
+    m.energy += (workers - m.energy) * (1.0 - std.f64.exp(-dt * 8.0))
+    let wave = m.wave_phase + dt * m.energy * 0.45
+    let drip = m.drip_phase + dt * m.energy * 1.05
+    m.wave_phase = wave - std.f64.floor(wave)
+    m.drip_phase = drip - std.f64.floor(drip)
+}
