@@ -1,7 +1,7 @@
 namespace bloodbank.pages.live
 
 @derive(Copy, Eq)
-enum StopTier { Full, Medium, Compact, Pill }
+enum StopTier { Large, Full, Medium, Compact, Pill }
 
 @derive(Copy)
 struct StopGeom {
@@ -20,6 +20,22 @@ struct StopGeom {
 fn stop_geom_for(l: Layout, kitty: bool) -> StopGeom {
     let panel_bottom = 3u16 + l.body - 1u16
     if kitty {
+        if l.width >= 118 && l.body >= 40 {
+            let reserve = (31u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Large, x: 1u16 + l.width - 31u16, y: panel_bottom + 1u16 - 13u16,
+                w: 31, h: 13, hw_y: panel_bottom - 8u16, callout_x: 18, callout_w: 13,
+                can_bob: true, footer_reserve: reserve,
+            }
+        }
+        if l.width >= 88 && l.body >= 32 {
+            let reserve = (26u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Full, x: 1u16 + l.width - 26u16, y: panel_bottom + 1u16 - 11u16,
+                w: 26, h: 11, hw_y: panel_bottom - 7u16, callout_x: 15, callout_w: 11,
+                can_bob: true, footer_reserve: reserve,
+            }
+        }
         if l.width >= 56 && l.body >= 22 {
             let reserve = (22u16 - l.pad_x.to_u16()).to_u8()
             return StopGeom {
@@ -45,6 +61,14 @@ fn stop_geom_for(l: Layout, kitty: bool) -> StopGeom {
             }
         }
     } else {
+        if l.width >= 110 && l.body >= 38 {
+            let reserve = (40u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Large, x: 1u16 + l.width - 40u16, y: panel_bottom + 1u16 - 16u16,
+                w: 40, h: 16, hw_y: panel_bottom - 11u16, callout_x: 24, callout_w: 16,
+                can_bob: true, footer_reserve: reserve,
+            }
+        }
         if l.width >= 60 && l.body >= 24 {
             let can_bob = l.count >= 18
             let h = if can_bob { 13u16 } else { 12u16 }
@@ -93,6 +117,10 @@ fn stop_hit_for(l: Layout, kitty: bool, col: u32, row: u32) -> bool {
     let gw = g.w.to_u64()
     let gh = g.h.to_u64()
     if x < gx || x >= gx + gw || y < gy || y >= gy + gh { return false }
+    if g.tier == .Large {
+        let split = if kitty { (g.hw_y + 2u16).to_u64() } else { (g.hw_y + 4u16).to_u64() }
+        return y >= split || (x >= gx + g.callout_x.to_u64() && y >= gy)
+    }
     if g.tier == .Full {
         let split = if kitty { (g.hw_y + 2u16).to_u64() } else { (g.hw_y + 3u16).to_u64() }
         return y >= split || (x >= gx + g.callout_x.to_u64() && y >= gy)
@@ -763,6 +791,238 @@ priv fn draw_pill(s: bloodbank.features.prune.State, a: ui.tokens.Area, mut g: t
     }
 }
 
+priv fn draw_large_visor(mut p: Patch, x0: i64, vw: i64, hinge_top: i64, hinge_bottom: i64, scale: f64) {
+    let step = p.step.to_i64()
+    let tab_w = 10i64
+    let tab_x = x0 + (vw - tab_w) / 2
+    if scale >= -0.1 && scale <= 0.12 {
+        p.fill(x0, hinge_top - 1, vw, 2, VISOR_RIM)
+        p.fill(tab_x, hinge_top - 1, tab_w, 1, AMBER_RGB)
+        return
+    }
+    let full_h = step * 4
+    if scale >= 0.95 {
+        let top = hinge_top - full_h
+        // Row 0: pure dark air above the amber pull tab.
+        let tab_h = step / 2
+        p.fill(tab_x, top + step - tab_h, tab_w, tab_h, AMBER_RGB)
+        // Row 1: chamfered silver top visor rim + upper smoke-blue glass.
+        let r1 = top + step
+        p.fill(x0 + 1, r1 + 1, 1, step - 1, STEEL_SILVER)
+        p.fill(x0 + vw - 2, r1 + 1, 1, step - 1, STEEL_SILVER)
+        p.fill(x0 + 2, r1, vw - 4, 1, STEEL_SILVER)
+        p.fill(x0 + 2, r1 + 1, vw - 4, step - 1, VISOR_GLASS)
+        // Rows 2..3: silver side rails + pure 2-color glass with crisp '/' glare streaks.
+        let gy0 = hinge_top - step * 2
+        let gh = step * 2
+        p.fill(x0 + 1, gy0, 1, gh, STEEL_SILVER)
+        p.fill(x0 + vw - 2, gy0, 1, gh, STEEL_SILVER)
+        let gx0 = x0 + 2
+        let gw = vw - 4
+        p.fill(gx0, gy0, gw, gh, VISOR_GLASS)
+        for dy in 0i64..gh {
+            for dx in 0i64..gw {
+                let d = dx + dy
+                let s1 = d >= 4 && d <= 6
+                let s2 = d >= 11 && d <= 12
+                let s3 = d >= 20 && d <= 22
+                if s1 || s2 || s3 { p.fill(gx0 + dx, gy0 + dy, 1, 1, VISOR_GLARE) }
+            }
+        }
+        return
+    }
+    if scale > 0.0 {
+        let span = std.num.max(2i64, std.f64.round(full_h.to_f64() * scale).to_i64())
+        let y0 = hinge_top - span
+        p.fill(x0 + 1, y0, vw - 2, span, STEEL_SILVER)
+        if span >= 3 {
+            let gh = span - 2
+            p.fill(x0 + 2, y0 + 1, vw - 4, gh, VISOR_GLASS)
+            for dy in 0i64..gh {
+                let gx = x0 + 5 + gh - 1 - dy
+                if gx + 2 <= x0 + vw - 2 { p.fill(gx, y0 + 1 + dy, 2, 1, VISOR_GLARE) }
+            }
+        }
+        p.fill(tab_x, y0, tab_w, std.num.max(1i64, std.num.min(2i64, span - 1)), AMBER_RGB)
+        return
+    }
+    let full_down = step * 5
+    let span = std.num.max(2i64, std.f64.round(full_down.to_f64() * std.f64.abs(scale) / 1.24).to_i64())
+    let y1 = std.num.min(p.h.to_i64() - step, hinge_bottom + span)
+    let h = y1 - hinge_bottom
+    if h <= 0 { return }
+    p.fill(x0 + 1, hinge_bottom, vw - 2, h, STEEL_SILVER)
+    if h >= 3 {
+        let gh = h - 2
+        p.fill(x0 + 2, hinge_bottom + 1, vw - 4, gh, VISOR_GLASS)
+        for dy in 0i64..gh {
+            let sx = x0 + 5 + (gh - 1 - dy)
+            if sx + 2 <= x0 + vw - 2 { p.fill(sx, hinge_bottom + 1 + dy, 2, 1, VISOR_GLARE) }
+        }
+    }
+    p.fill(tab_x, y1 - 1, tab_w, 1, AMBER_RGB)
+}
+
+priv fn draw_large_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg: StopGeom,
+                           mut g: terminal.Grid, mono: bool) {
+    let step = if g.glyphs == .Octant { 4u64 } else { 2u64 }
+    let st = step.to_i64()
+    let p = Patch.new(40, 12, step)
+    let bg = bloodbank.shared.ui.BG_RGB
+    let cap = lamp_color(s)
+    let cap_top = blend(cap, CAP_TOP, 60)
+    let half = st / 2
+
+    // Row 4 left (cols 0..23): thin chamfered silver top rim leading into hinge.
+    p.fill(1, st * 5 - 1, 1, 1, STEEL_SILVER)
+    if st == 4 { p.fill(1, st * 5 - 2, 1, 1, STEEL_SILVER) }
+    p.fill(2, st * 5 - 1, 46, 1, STEEL_SILVER)
+
+    // Left outer bevel (rows 5..10, col 0) and bottom-left chamfer (row 11, col 0).
+    p.fill(0, st * 5, 1, st * 6, STEEL_SILVER)
+    p.fill(1, st * 5, 1, st * 6, STEEL_BODY)
+    p.fill(1, st * 11, 1, st - 1, STEEL_BODY)
+
+    // Row 5 left (cols 1..24): corner rivet + sleek half-height hazard stripe + steel pillar top.
+    p.fill(2, st * 5, 2, st, STEEL_BODY)
+    p.fill(2, st * 5, if st == 4 { 1 } else { 2 }, half, STEEL_SILVER)
+    draw_hazard_row(mut p, 4, 40, st * 5, st)
+    p.fill(44, st * 5, 1, st, STEEL_INK)
+    p.fill(45, st * 5, 5, st, STEEL_BODY)
+
+    // Rows 6..9 left (cols 1..22): recessed BG_RGB nameplate screen; cols 23..24: steel pillar.
+    p.fill(2, st * 6, 44, st * 4, bg)
+    p.fill(46, st * 6, 1, st * 4, STEEL_INK)
+    p.fill(47, st * 6, 3, st * 4, STEEL_BODY)
+
+    // Row 10 left (cols 1..22): lower border + steel body; cols 23..24: steel pillar.
+    p.fill(2, st * 10, 44, 1, PLATE_BORDER)
+    p.fill(2, st * 10 + 1, 44, st - 1, STEEL_BODY)
+    p.fill(46, st * 10, 4, st, STEEL_BODY)
+
+    // Right socket frame (rows 5..10, col 25 left & col 38 right) + outer bevel (col 39).
+    p.fill(50, st * 5, 1, st * 6, STEEL_SILVER)
+    p.fill(51, st * 5, 1, st * 6, STEEL_INK)
+    p.fill(76, st * 5, 1, st * 6, STEEL_INK)
+    p.fill(77, st * 5, 1, st * 6, STEEL_SILVER)
+    p.fill(78, st * 5, 1, st * 6, STEEL_BODY)
+    p.fill(79, st * 5, 1, st * 6, STEEL_SILVER)
+
+    // Row 5 socket (cols 26..37): deep black well top + chamfered crimson cap top.
+    p.fill(52, st * 5, 24, st, STEEL_INK)
+    if !s.stop_pressed {
+        p.fill(53, st * 5 + half, 22, st - half, cap_top)
+    }
+
+    // Rows 6..9 button body (cols 26..37): 3D crimson cap strictly <= 2 colors/cell.
+    p.fill(52, st * 6, 2, st * 4, cap_top)
+    p.fill(54, st * 6, 20, st * 4, cap)
+    p.fill(74, st * 6, 2, st * 4, CAP_SHADE)
+
+    // Proportional square white '+' cross kept strictly inside Rows 6..9 even when slammed.
+    if step == 4 {
+        let dy = if s.stop_pressed { 2i64 } else { 0i64 }
+        p.fill(62, st * 6 + 3 + dy, 4, 10, 0xffffff)
+        p.fill(59, st * 6 + 6 + dy, 10, 4, 0xffffff)
+    } else {
+        let dy = if s.stop_pressed { 1i64 } else { 0i64 }
+        p.fill(62, st * 6 + 1 + dy, 4, 5, 0xffffff)
+        p.fill(59, st * 6 + 3 + dy, 10, 2, 0xffffff)
+    }
+
+    // Row 10 socket (cols 26..37): chamfered dark red cap bottom + deep black well floor.
+    p.fill(52, st * 10, 24, st, STEEL_INK)
+    p.fill(53, st * 10, 22, half, CAP_SHADE)
+
+    // Row 11 chassis bottom (cols 1..39): beveled steel + corner rivets + socket bottom lip.
+    p.fill(2, st * 11, 2, st, STEEL_BODY)
+    p.fill(2, st * 11, if st == 4 { 1 } else { 2 }, half, STEEL_SILVER)
+    p.fill(4, st * 11, 46, st - 1, STEEL_BODY)
+    p.fill(4, st * 12 - 1, 46, 1, STEEL_SHADOW)
+    p.fill(50, st * 11, 26, 1, STEEL_SILVER)
+    p.fill(50, st * 11 + 1, 26, st - 1, STEEL_BODY)
+    p.fill(76, st * 11, 2, st, STEEL_BODY)
+    p.fill(76, st * 11, if st == 4 { 1 } else { 2 }, half, STEEL_SILVER)
+    p.fill(78, st * 11, 1, st - 1, STEEL_BODY)
+
+    // Fixed 3-knuckle mechanical hinge at Row 4 + tall 4-row smoke-blue visor.
+    p.fill(49, st * 4, 30, st, STEEL_INK)
+    let kh = std.num.max(1i64, st - 1)
+    for kx in [53i64, 61, 69] {
+        p.fill(kx, st * 4, 6, kh, STEEL_SILVER)
+    }
+    draw_large_visor(mut p, 48, 32, st * 4, st * 5, lift_scale(s))
+
+    p.blit(gx, sg.hw_y.to_u64(), mut g, mono)
+    put_nameplate(mut g, gx + 1, 22, sg.hw_y.to_u64() + 7, sg.hw_y.to_u64() + 8, mono)
+    let _ = gy
+    paint_callout(s, gx + sg.callout_x.to_u64(), sg.hw_y.to_u64().saturating_sub(3), sg.callout_w.to_u64(), 3, sg.can_bob, mut g, mono)
+}
+
+priv fn draw_large_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg: StopGeom,
+                         mut g: terminal.Grid, mono: bool) {
+    let bg = bloodbank.shared.ui.BG_RGB
+    let steel = terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { STEEL_SILVER }), terminal.hex_color(bg))
+    let edge = terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { STEEL_EDGE }), terminal.hex_color(bg))
+    let amber = terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { AMBER_RGB }), terminal.hex_color(bg))
+    let cap_bg = if mono { 0xe6edf3u32 } else { lamp_color(s) }
+    let cap_fg = if mono { bg } else { 0xffffffu32 }
+    let cap_style = terminal.style_fg_bg(terminal.hex_color(cap_fg), terminal.hex_color(cap_bg))
+    cap_style.attr = terminal.ATTR_BOLD
+    let visor_closed = !s.no_anim && s.stop_revealed && s.stop_lift_ms < 130
+    let scale = lift_scale(s)
+    let hw_y = sg.hw_y.to_u64()
+    if visor_closed {
+        let _ = terminal.put_str(mut g, gx + 24, hw_y + 3, "================", edge)
+    } else if scale >= 0.4 {
+        let _ = terminal.put_str(mut g, gx + 24, hw_y, "+----======----+", steel)
+        let _ = terminal.put_str(mut g, gx + 24, hw_y + 1, "|// // // // //|", edge)
+        let _ = terminal.put_str(mut g, gx + 24, hw_y + 2, "|/ // // // // |", edge)
+        let _ = terminal.put_str(mut g, gx + 24, hw_y + 3, "| // // // // /|", edge)
+    } else {
+        let _ = terminal.put_str(mut g, gx + 24, hw_y + 3, "[==============]", amber)
+    }
+    let _ = terminal.put_str(mut g, gx, hw_y + 4, "+----------------------+", steel)
+    let _ = terminal.put_str(mut g, gx + 24, hw_y + 4, if visor_closed { "|==============|" } else if scale >= 0.4 { "|==[==][==][==]|" } else { "[==============]" }, if visor_closed { edge } else { steel })
+    let _ = terminal.put_str(mut g, gx, hw_y + 5, "| ", steel)
+    let _ = terminal.put_str(mut g, gx + 2, hw_y + 5, "/=/=/=/=/=/=/=/=/=/=", amber)
+    let _ = terminal.put_str(mut g, gx + 22, hw_y + 5, " |", steel)
+    let _ = terminal.put_str(mut g, gx + 24, hw_y + 5, "|", steel)
+    let _ = terminal.put_str(mut g, gx + 25, hw_y + 5, if visor_closed { "//////////////" } else if s.stop_pressed { "              " } else { "  __________  " }, if visor_closed { edge } else { cap_style })
+    let _ = terminal.put_str(mut g, gx + 39, hw_y + 5, "|", steel)
+    for dy in 6u64..10 {
+        let _ = terminal.put_str(mut g, gx, hw_y + dy, "|", steel)
+        let _ = terminal.put_str(mut g, gx + 23, hw_y + dy, "||", steel)
+        let body = if visor_closed { "//////////////" }
+            else if dy == 6 { if s.stop_pressed { "  |        |  " } else { "  |   ++   |  " } }
+            else if dy == 7 { if s.stop_pressed { "  |   ++   |  " } else { "  | [++++] |  " } }
+            else if dy == 8 { if s.stop_pressed { "  | [++++] |  " } else { "  |   ++   |  " } }
+            else { if s.stop_pressed { "  |___++___|  " } else { "  |________|  " } }
+        let _ = terminal.put_str(mut g, gx + 25, hw_y + dy, body, if visor_closed { edge } else { cap_style })
+        let _ = terminal.put_str(mut g, gx + 39, hw_y + dy, "|", steel)
+    }
+    put_centered(mut g, gx + 1, 22, hw_y + 7, "EMERGENCY", if mono { 0xe6edf3 } else { PLATE_TEXT }, bg, true, mono)
+    let _ = terminal.put_str(mut g, gx + 6, hw_y + 8, "- ", edge)
+    let _ = terminal.put_str(mut g, gx + 8, hw_y + 8, "[Enter]", terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { KEY_TEXT }), terminal.hex_color(bg)))
+    let _ = terminal.put_str(mut g, gx + 15, hw_y + 8, " -", edge)
+    let _ = terminal.put_str(mut g, gx, hw_y + 10, "+----------------------+", steel)
+    let _ = terminal.put_str(mut g, gx + 24, hw_y + 10, if visor_closed { "|______________|" } else { "+--------------+" }, steel)
+    let _ = terminal.put_str(mut g, gx, hw_y + 11, "+--------------------------------------+", steel)
+    let _ = gy
+    paint_callout(s, gx + 24, sg.hw_y.to_u64().saturating_sub(3), 16, 3, sg.can_bob, mut g, mono)
+}
+
+priv fn restore_panel_border(gx: u64, gy: u64, sg: StopGeom, mut g: terminal.Grid, mono: bool) {
+    let border_x = gx + sg.w.to_u64() - 1
+    let border_end = sg.hw_y.to_u64()
+    let ch = if g.glyphs == .Ascii { std.text.Char('|') } else { std.text.Char('│') }
+    let fg = if mono { 0xe6edf3u32 } else { 0x344958u32 }
+    let style = terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bloodbank.shared.ui.BG_RGB))
+    for row in gy..border_end {
+        terminal.put_char(mut g, border_x, row, ch, style)
+    }
+}
+
 fn stop_switch(s: bloodbank.features.prune.State, l: Layout, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
     let sg = stop_geom_for(l, s.kitty_graphics)
     if sg.tier == .Pill {
@@ -772,12 +1032,16 @@ fn stop_switch(s: bloodbank.features.prune.State, l: Layout, a: ui.tokens.Area, 
     if s.kitty_graphics { return }
     let gx = a.x.to_u64()
     let gy = a.y.to_u64()
+    restore_panel_border(gx, gy, sg, mut g, mono)
     if sg.tier == .Compact {
         draw_compact(s, gx, gy, sg.hw_y.to_u64(), mut g, mono)
         return
     }
     if g.glyphs == .Ascii {
-        draw_full_ascii(s, gx, gy, sg, mut g, mono)
+        if sg.tier == .Large { draw_large_ascii(s, gx, gy, sg, mut g, mono) }
+        else { draw_full_ascii(s, gx, gy, sg, mut g, mono) }
+    } else if sg.tier == .Large {
+        draw_large_subcell(s, gx, gy, sg, mut g, mono)
     } else if sg.tier == .Full {
         draw_full_subcell(s, gx, gy, sg, mut g, mono)
     } else {

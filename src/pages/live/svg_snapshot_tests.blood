@@ -16,7 +16,7 @@ priv fn snapshot_repo_root() -> str needs { std.sys.Fs, std.test.Asserts } fails
     ""
 }
 
-priv fn assert_svg_snapshot(name: str, g: terminal.Grid) needs {
+priv fn assert_svg_text(name: str, got: str) needs {
     std.sys.Fs, std.sys.Env, std.test.Asserts,
 } fails { std.sys.IoError, std.Malformed } {
     let root = snapshot_repo_root()?
@@ -24,7 +24,6 @@ priv fn assert_svg_snapshot(name: str, g: terminal.Grid) needs {
     let flavor = std.path.host_flavor()
     let dir = std.path.join_in(flavor, root, "tests/snapshots/tui")
     let path = std.path.join_in(flavor, dir, "$name.svg")
-    let got = grid_to_svg(g)
     if std.sys.Env.var("UPDATE_SNAPSHOTS") == .Some("1") {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.write_text(path, got)?
@@ -42,6 +41,35 @@ priv fn assert_svg_snapshot(name: str, g: terminal.Grid) needs {
         }
         std.test.fail_msg("snapshot mismatch: $path\n$diff\nRun UPDATE_SNAPSHOTS=1 blood test --guard=underflow to update.")
     }
+}
+
+priv fn assert_svg_snapshot(name: str, g: terminal.Grid) needs {
+    std.sys.Fs, std.sys.Env, std.test.Asserts,
+} fails { std.sys.IoError, std.Malformed } {
+    assert_svg_text(name, grid_to_svg(g))?
+}
+
+priv fn assert_kitty_svg_snapshot(name: str, a: tui.TestApp<bloodbank.features.prune.Msg>, s: bloodbank.features.prune.State) needs {
+    std.sys.Fs, std.sys.Env, std.test.Asserts,
+} fails { std.sys.IoError, std.Malformed } {
+    let cell_w = 10u32
+    let cell_h = 20u32
+    let l = layout(a.rt.cols, a.rt.rows, a.rt.grid.glyphs == .Ascii)
+    let totals = s.totals()
+    let layers = Vec.new<KittyLayer>()
+    let drop_area = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("drop"))
+    if drop_kitty_key(s, drop_area, cell_w, cell_h) is .Some(dk) {
+        layers.push(KittyLayer { x: dk.x, y: dk.y, w: dk.w, h: dk.h, canvas: render_drop_rgba(dk) })
+    }
+    let bag_area = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag"))
+    if bag_kitty_key(s, totals, bag_area, cell_w, cell_h) is .Some(bk) {
+        layers.push(KittyLayer { x: bk.x, y: bk.y, w: bk.w, h: bk.h, canvas: render_bag_rgba(bk) })
+    }
+    if stop_kitty_key(s, l, cell_w, cell_h).is_some() {
+        let sg = stop_geom_for(l, true)
+        layers.push(KittyLayer { x: sg.x, y: sg.y, w: sg.w, h: sg.h, canvas: render_stop_rgba(s, sg, cell_w, cell_h) })
+    }
+    assert_svg_text(name, grid_to_svg_kitty(a.rt.grid, layers))?
 }
 
 test "tui svg snapshot demo-112x32-octant-active" {
@@ -126,6 +154,21 @@ test "tui svg snapshot scan-112x32-stop" {
     }
 }
 
+test "tui svg snapshot scan-112x32-stop-block" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        a.rt.grid.glyphs = .Block
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 500)
+        advance(mut a, mut s, 500)
+        assert s.stop_visible() && s.stop_lift_ms == 300 && a.contains("EMERGENCY") && a.contains("READY")
+        assert_svg_snapshot("scan-112x32-stop-block", a.rt.grid)?
+    }
+}
+
 test "tui svg snapshot demo-180x50-octant-active" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
@@ -135,6 +178,19 @@ test "tui svg snapshot demo-180x50-octant-active" {
         let l = layout(180, 50, false)
         assert l.panel == 44 && l.bag_height == 22 && s.totals().active == 1 && s.energy == 1.0
         assert_svg_snapshot("demo-180x50-octant-active", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot demo-180x50-block" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+        a.rt.grid.glyphs = .Block
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        let l = layout(180, 50, false)
+        assert l.panel == 44 && l.bag_height == 22 && s.totals().active == 1 && s.energy == 1.0
+        assert_svg_snapshot("demo-180x50-block", a.rt.grid)?
     }
 }
 
@@ -150,5 +206,62 @@ test "tui svg snapshot scan-180x50-stop" {
         let l = layout(180, 50, false)
         assert l.panel == 44 && l.bag_height == 22 && s.stop_visible() && s.stop_lift_ms == 300
         assert_svg_snapshot("scan-180x50-stop", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot scan-180x50-stop-block" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+        a.rt.grid.glyphs = .Block
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 500)
+        advance(mut a, mut s, 500)
+        let l = layout(180, 50, false)
+        assert l.panel == 44 && l.bag_height == 22 && s.stop_visible() && s.stop_lift_ms == 300
+        assert_svg_snapshot("scan-180x50-stop-block", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot demo-112x32-kitty-active" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        let s = bloodbank.features.prune.demo(.{})
+        s.kitty_graphics = true
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        assert s.totals().active == 1 && s.energy == 1.0
+        assert_kitty_svg_snapshot("demo-112x32-kitty-active", a, s)?
+    }
+}
+
+test "tui svg snapshot scan-112x32-stop-kitty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 500)
+        advance(mut a, mut s, 500)
+        assert s.stop_visible() && s.stop_lift_ms == 300
+        assert_kitty_svg_snapshot("scan-112x32-stop-kitty", a, s)?
+    }
+}
+
+test "tui svg snapshot scan-180x50-stop-kitty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 500)
+        advance(mut a, mut s, 500)
+        let l = layout(180, 50, false)
+        assert l.panel == 44 && l.bag_height == 22 && s.stop_visible() && s.stop_lift_ms == 300
+        assert_kitty_svg_snapshot("scan-180x50-stop-kitty", a, s)?
     }
 }

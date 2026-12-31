@@ -564,7 +564,112 @@ priv fn svg_emit_text(mut out: std.bytes.Bytes, col: u64, row: u64, cols: u64, f
     out.push_str("</text>\n")
 }
 
+priv struct KittyLayer {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    canvas: bloodbank.shared.ui.RgbaCanvas,
+}
+
+priv fn svg_rgba_key(c: bloodbank.shared.ui.RgbaCanvas, x: u64, y: u64) -> u32 {
+    let i = (y * c.w + x) * 4
+    let a = c.pixels[i + 3]
+    if a == 0 { return 0 }
+    (a.to_u32() << 24)
+        | (c.pixels[i].to_u32() << 16)
+        | (c.pixels[i + 1].to_u32() << 8)
+        | c.pixels[i + 2].to_u32()
+}
+
+priv fn svg_push_opacity(mut out: std.bytes.Bytes, alpha: u8) {
+    let pct = (alpha.to_u64() * 100 + 127) / 255
+    if pct >= 100 { return }
+    out.push_str(" fill-opacity=\"0.")
+    if pct < 10 { out.push_byte('0') }
+    out.push_u64(pct)
+    out.push_byte('"')
+}
+
+priv fn svg_emit_kitty_layer(mut out: std.bytes.Bytes, layer: KittyLayer) {
+    let c = layer.canvas
+    if c.w == 0 || c.h == 0 || layer.w == 0 || layer.h == 0 { return }
+    let w = c.w
+    let h = c.h
+    let visited = Vec.filled(w * h, 0u8)
+    let keys = Vec.new<u32>()
+    let paths = Vec.new<std.bytes.Bytes>()
+    for y in 0..h {
+        for x in 0..w {
+            if visited[y * w + x] != 0 { continue }
+            let key = svg_rgba_key(c, x, y)
+            if key == 0 { continue }
+            let rw = 1u64
+            while x + rw < w && visited[y * w + x + rw] == 0 && svg_rgba_key(c, x + rw, y) == key {
+                rw += 1
+            }
+            let rh = 1u64
+            while y + rh < h {
+                let ok = true
+                for dx in 0..rw {
+                    if visited[(y + rh) * w + x + dx] != 0 || svg_rgba_key(c, x + dx, y + rh) != key {
+                        ok = false
+                        break
+                    }
+                }
+                if !ok { break }
+                rh += 1
+            }
+            for dy in 0..rh {
+                let base = (y + dy) * w + x
+                for dx in 0..rw { visited[base + dx] = 1 }
+            }
+            let idx = keys.len()
+            for i in 0..keys.len() {
+                if keys[i] == key { idx = i; break }
+            }
+            if idx == keys.len() {
+                keys.push(key)
+                paths.push(std.bytes.Bytes.new())
+            }
+            svg_push_rect_path(mut paths[idx], x, y, rw, rh)
+        }
+    }
+    if keys.is_empty() { return }
+    out.push_str("<svg x=\"")
+    out.push_u64(layer.x.to_u64() * SVG_CELL_W)
+    out.push_str("\" y=\"")
+    out.push_u64(layer.y.to_u64() * SVG_CELL_H)
+    out.push_str("\" width=\"")
+    out.push_u64(layer.w.to_u64() * SVG_CELL_W)
+    out.push_str("\" height=\"")
+    out.push_u64(layer.h.to_u64() * SVG_CELL_H)
+    out.push_str("\" viewBox=\"0 0 ")
+    out.push_u64(w)
+    out.push_byte(' ')
+    out.push_u64(h)
+    out.push_str("\" shape-rendering=\"crispEdges\">\n")
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let alpha = ((key >> 24) & 0xff).to_u8()
+        let rgb = key & 0xffffffu32
+        out.push_str("<path fill=\"")
+        svg_push_hex(mut out, rgb)
+        out.push_byte('"')
+        if alpha < 255 { svg_push_opacity(mut out, alpha) }
+        out.push_str(" d=\"")
+        out.push_bytes(paths[i].view_of())
+        out.push_str("\"/>\n")
+    }
+    out.push_str("</svg>\n")
+}
+
 priv fn grid_to_svg(g: terminal.Grid) -> str {
+    let empty: Vec<KittyLayer> = []
+    grid_to_svg_kitty(g, empty)
+}
+
+priv fn grid_to_svg_kitty(g: terminal.Grid, layers: Vec<KittyLayer>) -> str {
     let width = g.cols * SVG_CELL_W
     let height = g.rows * SVG_CELL_H
     let out = std.bytes.Bytes.new()
@@ -807,7 +912,11 @@ priv fn grid_to_svg(g: terminal.Grid) -> str {
                 std.bytes.Bytes.into_str_lossy(std.mem.replace(mut run_text, std.bytes.Bytes.new())))
         }
     }
-    out.push_str("</g>\n</svg>\n")
+    out.push_str("</g>\n")
+    for i in 0..layers.len() {
+        svg_emit_kitty_layer(mut out, layers[i])
+    }
+    out.push_str("</svg>\n")
     std.bytes.Bytes.into_str_lossy(move out)
 }
 

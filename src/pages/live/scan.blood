@@ -1,14 +1,33 @@
 namespace bloodbank.pages.live
 
+fn scan_trace_size(l: Layout) -> (u16, u16) {
+    if l.width >= 118 && l.count >= 32 { (68u16, 10u16) }
+    else if l.width >= 88 && l.count >= 24 { (56u16, 8u16) }
+    else { (42u16, 6u16) }
+}
+
 // Each cell carries eight row-major dots and the brightest ink touching it.
 priv struct Trace {
-    dots: [u8; 252] = [0; 252],
-    inks: [u8; 252] = [0; 252],
+    cols: u64,
+    rows: u64,
+    dots: Vec<u8>,
+    inks: Vec<u8>,
+}
+
+priv fn Trace.new(cols: u64, rows: u64) -> Trace {
+    Trace {
+        cols,
+        rows,
+        dots: Vec.filled(cols * rows, 0u8),
+        inks: Vec.filled(cols * rows, 0u8),
+    }
 }
 
 priv fn Trace.dot(mut p: Trace, x: i64, y: i64, ink: u8) {
-    if x < 0 || x >= 84 || y < 0 || y >= 24 { return }
-    let i = (y / 4 * 42 + x / 2).to_u64()
+    let w = (p.cols * 2).to_i64()
+    let h = (p.rows * 4).to_i64()
+    if x < 0 || x >= w || y < 0 || y >= h { return }
+    let i = ((y / 4) * p.cols.to_i64() + x / 2).to_u64()
     p.dots[i] = p.dots[i] | (1u8 << (y % 4 * 2 + x % 2).to_u8())
     p.inks[i] = std.num.max(p.inks[i], ink)
 }
@@ -23,24 +42,33 @@ priv fn Trace.line(mut p: Trace, x: i64, y: i64, u: i64, v: i64, ink: u8) {
 }
 
 priv fn Trace.pulse(mut p: Trace, t: f64) {
-    let head = (std.f64.floor(t * 32.0).to_i64() + 46) % 84
+    let dot_w = (p.cols * 2).to_i64()
+    let dot_h = (p.rows * 4).to_i64()
+    let head = (std.f64.floor(t * 32.0 * dot_w.to_f64() / 84.0).to_i64() + (46 * dot_w + 42) / 84) % dot_w
+    let bot_tick = dot_h - 2
     for i in 0i64..21 {
-        let x = 2 + 4*i
-        p.dot(x, 22, 0)
+        let x = 2 + (i * (dot_w - 4) + 10) / 20
+        p.dot(x, bot_tick, 0)
         p.dot(x, 2, 0)
-        if i % 4 == 0 { p.dot(x, 21, 1); p.dot(x, 3, 1) }
+        if i % 4 == 0 { p.dot(x, bot_tick - 1, 1); p.dot(x, 3, 1) }
     }
     let points = [(0i64,13i64), (11,13), (15,10), (17,10), (21,13), (28,13), (31,16),
                   (35,2), (39,20), (42,13), (49,13), (54,8), (57,8), (63,13), (72,13),
                   (75,11), (78,13), (83,13)]
     for i in 1..points.len {
-        let (a,b) = points[i-1]
-        let (u,v) = points[i]
+        let (pa, pb) = points[i-1]
+        let (pu, pv) = points[i]
+        let a = (pa * (dot_w - 1) + 41) / 83
+        let b = (pb * (dot_h - 1) + 11) / 23
+        let u = (pu * (dot_w - 1) + 41) / 83
+        let v = (pv * (dot_h - 1) + 11) / 23
+        if u <= a { continue }
         let y = b
         for x in a+1..u+1 {
             let next = std.f64.round(b.to_f64() + ((v-b)*(x-a)).to_f64() / (u-a).to_f64()).to_i64()
-            let d = (head-x+84) % 84
-            let ink = if d < 2 { 6u8 } else if d < 6 { 5u8 } else if d < 32 { 4u8 } else if d < 54 { 3u8 } else { 2u8 }
+            let d = (head - x + dot_w) % dot_w
+            let dn = d * 84 / dot_w
+            let ink = if dn < 2 { 6u8 } else if dn < 6 { 5u8 } else if dn < 32 { 4u8 } else if dn < 54 { 3u8 } else { 2u8 }
             p.line(x-1, y, x, next, ink)
             if d == 0 { p.dot(x, next-1, 6); p.dot(x, next+1, 6) }
             y = next
@@ -50,13 +78,15 @@ priv fn Trace.pulse(mut p: Trace, t: f64) {
 
 fn trace(s: bloodbank.features.prune.State, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
     let colors = [0x314858u32, 0x455f70, 0x86394d, 0xcd405c, 0xff4564, 0xff8b96, 0xe6edf3]
-    let p = Trace {}
+    let cols = std.num.max(42u64, a.w.to_u64())
+    let rows = std.num.max(6u64, a.h.to_u64())
+    let p = Trace.new(cols, rows)
     let t = if s.no_anim { 0.0 } else { s.scan_ms.to_f64()/1000.0 }
     p.pulse(t)
-    let offset = 42u64.saturating_sub(a.w.to_u64()) / 2
-    for y in 0..std.num.min(6u64, a.h.to_u64()) {
-        for x in 0..std.num.min(42u64, a.w.to_u64()) {
-            let i = y*42 + x + offset
+    let offset = cols.saturating_sub(a.w.to_u64()) / 2
+    for y in 0..std.num.min(rows, a.h.to_u64()) {
+        for x in 0..std.num.min(cols, a.w.to_u64()) {
+            let i = y*cols + x + offset
             if p.dots[i] == 0 { continue }
             let ink = p.inks[i]
             let style = terminal.style_fg_bg(terminal.hex_color(colors[ink.to_u64()]), terminal.hex_color(bloodbank.shared.ui.BG_RGB))

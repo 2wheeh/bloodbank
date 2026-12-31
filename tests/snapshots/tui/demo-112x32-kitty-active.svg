@@ -1,0 +1,320 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="896" height="512" viewBox="0 0 896 512">
+<rect width="896" height="512" fill="#0d151e"/>
+<g shape-rendering="crispEdges">
+<rect x="32" y="128" width="560" height="16" fill="#16383d"/>
+<path fill="#84e0e4" d="M625 18h6v12h-6zM633 18h6v12h-6z"/>
+<path fill="#22323e" d="M641 18h6v12h-6zM649 18h6v12h-6zM657 18h6v12h-6zM665 18h6v12h-6zM673 18h6v12h-6zM681 18h6v12h-6zM689 18h6v12h-6zM697 18h6v12h-6zM705 18h6v12h-6zM713 18h6v12h-6zM721 18h6v12h-6zM729 18h6v12h-6zM737 18h6v12h-6zM745 18h6v12h-6z"/>
+<path fill="#344958" d="M12 56h1v8h-1zM12 56h4v1h-4zM16 56h8v1h-8z"/>
+<path fill="#344958" d="M224 56h8v1h-8zM232 56h8v1h-8zM240 56h8v1h-8zM248 56h8v1h-8zM256 56h8v1h-8zM264 56h8v1h-8zM272 56h8v1h-8zM280 56h8v1h-8zM288 56h8v1h-8zM296 56h8v1h-8zM304 56h8v1h-8zM312 56h8v1h-8zM320 56h8v1h-8zM328 56h8v1h-8zM336 56h8v1h-8zM344 56h8v1h-8zM352 56h8v1h-8zM360 56h8v1h-8zM368 56h8v1h-8zM376 56h8v1h-8zM384 56h8v1h-8zM392 56h8v1h-8zM400 56h8v1h-8zM408 56h8v1h-8zM416 56h8v1h-8zM424 56h8v1h-8zM432 56h8v1h-8zM440 56h8v1h-8zM448 56h8v1h-8zM456 56h8v1h-8zM464 56h8v1h-8zM472 56h8v1h-8zM480 56h8v1h-8zM488 56h8v1h-8zM496 56h8v1h-8zM504 56h8v1h-8z"/>
+<path fill="#344958" d="M600 56h8v1h-8zM612 56h1v8h-1zM608 56h5v1h-5z"/>
+<path fill="#344958" d="M636 56h1v8h-1zM636 56h4v1h-4zM640 56h8v1h-8z"/>
+<path fill="#344958" d="M744 56h8v1h-8zM752 56h8v1h-8zM760 56h8v1h-8zM768 56h8v1h-8z"/>
+<path fill="#ff8795" d="M784 56h2v1h-2zM787 56h2v1h-2zM790 56h2v1h-2zM792 56h2v1h-2zM795 56h2v1h-2zM798 56h2v1h-2z"/>
+<path fill="#344958" d="M872 56h8v1h-8zM884 56h1v8h-1zM880 56h5v1h-5z"/>
+<path fill="#344958" d="M12 64h1v16h-1z"/>
+<path fill="#344958" d="M612 64h1v16h-1z"/>
+<path fill="#344958" d="M636 64h1v16h-1z"/>
+<path fill="#344958" d="M884 64h1v16h-1z"/>
+<path fill="#344958" d="M12 80h1v16h-1z"/>
+<path fill="#344958" d="M612 80h1v16h-1z"/>
+<path fill="#344958" d="M636 80h1v16h-1z"/>
+<path fill="#344958" d="M884 80h1v16h-1z"/>
+<path fill="#344958" d="M12 96h1v16h-1z"/>
+<path fill="#344958" d="M612 96h1v16h-1z"/>
+<path fill="#344958" d="M636 96h1v16h-1z"/>
+<path fill="#344958" d="M884 96h1v16h-1z"/>
+<path fill="#344958" d="M12 112h1v16h-1z"/>
+<path fill="#344958" d="M612 112h1v16h-1z"/>
+<path fill="#344958" d="M636 112h1v16h-1z"/>
+<path fill="#344958" d="M884 112h1v16h-1z"/>
+<path fill="#344958" d="M12 128h1v16h-1z"/>
+<path fill="#344958" d="M612 128h1v16h-1z"/>
+<path fill="#344958" d="M636 128h1v16h-1z"/>
+<path fill="#344958" d="M884 128h1v16h-1z"/>
+<path fill="#344958" d="M12 144h1v16h-1z"/>
+<path fill="#93aabd" d="M52 144h1v9h-1zM52 152h4v1h-4zM56 152h8v1h-8z"/>
+<path fill="#344958" d="M612 144h1v16h-1z"/>
+<path fill="#344958" d="M636 144h1v16h-1z"/>
+<path fill="#344958" d="M884 144h1v16h-1z"/>
+<path fill="#344958" d="M12 160h1v16h-1z"/>
+<path fill="#344958" d="M612 160h1v16h-1z"/>
+<path fill="#344958" d="M636 160h1v16h-1z"/>
+<path fill="#344958" d="M884 160h1v16h-1z"/>
+<path fill="#344958" d="M12 176h1v16h-1z"/>
+<path fill="#344958" d="M612 176h1v16h-1z"/>
+<path fill="#344958" d="M636 176h1v16h-1z"/>
+<path fill="#344958" d="M884 176h1v16h-1z"/>
+<path fill="#344958" d="M12 192h1v16h-1z"/>
+<path fill="#344958" d="M612 192h1v16h-1z"/>
+<path fill="#344958" d="M636 192h1v16h-1z"/>
+<path fill="#344958" d="M884 192h1v16h-1z"/>
+<path fill="#344958" d="M12 208h1v16h-1z"/>
+<path fill="#344958" d="M612 208h1v16h-1z"/>
+<path fill="#344958" d="M636 208h1v16h-1z"/>
+<path fill="#344958" d="M884 208h1v16h-1z"/>
+<path fill="#344958" d="M12 224h1v16h-1z"/>
+<path fill="#344958" d="M612 224h1v16h-1z"/>
+<path fill="#344958" d="M636 224h1v16h-1z"/>
+<path fill="#344958" d="M884 224h1v16h-1z"/>
+<path fill="#344958" d="M12 240h1v16h-1z"/>
+<path fill="#344958" d="M612 240h1v16h-1z"/>
+<path fill="#344958" d="M636 240h1v16h-1z"/>
+<path fill="#344958" d="M884 240h1v16h-1z"/>
+<path fill="#344958" d="M12 256h1v16h-1z"/>
+<path fill="#344958" d="M612 256h1v16h-1z"/>
+<path fill="#344958" d="M636 256h1v16h-1z"/>
+<path fill="#344958" d="M884 256h1v16h-1z"/>
+<path fill="#344958" d="M12 272h1v16h-1z"/>
+<path fill="#344958" d="M612 272h1v16h-1z"/>
+<path fill="#344958" d="M636 272h1v16h-1z"/>
+<path fill="#344958" d="M884 272h1v16h-1z"/>
+<path fill="#344958" d="M12 288h1v16h-1z"/>
+<path fill="#344958" d="M612 288h1v16h-1z"/>
+<path fill="#344958" d="M636 288h1v16h-1z"/>
+<path fill="#344958" d="M884 288h1v16h-1z"/>
+<path fill="#344958" d="M12 304h1v16h-1z"/>
+<path fill="#344958" d="M612 304h1v16h-1z"/>
+<path fill="#344958" d="M636 304h1v16h-1z"/>
+<path fill="#344958" d="M884 304h1v16h-1z"/>
+<path fill="#344958" d="M12 320h1v16h-1z"/>
+<path fill="#344958" d="M612 320h1v16h-1z"/>
+<path fill="#344958" d="M636 320h1v16h-1z"/>
+<path fill="#344958" d="M884 320h1v16h-1z"/>
+<path fill="#344958" d="M12 336h1v16h-1z"/>
+<path fill="#344958" d="M612 336h1v16h-1z"/>
+<path fill="#344958" d="M636 336h1v16h-1z"/>
+<path fill="#344958" d="M884 336h1v16h-1z"/>
+<path fill="#344958" d="M12 352h1v16h-1z"/>
+<path fill="#344958" d="M612 352h1v16h-1z"/>
+<path fill="#344958" d="M636 352h1v16h-1z"/>
+<path fill="#344958" d="M884 352h1v16h-1z"/>
+<path fill="#344958" d="M12 368h1v16h-1z"/>
+<path fill="#344958" d="M612 368h1v16h-1z"/>
+<path fill="#344958" d="M636 368h1v16h-1z"/>
+<path fill="#344958" d="M884 368h1v16h-1z"/>
+<path fill="#344958" d="M12 384h1v16h-1z"/>
+<path fill="#344958" d="M612 384h1v16h-1z"/>
+<path fill="#344958" d="M636 384h1v16h-1z"/>
+<path fill="#344958" d="M884 384h1v16h-1z"/>
+<path fill="#344958" d="M12 400h1v16h-1z"/>
+<path fill="#344958" d="M32 408h8v1h-8z"/>
+<path fill="#344958" d="M48 408h8v1h-8z"/>
+<path fill="#344958" d="M64 408h8v1h-8z"/>
+<path fill="#344958" d="M80 408h8v1h-8z"/>
+<path fill="#344958" d="M96 408h8v1h-8z"/>
+<path fill="#344958" d="M112 408h8v1h-8z"/>
+<path fill="#344958" d="M128 408h8v1h-8z"/>
+<path fill="#344958" d="M144 408h8v1h-8z"/>
+<path fill="#344958" d="M160 408h8v1h-8z"/>
+<path fill="#344958" d="M176 408h8v1h-8z"/>
+<path fill="#344958" d="M192 408h8v1h-8z"/>
+<path fill="#344958" d="M208 408h8v1h-8z"/>
+<path fill="#344958" d="M224 408h8v1h-8z"/>
+<path fill="#344958" d="M240 408h8v1h-8z"/>
+<path fill="#344958" d="M256 408h8v1h-8z"/>
+<path fill="#344958" d="M272 408h8v1h-8z"/>
+<path fill="#344958" d="M288 408h8v1h-8z"/>
+<path fill="#344958" d="M304 408h8v1h-8z"/>
+<path fill="#344958" d="M320 408h8v1h-8z"/>
+<path fill="#344958" d="M336 408h8v1h-8z"/>
+<path fill="#344958" d="M352 408h8v1h-8z"/>
+<path fill="#344958" d="M368 408h8v1h-8z"/>
+<path fill="#344958" d="M384 408h8v1h-8z"/>
+<path fill="#344958" d="M400 408h8v1h-8z"/>
+<path fill="#344958" d="M416 408h8v1h-8z"/>
+<path fill="#344958" d="M432 408h8v1h-8z"/>
+<path fill="#344958" d="M448 408h8v1h-8z"/>
+<path fill="#344958" d="M464 408h8v1h-8z"/>
+<path fill="#344958" d="M480 408h8v1h-8z"/>
+<path fill="#344958" d="M496 408h8v1h-8z"/>
+<path fill="#344958" d="M512 408h8v1h-8z"/>
+<path fill="#344958" d="M528 408h8v1h-8z"/>
+<path fill="#344958" d="M544 408h8v1h-8z"/>
+<path fill="#344958" d="M560 408h8v1h-8z"/>
+<path fill="#344958" d="M576 408h8v1h-8z"/>
+<path fill="#344958" d="M612 400h1v16h-1z"/>
+<path fill="#344958" d="M636 400h1v16h-1z"/>
+<path fill="#344958" d="M656 408h8v1h-8z"/>
+<path fill="#344958" d="M672 408h8v1h-8z"/>
+<path fill="#344958" d="M688 408h8v1h-8z"/>
+<path fill="#344958" d="M704 408h8v1h-8z"/>
+<path fill="#344958" d="M720 408h8v1h-8z"/>
+<path fill="#344958" d="M736 408h8v1h-8z"/>
+<path fill="#344958" d="M752 408h8v1h-8z"/>
+<path fill="#344958" d="M768 408h8v1h-8z"/>
+<path fill="#344958" d="M784 408h8v1h-8z"/>
+<path fill="#344958" d="M800 408h8v1h-8z"/>
+<path fill="#344958" d="M816 408h8v1h-8z"/>
+<path fill="#344958" d="M832 408h8v1h-8z"/>
+<path fill="#344958" d="M848 408h8v1h-8z"/>
+<path fill="#344958" d="M884 400h1v16h-1z"/>
+<path fill="#344958" d="M12 416h1v16h-1z"/>
+<path fill="#344958" d="M612 416h1v16h-1z"/>
+<path fill="#344958" d="M636 416h1v16h-1z"/>
+<path fill="#344958" d="M884 416h1v16h-1z"/>
+<path fill="#344958" d="M12 432h1v16h-1z"/>
+<path fill="#344958" d="M612 432h1v16h-1z"/>
+<path fill="#344958" d="M636 432h1v16h-1z"/>
+<path fill="#344958" d="M884 432h1v16h-1z"/>
+<path fill="#344958" d="M12 448h1v16h-1z"/>
+<path fill="#344958" d="M612 448h1v16h-1z"/>
+<path fill="#344958" d="M636 448h1v16h-1z"/>
+<path fill="#344958" d="M884 448h1v16h-1z"/>
+<path fill="#344958" d="M12 464h1v9h-1zM12 472h4v1h-4zM16 472h8v1h-8zM24 472h8v1h-8zM32 472h8v1h-8zM40 472h8v1h-8zM48 472h8v1h-8zM56 472h8v1h-8zM64 472h8v1h-8zM72 472h8v1h-8zM80 472h8v1h-8zM88 472h8v1h-8zM96 472h8v1h-8zM104 472h8v1h-8zM112 472h8v1h-8zM120 472h8v1h-8zM128 472h8v1h-8zM136 472h8v1h-8zM144 472h8v1h-8zM152 472h8v1h-8zM160 472h8v1h-8zM168 472h8v1h-8zM176 472h8v1h-8zM184 472h8v1h-8zM192 472h8v1h-8zM200 472h8v1h-8zM208 472h8v1h-8zM216 472h8v1h-8zM224 472h8v1h-8zM232 472h8v1h-8zM240 472h8v1h-8zM248 472h8v1h-8zM256 472h8v1h-8zM264 472h8v1h-8zM272 472h8v1h-8zM280 472h8v1h-8zM288 472h8v1h-8zM296 472h8v1h-8zM304 472h8v1h-8zM312 472h8v1h-8zM320 472h8v1h-8zM328 472h8v1h-8zM336 472h8v1h-8zM344 472h8v1h-8zM352 472h8v1h-8zM360 472h8v1h-8zM368 472h8v1h-8zM376 472h8v1h-8zM384 472h8v1h-8zM392 472h8v1h-8zM400 472h8v1h-8zM408 472h8v1h-8zM416 472h8v1h-8zM424 472h8v1h-8zM432 472h8v1h-8zM440 472h8v1h-8zM448 472h8v1h-8zM456 472h8v1h-8zM464 472h8v1h-8zM472 472h8v1h-8zM480 472h8v1h-8zM488 472h8v1h-8zM496 472h8v1h-8zM504 472h8v1h-8zM512 472h8v1h-8zM520 472h8v1h-8zM528 472h8v1h-8zM536 472h8v1h-8zM544 472h8v1h-8zM552 472h8v1h-8zM560 472h8v1h-8zM568 472h8v1h-8zM576 472h8v1h-8zM584 472h8v1h-8zM592 472h8v1h-8zM600 472h8v1h-8zM612 464h1v9h-1zM608 472h5v1h-5z"/>
+<path fill="#344958" d="M636 464h1v9h-1zM636 472h4v1h-4zM640 472h8v1h-8zM648 472h8v1h-8zM656 472h8v1h-8zM664 472h8v1h-8zM672 472h8v1h-8zM680 472h8v1h-8zM688 472h8v1h-8zM696 472h8v1h-8zM704 472h8v1h-8zM712 472h8v1h-8zM720 472h8v1h-8zM728 472h8v1h-8zM736 472h8v1h-8zM744 472h8v1h-8zM752 472h8v1h-8zM760 472h8v1h-8zM768 472h8v1h-8zM776 472h8v1h-8zM784 472h8v1h-8zM792 472h8v1h-8zM800 472h8v1h-8zM808 472h8v1h-8zM816 472h8v1h-8zM824 472h8v1h-8zM832 472h8v1h-8zM840 472h8v1h-8zM848 472h8v1h-8zM856 472h8v1h-8zM864 472h8v1h-8zM872 472h8v1h-8zM884 464h1v9h-1zM880 472h5v1h-5z"/>
+</g>
+<g>
+<path fill="#84e0e4" d="M531 83L533 83L533 89L535 89L532 93L529 89L531 89z"/>
+<path fill="#84e0e4" d="M34 132L36 132L39 136L36 140L34 140L37 136z"/>
+<path fill="#84e0e4" d="M20 483L23 487L21 487L21 493L19 493L19 487L17 487zM27 483L29 483L29 489L31 489L28 493L25 489L27 489z"/>
+</g>
+<g font-family="monospace" font-size="13" font-variant-ligatures="none">
+<text x="48" y="28" fill="#84e0e4" font-weight="700" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">bloodbank</text>
+<text x="544" y="28" fill="#93aabd" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">DISK FREE</text>
+<text x="760" y="28" fill="#e6edf3" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">92.8 GB</text>
+<text x="824" y="28" fill="#93aabd" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">/ 926 GB</text>
+<text x="32" y="60" fill="#84e0e4" font-weight="700" textLength="40" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[All]</text>
+<text x="88" y="60" fill="#93aabd" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Worktrees</text>
+<text x="176" y="60" fill="#93aabd" textLength="40" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Build</text>
+<text x="520" y="60" fill="#93aabd" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1–18 / 48</text>
+<text x="656" y="60" fill="#84e0e4" font-weight="700" textLength="80" lengthAdjust="spacingAndGlyphs" xml:space="preserve">COLLECTION</text>
+<text x="808" y="60" fill="#ff8795" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">71.2 GB</text>
+<text x="48" y="92" fill="#93aabd" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Source</text>
+<text x="488" y="92" fill="#84e0e4" textLength="32" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Size</text>
+<text x="560" y="92" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Age</text>
+<text x="48" y="108" fill="#788e9f" textLength="184" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/forge/target</text>
+<text x="480" y="108" fill="#788e9f" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">49.6 GB</text>
+<text x="552" y="108" fill="#60a89e" textLength="32" lengthAdjust="spacingAndGlyphs" xml:space="preserve">done</text>
+<text x="48" y="124" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="124" fill="#e6edf3" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">web/node_modules</text>
+<text x="480" y="124" fill="#e6edf3" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">21.6 GB</text>
+<text x="560" y="124" fill="#84e0e4" font-weight="700" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">&gt;&gt;</text>
+<text x="576" y="124" fill="#48747d" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">&gt;</text>
+<text x="48" y="140" fill="#c5e1e4" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/.t3/worktrees/</text>
+<text x="176" y="140" fill="#e6edf3" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">app-auth</text>
+<text x="248" y="140" fill="#60debe" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[merged]</text>
+<text x="480" y="140" fill="#e6edf3" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">11.4 GB</text>
+<text x="560" y="140" fill="#c5e1e4" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">48d</text>
+<text x="72" y="156" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">target</text>
+<text x="480" y="156" fill="#e6edf3" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">10.1 GB</text>
+<text x="560" y="156" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">48d</text>
+<text x="48" y="172" fill="#93aabd" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/.t3/worktrees/</text>
+<text x="176" y="172" fill="#e6edf3" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">billing</text>
+<text x="240" y="172" fill="#f2b576" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[dirty]</text>
+<text x="488" y="172" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">7.4 GB</text>
+<text x="568" y="172" fill="#93aabd" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">2h</text>
+<text x="48" y="188" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="188" fill="#e6edf3" textLength="104" lengthAdjust="spacingAndGlyphs" xml:space="preserve">reader/.build</text>
+<text x="488" y="188" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">4.7 GB</text>
+<text x="560" y="188" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">35d</text>
+<text x="48" y="204" fill="#93aabd" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/.t3/worktrees/</text>
+<text x="176" y="204" fill="#e6edf3" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">sync-v2</text>
+<text x="240" y="204" fill="#f2b576" textLength="80" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[unmerged]</text>
+<text x="488" y="204" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">4.1 GB</text>
+<text x="568" y="204" fill="#93aabd" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">5d</text>
+<text x="48" y="220" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="220" fill="#e6edf3" textLength="104" lengthAdjust="spacingAndGlyphs" xml:space="preserve">android/build</text>
+<text x="488" y="220" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">3.9 GB</text>
+<text x="560" y="220" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">32d</text>
+<text x="48" y="236" fill="#93aabd" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/.t3/worktrees/</text>
+<text x="176" y="236" fill="#869caf" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">cli-fix</text>
+<text x="240" y="236" fill="#a3b3c0" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[locked]</text>
+<text x="488" y="236" fill="#869caf" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">3.5 GB</text>
+<text x="560" y="236" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">18d</text>
+<text x="48" y="252" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="252" fill="#e6edf3" textLength="80" lengthAdjust="spacingAndGlyphs" xml:space="preserve">docs/.next</text>
+<text x="488" y="252" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">2.4 GB</text>
+<text x="560" y="252" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">28d</text>
+<text x="48" y="268" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="268" fill="#e6edf3" textLength="112" lengthAdjust="spacingAndGlyphs" xml:space="preserve">studio/.gradle</text>
+<text x="488" y="268" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.8 GB</text>
+<text x="560" y="268" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">21d</text>
+<text x="48" y="284" fill="#93aabd" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/.t3/worktrees/</text>
+<text x="176" y="284" fill="#e6edf3" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">api-keys</text>
+<text x="248" y="284" fill="#f2b576" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[.env]</text>
+<text x="488" y="284" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.7 GB</text>
+<text x="568" y="284" fill="#93aabd" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">9d</text>
+<text x="48" y="300" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="300" fill="#e6edf3" textLength="96" lengthAdjust="spacingAndGlyphs" xml:space="preserve">shell/.turbo</text>
+<text x="488" y="300" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.6 GB</text>
+<text x="568" y="300" fill="#93aabd" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">6d</text>
+<text x="48" y="316" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="316" fill="#e6edf3" textLength="104" lengthAdjust="spacingAndGlyphs" xml:space="preserve">events/target</text>
+<text x="488" y="316" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.6 GB</text>
+<text x="552" y="316" fill="#93aabd" textLength="32" lengthAdjust="spacingAndGlyphs" xml:space="preserve">124d</text>
+<text x="48" y="332" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="332" fill="#e6edf3" textLength="80" lengthAdjust="spacingAndGlyphs" xml:space="preserve">ios/.build</text>
+<text x="488" y="332" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.5 GB</text>
+<text x="568" y="332" fill="#93aabd" textLength="16" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1d</text>
+<text x="48" y="348" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="348" fill="#e6edf3" textLength="144" lengthAdjust="spacingAndGlyphs" xml:space="preserve">store/node_modules</text>
+<text x="488" y="348" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.5 GB</text>
+<text x="560" y="348" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">52d</text>
+<text x="728" y="348" fill="#ff4564" font-weight="700" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">+57.0 GB</text>
+<text x="48" y="364" fill="#93aabd" textLength="88" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/Projects/</text>
+<text x="136" y="364" fill="#e6edf3" textLength="96" lengthAdjust="spacingAndGlyphs" xml:space="preserve">editor/.next</text>
+<text x="488" y="364" fill="#e6edf3" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.4 GB</text>
+<text x="560" y="364" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">74d</text>
+<text x="720" y="364" fill="#93aabd" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">RECLAIMED</text>
+<text x="48" y="380" fill="#93aabd" textLength="128" lengthAdjust="spacingAndGlyphs" xml:space="preserve">~/.t3/worktrees/</text>
+<text x="176" y="380" fill="#869caf" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">login-v3</text>
+<text x="248" y="380" fill="#a3b3c0" textLength="40" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[cwd]</text>
+<text x="488" y="380" fill="#869caf" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1.4 GB</text>
+<text x="560" y="380" fill="#93aabd" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">31d</text>
+<text x="32" y="444" fill="#84e0e4" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1 done</text>
+<text x="512" y="444" fill="#93aabd" textLength="72" lengthAdjust="spacingAndGlyphs" xml:space="preserve">4 blocked</text>
+<text x="656" y="444" fill="#84e0e4" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">1 active</text>
+<text x="800" y="444" fill="#93aabd" textLength="64" lengthAdjust="spacingAndGlyphs" xml:space="preserve">3.1 GB/s</text>
+<text x="8" y="492" fill="#84e0e4" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[</text>
+<text x="32" y="492" fill="#84e0e4" textLength="8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">]</text>
+<text x="48" y="492" fill="#bdcbd7" textLength="32" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Move</text>
+<text x="96" y="492" fill="#84e0e4" textLength="40" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[Tab]</text>
+<text x="144" y="492" fill="#bdcbd7" textLength="40" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Scope</text>
+<text x="200" y="492" fill="#84e0e4" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[s]</text>
+<text x="232" y="492" fill="#bdcbd7" textLength="32" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Sort</text>
+<text x="280" y="492" fill="#84e0e4" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[a]</text>
+<text x="312" y="492" fill="#bdcbd7" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Age</text>
+<text x="352" y="492" fill="#84e0e4" textLength="24" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[/]</text>
+<text x="384" y="492" fill="#bdcbd7" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Search</text>
+<text x="776" y="492" fill="#84e0e4" textLength="56" lengthAdjust="spacingAndGlyphs" xml:space="preserve">[Space]</text>
+<text x="840" y="492" fill="#bdcbd7" textLength="48" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Delete</text>
+</g>
+<svg x="8" y="0" width="32" height="48" viewBox="0 0 80 120" shape-rendering="crispEdges">
+<path fill="#ec143c" d="M36 12h8v8h-8zM32 20h4v32h-4zM40 20h8v32h-8zM28 28h4v4h-4zM36 28h4v24h-4zM48 28h4v36h-4zM24 32h4v32h-4zM52 32h4v32h-4zM20 40h4v4h-4zM28 40h4v24h-4zM56 40h4v24h-4zM16 44h4v52h-4zM60 44h4v52h-4zM12 52h4v4h-4zM20 52h4v12h-4zM64 52h4v44h-4zM8 56h4v32h-4zM68 56h4v32h-4zM4 64h4v16h-4zM72 64h4v16h-4zM12 80h4v16h-4zM20 80h12v20h-12zM48 80h12v20h-12zM32 92h16v8h-16z"/>
+<path fill="#ff6976" d="M36 20h4v8h-4zM28 32h4v8h-4zM20 44h4v8h-4zM12 56h4v24h-4z"/>
+<path fill="#ffefdf" d="M32 52h16v40h-16zM20 64h12v16h-12zM48 64h12v16h-12z"/>
+<path fill="#a50629" d="M4 80h4v8h-4zM72 80h4v8h-4zM8 88h4v8h-4zM68 88h4v8h-4zM12 96h8v4h-8zM60 96h8v4h-8zM16 100h48v4h-48zM24 104h32v4h-32z"/>
+</svg>
+<svg x="656" y="96" width="208" height="224" viewBox="0 0 520 560" shape-rendering="crispEdges">
+<path fill="#8699af" d="M248 82h24v16h-24z"/>
+<path fill="#33404b" d="M44 98h212v4h-212zM268 98h208v4h-208z"/>
+<path fill="#c5d8e0" d="M256 98h12v24h-12zM236 106h12v12h-12zM228 114h8v16h-8zM236 118h4v16h-4zM240 126h4v8h-4z"/>
+<path fill="#acbdcb" d="M244 122h32v8h-32zM244 130h4v12h-4zM272 130h4v12h-4zM220 134h24v8h-24zM276 134h24v8h-24zM184 142h40v8h-40zM296 142h40v8h-40zM156 150h28v8h-28zM336 150h28v8h-28zM156 158h4v12h-4zM360 158h4v12h-4zM144 162h12v8h-12zM364 162h12v8h-12zM144 170h8v16h-8zM368 170h8v16h-8zM136 178h8v116h-8zM376 178h8v116h-8zM136 294h4v92h-4zM376 294h4v92h-4zM140 298h4v88h-4zM380 298h4v88h-4zM144 378h8v24h-8zM368 378h8v24h-8zM152 398h20v4h-20zM348 398h20v4h-20zM160 402h12v12h-12zM348 402h12v12h-12zM172 406h44v8h-44zM304 406h44v8h-44zM208 414h8v4h-8zM304 414h8v12h-8zM224 418h80v4h-80zM224 422h24v4h-24zM272 422h32v4h-32z"/>
+<path fill="#354252" d="M248 130h24v4h-24zM224 142h72v36h-72zM184 150h40v28h-40zM296 150h40v28h-40zM160 158h24v20h-24zM336 158h24v20h-24zM152 170h8v16h-8zM360 170h8v16h-8zM144 186h8v108h-8zM360 186h4v108h-4zM368 186h8v192h-8zM144 298h8v80h-8zM152 362h4v36h-4zM364 378h4v20h-4zM156 382h12v16h-12zM352 382h12v16h-12zM168 394h44v4h-44zM308 394h44v4h-44zM172 398h40v8h-40zM308 398h40v8h-40zM212 402h96v4h-96zM216 406h88v12h-88z"/>
+<path fill="#101620" d="M248 134h24v8h-24z"/>
+<path fill="#435665" d="M68 178h16v4h-16zM440 178h16v4h-16zM68 202h16v4h-16zM440 202h16v4h-16zM68 226h16v4h-16zM440 226h16v4h-16zM68 250h16v4h-16zM440 250h16v4h-16zM68 274h16v4h-16zM440 274h16v4h-16zM68 298h16v4h-16zM440 298h16v4h-16zM68 322h16v4h-16zM440 322h16v4h-16zM68 346h16v4h-16zM440 346h16v4h-16zM68 370h16v4h-16zM440 370h16v4h-16zM68 394h16v4h-16zM440 394h16v4h-16z"/>
+<path fill="#536477" d="M160 178h200v4h-200zM160 182h8v112h-8zM352 182h8v112h-8z"/>
+<path fill="#233142" d="M168 182h184v12h-184zM176 194h176v4h-176zM176 198h152v60h-152zM328 202h24v12h-24zM328 214h12v16h-12zM340 218h12v12h-12zM328 234h24v12h-24zM328 246h12v16h-12zM340 250h12v12h-12zM176 258h24v36h-24zM308 258h20v4h-20zM312 262h16v32h-16zM328 266h24v12h-24zM328 278h12v16h-12zM340 282h12v12h-12z"/>
+<path fill="#edfbff" d="M152 186h8v176h-8z"/>
+<path fill="#f9abb3" d="M364 186h4v108h-4zM364 298h4v80h-4z"/>
+<path fill="#ffaeb6" d="M168 194h8v100h-8zM168 298h8v8h-8z"/>
+<path fill="#fcdce3" d="M328 198h24v4h-24zM340 214h12v4h-12zM328 230h24v4h-24zM340 246h12v4h-12zM328 262h24v4h-24zM340 278h12v4h-12zM328 294h4v4h-4zM344 294h8v4h-8zM340 310h12v4h-12zM328 326h24v4h-24zM340 342h12v4h-12zM328 358h24v4h-24zM340 374h12v4h-12z"/>
+<path fill="#ffefdf" d="M200 258h108v12h-108zM200 270h44v16h-44zM264 270h44v16h-44zM200 286h28v44h-28zM280 286h28v44h-28zM228 306h16v24h-16zM264 306h16v24h-16zM244 322h20v8h-20zM200 330h12v20h-12zM216 330h4v20h-4zM224 330h4v20h-4zM240 330h4v20h-4zM248 330h4v20h-4zM256 330h4v20h-4zM288 330h4v20h-4zM296 330h12v20h-12zM212 342h4v8h-4zM220 342h4v8h-4zM228 342h12v8h-12zM244 342h4v8h-4zM252 342h4v8h-4zM260 342h28v8h-28zM292 342h4v8h-4z"/>
+<path fill="#960824" d="M308 262h4v96h-4zM204 350h104v8h-104z"/>
+<path fill="#dc1030" d="M244 270h20v52h-20zM228 286h16v20h-16zM264 286h16v20h-16z"/>
+<path fill="#ff8795" d="M116 294h12v4h-12zM140 294h12v4h-12zM164 294h12v4h-12zM188 294h12v4h-12zM312 294h8v4h-8zM332 294h12v4h-12zM356 294h12v4h-12zM380 294h12v4h-12z"/>
+<path fill="#512337" d="M160 294h4v20h-4zM176 294h12v20h-12zM320 294h8v20h-8zM352 294h4v20h-4zM164 298h4v16h-4zM188 298h12v16h-12zM312 298h8v16h-8zM328 298h24v12h-24zM356 298h8v16h-8zM168 306h8v8h-8zM328 310h12v4h-12zM360 314h4v4h-4z"/>
+<path fill="#ff6976" d="M160 314h40v4h-40zM312 314h48v8h-48zM160 318h8v4h-8zM176 318h24v4h-24zM360 318h4v8h-4z"/>
+<path fill="#ff889c" d="M168 318h8v20h-8z"/>
+<path fill="#ec143c" d="M160 322h8v28h-8zM176 322h24v40h-24zM312 322h48v4h-48zM312 326h16v32h-16zM352 326h12v12h-12zM328 330h24v8h-24zM168 338h8v24h-8zM328 338h20v4h-20zM328 342h12v16h-12zM340 346h8v12h-8zM200 350h4v20h-4zM204 358h116v12h-116z"/>
+<path fill="#383240" d="M212 330h4v12h-4zM220 330h4v12h-4zM228 330h12v12h-12zM244 330h4v12h-4zM252 330h4v12h-4zM260 330h28v12h-28zM292 330h4v12h-4z"/>
+<path fill="#a50629" d="M348 338h16v4h-16zM352 342h12v40h-12zM348 346h4v12h-4zM160 350h8v32h-8zM320 358h8v36h-8zM156 362h4v20h-4zM168 362h32v32h-32zM328 362h24v12h-24zM200 370h120v24h-120zM328 374h12v20h-12zM340 378h12v16h-12zM212 394h96v8h-96z"/>
+<path fill="#97acc1" d="M200 418h24v16h-24z"/>
+<path fill="#bdcddd" d="M248 422h24v16h-24z"/>
+<path fill="#e2495e" d="M196 434h32v8h-32z"/>
+<path fill="#8c9eb1" d="M240 438h40v8h-40zM240 446h4v52h-4zM276 446h4v52h-4zM244 494h32v4h-32z"/>
+<path fill="#182031" d="M244 446h32v8h-32zM244 454h12v8h-12zM264 454h12v8h-12zM244 462h8v20h-8zM268 462h8v20h-8zM252 470h16v12h-16z"/>
+<path fill="#ff3859" d="M256 454h8v16h-8zM252 462h4v8h-4zM264 462h4v8h-4zM244 482h32v12h-32zM256 510h8v20h-8z"/>
+<path fill="#93a5b9" d="M252 498h16v12h-16z"/>
+</svg>
+</svg>
