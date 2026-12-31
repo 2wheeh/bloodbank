@@ -8,6 +8,8 @@ Blood-native terminal pruner for linked Git worktrees and build artifacts — pa
 
 ```sh
 brew install 2wheeh/tap/bloodbank
+# or without Homebrew (macOS / Linux):
+curl -fsSL https://github.com/2wheeh/bloodbank/releases/latest/download/install.sh | sh
 ```
 
 Prebuilt binaries are on [Releases](https://github.com/2wheeh/bloodbank/releases). From source (Blood `0.0.28`): `blood pkg fetch && blood build bloodbank.main --release -o bloodbank`.
