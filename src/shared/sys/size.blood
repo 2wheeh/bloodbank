@@ -15,6 +15,8 @@ pub fn env_name(name: str) -> bool {
 @derive(Copy)
 pub enum Stop { Protected, Changed, Cancelled }
 
+pub const MAX_WORKTREE_DEPTH: u64 = 127
+
 // Only the scanner publishes links, in discovery order, after eligibility
 // is known. Workers retain the allocation of each shared inode separately.
 pub struct Measurement {
@@ -47,6 +49,24 @@ pub fn Measurement.total(m: Measurement, counted: Set<std.sys.FileId>) -> u64 {
         if !counted.contains(id) { bytes = bytes.saturating_add(m.links.get(id) ?? 0) }
     }
     bytes
+}
+
+// Shared worktree safety signals observed identically during both full-tree
+// scanning (features/scan) and pruned-subtree / pre-delete walks (walk_tree).
+pub fn Measurement.note_dir(mut m: Measurement, empty: bool, depth: u64) {
+    // pkg/git omits empty ignored directories, unlike --ignored=matching.
+    if empty || depth >= MAX_WORKTREE_DEPTH { m.fallback = true }
+}
+
+pub fn Measurement.observe_entry(mut m: Measurement, child: Child, is_checkout_root: bool) {
+    if std.text.eq_ignore_ascii_case(child.name, ".git") && !(is_checkout_root && child.name == ".git") {
+        m.nested = true
+    }
+    if needs_porcelain(child) { m.fallback = true }
+}
+
+pub fn Measurement.note_gitignore(mut m: Measurement, raw: [u8]) {
+    if !m.negation && has_negation(raw) { m.negation = true }
 }
 
 // Git may open a differently cased ignore file on a folded volume.
@@ -101,8 +121,7 @@ fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: blood
     let stack = Vec.new<Frame>()
     stack.push(frame(dir, .{ dev: entry.dev, low: entry.ino }, mut scratch, cancelled, mode)?)
     if stack[0].entry != entry { fail .Changed }
-    // pkg/git omits empty ignored directories, unlike --ignored=matching.
-    if stack[0].children.is_empty() { m.fallback = true }
+    m.note_dir(stack[0].children.is_empty(), base_depth)
     loop {
         if cancelled.load(.Relaxed) { fail .Cancelled }
         let top = stack.len() - 1
@@ -121,20 +140,17 @@ fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: blood
                 let _ = m.env_dirs.insert(.{ dev: ancestor.entry.dev, low: ancestor.entry.ino })
             }
         }
-        if std.text.eq_ignore_ascii_case(child.name, ".git") && !(mode is .Recheck && top == 0 && child.name == ".git") {
-            m.nested = true
-        }
+        m.observe_entry(child, mode is .Recheck && top == 0)
         if inspect_ignore && !m.negation && child.kind == .File && child.name == ".gitignore" {
             let data = read_ignore(dir)?
-            m.negation = has_negation(data.view_of())
+            m.note_gitignore(data.view_of())
         }
-        if needs_porcelain(child) || base_depth + top >= 127 { m.fallback = true }
         if mode is .Size { m.add(child) }
         if child.kind == .Dir {
             let next = dir.open_dir_at_nofollow(child.name)?
             std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
             stack.push(frame(dir, child.id, mut scratch, cancelled, mode)?)
-            if stack[top+1].children.is_empty() { m.fallback = true }
+            m.note_dir(stack[top + 1].children.is_empty(), base_depth + top + 1)
         }
     }
 }

@@ -1,10 +1,7 @@
 namespace bloodbank
 
 pub fn main() -> u8 {
-    provide {
-        std.sys.Host, bloodbank.shared.sys.LiveDiskSpace, std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks,
-        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, incur.Fetch.None, incur.Updater.None,
-    } {
+    provide { bloodbank.app.AppHost } {
         bloodbank.app.start()
     }
 }

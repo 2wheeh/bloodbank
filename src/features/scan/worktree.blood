@@ -11,8 +11,7 @@ fn Scanner.worktree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat
 
 // Source entries were accumulated during discovery. Fold the disjoint
 // pruned subtrees into that snapshot before publishing any child links.
-fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, age: u64)
-                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
+fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, age: u64) needs { ScanEnv } {
     let results = s.sizes(plan)
     let size = std.mem.replace(mut s.tree, bloodbank.shared.sys.Measurement {})
     s.in_tree = false

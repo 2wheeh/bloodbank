@@ -1,5 +1,9 @@
 namespace bloodbank.features.scan
 
+pub layer ScanEnv = {
+    std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, std.sys.SystemFs, bloodbank.shared.sys.LiveGitInspect,
+}
+
 pub struct Plan {
     roots: Vec<str>,
     cwd: str,
@@ -127,8 +131,8 @@ enum Visit { Done(i64), Failed, Cancelled }
 fn next_batch_limit(current: u64) -> u64 { std.num.min(64u64, current.saturating_mul(2)) }
 
 fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, rel: str,
-                      dev: u64, in_git: bool, mode: WalkMode = .Source, depth: u64 = 0) -> Visit
-                      needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
+                 dev: u64, in_git: bool, mode: WalkMode = .Source, depth: u64 = 0) -> Visit
+                 needs { ScanEnv } {
     let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return .Failed }
     if !bloodbank.shared.sys.resident(opened, dev) { return .Failed }
     if !rel.is_empty() {
@@ -177,7 +181,7 @@ fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, r
     let files = Map.new<str, i64>()
     let repo = in_git
     let dirs = Vec.new<u64>()
-    if s.in_tree && (entries.is_empty() || tree_depth >= 127) { s.tree.fallback = true }
+    if s.in_tree { s.tree.note_dir(entries.is_empty(), tree_depth) }
     for i in 0..entries.len() {
         if plan.cancelled.load(.Relaxed) { return .Cancelled }
         let child = entries[i]
@@ -199,8 +203,7 @@ fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, r
             }
         }
         if s.in_tree {
-            if marker && !(checkout && entry == ".git") { s.tree.nested = true }
-            if bloodbank.shared.sys.needs_porcelain(child) { s.tree.fallback = true }
+            s.tree.observe_entry(child, checkout)
             if bloodbank.shared.sys.env_name(entry) { let _ = s.tree.env_dirs.insert(bloodbank.shared.sys.file_id(opened)) }
             if child.kind != .Dir { s.tree.add(child) }
         }
@@ -214,7 +217,7 @@ fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, r
                 if entry == ".gitignore" {
                     let data: Option<std.bytes.Bytes> = try bloodbank.shared.sys.read_ignore(dir)
                     let .Some(raw) = move data else { return .Failed }
-                    if s.in_tree && bloodbank.shared.sys.has_negation(raw.view_of()) { s.tree.negation = true }
+                    if s.in_tree { s.tree.note_gitignore(raw.view_of()) }
                     s.gitignore.add_bytes_tiered(rel, .UnderRoot, raw.view_of(), .Gitignore)
                 }
             },
@@ -311,7 +314,7 @@ priv fn registered_stat(path: str) -> std.sys.CStat needs { std.os.Libc } fails 
 }
 
 priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev: u64)
-                         needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect }
+                         needs { ScanEnv }
                          fails { std.os.Errno, std.sys.IoError, std.Malformed, bloodbank.shared.sys.Unsafe } {
     if excluded(path, plan.ignore) { return }
     let st = registered_stat(path) catch {
@@ -343,8 +346,7 @@ priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev
     }
 }
 
-priv fn Scanner.follow(mut s: Scanner, plan: Plan)
-                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
+priv fn Scanner.follow(mut s: Scanner, plan: Plan) needs { ScanEnv } {
     // External visits cannot add repositories to the explicit roots' list.
     s.flush(plan)
     s.collect_repos = false
@@ -371,7 +373,7 @@ priv fn Scanner.follow(mut s: Scanner, plan: Plan)
 }
 
 pub fn scan(plan: Plan, initial_disk: Option<bloodbank.shared.DiskStats> = .None) -> bloodbank.shared.ScanReport needs {
-    std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
+    ScanEnv, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
 } {
     plan.found.store(0, .Relaxed)
     plan.found_bytes.store(0, .Relaxed)

@@ -1,0 +1,132 @@
+namespace bloodbank.shared.sys
+
+@derive(Copy)
+pub struct Unsafe {}
+
+// Read only a small regular file through a verified chain of directories.
+// Both the checkout pointer and the registration must name each other.
+fn pointer(path: str, base: str, prefix: str, registration: bool = false) -> str needs { std.os.Libc, std.sys.Fs }
+           fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
+    let (dir, leaf) = open_parent_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let fd = dir.open_at_bytes(leaf, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if std.sys.stat_meta(st).kind != .File || std.sys.stat_size(st) > 8192 { fail Unsafe {} }
+    let buf: [u8; 8193] = [0; 8193]
+    let n = std.os.read(fd, mut buf)?
+    if n == 0 || n.to_i64() != std.sys.stat_size(st) { fail Unsafe {} }
+    let text = std.text.from_utf8_slice(buf[0..n])?
+    if !text.starts_with(prefix) || text.contains("\0") { fail Unsafe {} }
+    let end = text.len()
+    while end > prefix.len() && (text.byte(end - 1) == '\r' || text.byte(end - 1) == '\n') { end -= 1 }
+    let value = text[prefix.len()..end].clone()
+    if value.is_empty() || value.contains("\n") || value.contains("\r") { fail Unsafe {} }
+    if registration && !value.ends_with("/.git") { fail Unsafe {} }
+    let joined = std.path.join(base, value)
+    if registration {
+        let (parent, leaf) = open_parent_components(joined, true)?
+        defer std.os.DirFd.close_quiet(move parent)
+        let marker = parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_meta(marker).kind == .Symlink { fail Unsafe {} }
+    }
+    let resolved = std.sys.Fs.resolve(joined)?
+    if resolved != std.path.normalize(joined) { fail Unsafe {} }
+    move resolved
+}
+
+// An explicit walk can encounter orphans and submodules. Only a valid
+// reciprocal registration may introduce a repository for further discovery.
+pub fn linked_common(path: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    try registered_common(path)
+}
+
+// Once a registration has been found, propagate unreadable or malformed
+// metadata to the scanner rather than treating it as a missing checkout.
+pub fn registered_common(path: str) -> str needs { std.os.Libc, std.sys.Fs }
+                         fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
+    let gitdir = pointer("$path/.git", path, "gitdir: ")?
+    let common = pointer("$gitdir/commondir", gitdir, "")?
+    if (std.path.parent(gitdir) ?? "") != "$common/worktrees" ||
+       pointer("$gitdir/gitdir", gitdir, "", true)? != "$path/.git" { fail Unsafe {} }
+    move common
+}
+
+pub fn linked_worktrees(common: str, cancel: std.sync.Atomic<bool>) -> Vec<str>
+                        needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
+    let registry = "$common/worktrees"
+    let (parent, leaf) = open_parent_dir_nofollow(registry)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let entry = parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return [],
+        _ => ?,
+    }
+    let kind = std.sys.stat_meta(entry).kind
+    if kind == .Symlink { fail Unsafe {} }
+    if kind != .Dir { return [] }
+    let dir = parent.open_dir_at_nofollow(leaf)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let opened = dir.borrow().fstat()?
+    if std.sys.stat_meta(opened).kind != .Dir || file_id(opened) != file_id(entry) { fail Unsafe {} }
+    let scratch = std.bytes.Bytes.new()
+    let paths = Vec.new<str>()
+    for name in names(dir, mut scratch, cancel)? {
+        if cancel.load(.Relaxed) { break }
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_meta(st).kind == .Symlink { fail Unsafe {} }
+        if std.sys.stat_meta(st).kind != .Dir { continue }
+        let base = "$registry/$name"
+        let dotgit = pointer("$base/gitdir", base, "", true) catch {
+            std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => continue,
+            _ => ?,
+        }
+        if (std.path.file_name(dotgit) ?? "") != ".git" { fail Unsafe {} }
+        let path = std.path.parent(dotgit) catch { NotFound {} => fail Unsafe {} }
+        if std.path.is_root(path) { fail Unsafe {} }
+        paths.push(move path)
+    }
+    move paths
+}
+
+// git.discover locates the enclosing checkout. Re-read its marker without
+// following symlinks before using any Git path to widen the scan.
+priv fn repo_marker(path: str) -> str needs { std.os.Libc, std.sys.Fs }
+                    fails { git.Error, std.sys.IoError, std.os.Errno } {
+    let repo = git.discover(path) catch {
+        git.Error.NotARepo => {
+            // Bare repositories store Git metadata directly at the root.
+            let head = std.os.lstat("$path/HEAD")?
+            let objects = std.os.lstat("$path/objects")?
+            if std.sys.stat_meta(head).kind != .File || std.sys.stat_meta(objects).kind != .Dir { fail git.Error.NotARepo }
+            return path.clone()
+        },
+        _ => ?,
+    }
+    "${repo.root}/.git"
+}
+
+pub fn discover_common(path: str, ignored: Set<std.sys.FileId> = Set.new()) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let found: Option<str> = try repo_marker(path)
+    let .Some(marker) = move found else { return .None }
+    let st = std.os.lstat(marker) catch { std.os.Errno { .. } => return .None }
+    if ignored.contains(file_id(st)) { return .None }
+    match std.sys.stat_meta(st).kind {
+        .File => {
+            let root = std.path.parent(marker) catch { NotFound {} => return .None }
+            linked_common(root)
+        },
+        .Dir => directory_common(marker),
+        _ => .None,
+    }
+}
+
+pub fn directory_common(dir: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let path = "$dir/commondir"
+    let st = std.os.lstat(path) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .Some(dir.clone()),
+        std.os.Errno { .. } => return .None,
+    }
+    if std.sys.stat_meta(st).kind != .File { return .None }
+    try pointer(path, dir, "")
+}

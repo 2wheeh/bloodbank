@@ -1,5 +1,9 @@
 namespace bloodbank.features.prune
 
+pub layer LivePrune = {
+    LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove,
+}
+
 @derive(std.Json)
 pub struct Cleared { path: str, cleared_bytes: u64 }
 @derive(std.Json)
@@ -55,7 +59,7 @@ priv fn stale(id: u64, cleared: u64) -> WorkerEvent {
 }
 
 priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ()) -> WorkerEvent needs {
-    FsDrainer, bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.os.Libc,
+    LivePrune, std.os.Libc,
 } {
     if !cmd.worktree {
         // Staging a file updates only the index. Directory identity alone
@@ -102,7 +106,7 @@ priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> 
 }
 
 pub fn batch(scan: bloodbank.shared.ScanReport, disk_path: str) -> PruneReport needs {
-    FsDrainer, bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, bloodbank.shared.sys.DiskSpace,
+    LivePrune, std.os.Libc, std.tasks.Tasks, bloodbank.shared.sys.DiskSpace,
 } {
     let start = std.perf.now_ns()
     let report = PruneReport { disk_before: scan.disk, disk_after: scan.disk }
@@ -137,7 +141,7 @@ pub fn batch(scan: bloodbank.shared.ScanReport, disk_path: str) -> PruneReport n
 
 pub fn workers(commands: std.sync.Channel<DeleteCmd>, events: std.sync.Channel<WorkerEvent>,
                cancel: std.sync.Atomic<bool>, waker: terminal.Waker) needs {
-    FsDrainer, bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, terminal.TermWakeSys,
+    LivePrune, std.os.Libc, std.tasks.Tasks, terminal.TermWakeSys,
 } {
     let count = width()
     let _ = std.tasks.for_n_bounded(count, count) { _ =>
