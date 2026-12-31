@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag (e.g. v0.1.0) to attach binaries and/or update Homebrew tap
+        required: false
+        type: string
+      skip_binaries:
+        description: Skip binary build/upload and only update the Homebrew tap
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v5
+
+  binaries:
+    needs: [release-please]
+    if: >-
+      ${{ always() && (
+        (github.event_name == 'push' && needs.release-please.outputs.release_created == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && !inputs.skip_binaries)
+      ) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Build and upload standalone binaries
+        uses: wevm/incur/release@v1
+        with:
+          entry: bloodbank.main
+          name: bloodbank
+          release_tag: ${{ inputs.release_tag || needs.release-please.outputs.tag_name }}
+          version_file: src/version.blood
+
+  homebrew:
+    needs: [release-please, binaries]
+    if: >-
+      ${{ always() && (
+        (github.event_name == 'push' && needs.release-please.outputs.release_created == 'true' && needs.binaries.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && (needs.binaries.result == 'success' || needs.binaries.result == 'skipped'))
+      ) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || needs.release-please.outputs.tag_name }}
+      TAP_REPOSITORY: 2wheeh/homebrew-tap
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Download SHA256SUMS and render Formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS \
+            --dir "$RUNNER_TEMP"
+          bash .github/scripts/render-homebrew-formula.sh \
+            "$RELEASE_TAG" \
+            "$RUNNER_TEMP/SHA256SUMS" \
+            "$RUNNER_TEMP/bloodbank.rb" \
+            "$GITHUB_REPOSITORY"
+          ruby -c "$RUNNER_TEMP/bloodbank.rb"
+
+      - name: Upload rendered Formula artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-formula-${{ env.RELEASE_TAG }}
+          path: ${{ runner.temp }}/bloodbank.rb
+          retention-days: 7
+
+      - name: Check tap deploy key
+        id: tap_key
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [[ -n "$HOMEBREW_TAP_DEPLOY_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::HOMEBREW_TAP_DEPLOY_KEY secret is not configured; skipped pushing Formula/bloodbank.rb to $TAP_REPOSITORY."
+          fi
+
+      - name: Checkout Homebrew tap
+        if: steps.tap_key.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TAP_REPOSITORY }}
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+
+      - name: Commit and push Formula to Homebrew tap
+        if: steps.tap_key.outputs.configured == 'true'
+        working-directory: tap
+        run: |
+          set -euo pipefail
+          mkdir -p Formula
+          cp "$RUNNER_TEMP/bloodbank.rb" Formula/bloodbank.rb
+          git add Formula/bloodbank.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew tap already serves $RELEASE_TAG."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "bloodbank ${RELEASE_TAG#v}"
+          for attempt in 1 2 3 4 5; do
+            git push origin HEAD && break
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "Failed to push Formula/bloodbank.rb to $TAP_REPOSITORY." >&2
+              exit 1
+            fi
+            git pull --rebase origin HEAD
+          done
