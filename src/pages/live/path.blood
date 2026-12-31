@@ -1,5 +1,22 @@
 namespace bloodbank.pages.live
 
+// Escape control characters before measuring a one-line path. In ASCII mode
+// preserve non-ASCII scalars visibly, including literal ellipses in filenames.
+fn single_line(raw: str, ascii: bool) -> str {
+    let text = terminal.sanitize_visible(raw)
+    if !ascii || std.text.is_ascii(text) { return text }
+    let out = std.bytes.Bytes.new()
+    for c in text.chars() {
+        if c < 128 { out.push_byte(c.to_u8()) }
+        else {
+            out.push_str("\\u{")
+            out.push_hex(c.to_u64(), 4, .Lower)
+            out.push_byte('}')
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
 // Keep filesystem paths intact for search, identity checks and deletion.
 fn shortened(path: str, home: str) -> str {
     if home.is_empty() { return path.clone() }

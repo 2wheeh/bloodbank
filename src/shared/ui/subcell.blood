@@ -1,0 +1,91 @@
+namespace bloodbank.shared.ui
+
+// Subcell pixel buffer packed into 2x4 (Octant) or 2x2 (Block) terminal cells.
+pub struct SubcellCanvas {
+    pub w: u64,
+    pub h: u64,
+    pub step: u64,
+    pub pixels: Vec<u32>,
+}
+
+pub fn SubcellCanvas.new(cols: u64, rows: u64, step: u64) -> SubcellCanvas {
+    let w = cols * 2
+    let h = rows * step
+    SubcellCanvas { w, h, step, pixels: Vec.filled(w * h, 0u32) }
+}
+
+pub fn SubcellCanvas.fill(mut c: SubcellCanvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
+    if w <= 0 || h <= 0 { return }
+    let x0 = std.num.max(0i64, x).to_u64()
+    let y0 = std.num.max(0i64, y).to_u64()
+    let x1 = std.num.min(c.w.to_i64(), x + w).to_u64()
+    let y1 = std.num.min(c.h.to_i64(), y + h).to_u64()
+    for j in y0..y1 {
+        let base = j * c.w
+        for i in x0..x1 { c.pixels[base + i] = color }
+    }
+}
+
+pub fn SubcellCanvas.fill_u(mut c: SubcellCanvas, x: u64, y: u64, w: u64, h: u64, color: u32) {
+    for j in y..std.num.min(c.h, y + h) {
+        let base = j * c.w
+        for i in x..std.num.min(c.w, x + w) { c.pixels[base + i] = color }
+    }
+}
+
+// Sample the 8 subpixels for terminal cell (col, row); returns None when empty.
+pub fn SubcellCanvas.sample_cell(c: SubcellCanvas, col: u64, row: u64) -> Option<[u32; 8]> {
+    let dots: [u32; 8] = [0; 8]
+    let empty = true
+    for k in 0u64..8 {
+        let rgb = c.pixels[(row * c.step + k * c.step / 8) * c.w + col * 2 + k % 2]
+        dots[k] = if rgb == 0 { BG_RGB } else { rgb }
+        if dots[k] != BG_RGB { empty = false }
+    }
+    if empty { .None } else { .Some(dots) }
+}
+
+priv fn rgb_distance(a: u32, b: u32) -> u32 {
+    let r = (a >> 16).to_i32() - (b >> 16).to_i32()
+    let g = ((a >> 8) & 255).to_i32() - ((b >> 8) & 255).to_i32()
+    let blue = (a & 255).to_i32() - (b & 255).to_i32()
+    (r * r + g * g + blue * blue).to_u32()
+}
+
+// One terminal cell can only have two colors. Pick the source pair with
+// least squared RGB error, keeping the common one- and two-ink cases exact.
+pub fn quantize_subcell(dots: [u32; 8]) -> (u8, u32, u32) {
+    let colors: [u32; 8] = [0; 8]
+    let n = 0u64
+    let mask = 0u8
+    for k in 0u64..8 {
+        let c = dots[k]
+        if c == dots[0] { mask = mask | (1u8 << k.to_u8()) }
+        let seen = for i in 0..n { if colors[i] == c { break true } } else { false }
+        if !seen {
+            colors[n] = c
+            n += 1
+        }
+    }
+    if n == 1 { return (255, colors[0], BG_RGB) }
+    if n == 2 { return (mask, colors[0], colors[1]) }
+    let best = std.u32.MAX
+    let pair = (mask, colors[0], colors[1])
+    for i in 0..n {
+        for j in i + 1..n {
+            let error = 0u32
+            let bits = 0u8
+            for k in 0u64..8 {
+                let a = rgb_distance(dots[k], colors[i])
+                let b = rgb_distance(dots[k], colors[j])
+                if a <= b { bits = bits | (1u8 << k.to_u8()) }
+                error += std.num.min(a, b)
+            }
+            if error < best {
+                best = error
+                pair = (bits, colors[i], colors[j])
+            }
+        }
+    }
+    pair
+}

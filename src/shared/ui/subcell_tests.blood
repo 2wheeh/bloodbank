@@ -1,0 +1,33 @@
+namespace bloodbank.shared.ui
+
+test "SubcellCanvas fills, clamps, samples empty and non-empty cells, and quantizes 1/2/3+ colors" {
+    let c = SubcellCanvas.new(2, 1, 4)
+    assert c.sample_cell(0, 0).is_none()
+    c.fill(-2, -1, 4, 5, 0xec143c)
+    let .Some(dots) = c.sample_cell(0, 0) else { assert false }
+    assert c.sample_cell(1, 0).is_none()
+    let (mask1, fg1, bg1) = quantize_subcell(dots)
+    assert mask1 == 255 && fg1 == 0xec143c && bg1 == BG_RGB
+
+    c.fill_u(0, 0, 1, 4, 0xffefdf)
+    let .Some(dots2) = c.sample_cell(0, 0) else { assert false }
+    let (mask2, fg2, bg2) = quantize_subcell(dots2)
+    assert mask2 == 0b01010101 && fg2 == 0xffefdf && bg2 == 0xec143c
+
+    let three: [u32; 8] = [0x101010, 0x101010, 0x111111, 0xf0f0f0, 0xf0f0f0, 0xf0f0f0, 0xf0f0f0, 0xf0f0f0]
+    let (mask3, fg3, bg3) = quantize_subcell(three)
+    assert mask3 == 0b00000111 && fg3 == 0x101010 && bg3 == 0xf0f0f0
+}
+
+test "RGBA bitmap fonts measure and draw scaled text into RgbaCanvas" {
+    let w = measure_text_8x12("1.0 GB", 2, 2)
+    assert w > 0
+    let c = RgbaCanvas.new(80, 40)
+    c.draw_text_8x12(40, 2, 2, 2, "1.0 GB", 0xfff7ec, 255)
+    c.draw_text_7x10(40, 20, 2, 2, 1, "READY", 0xffc367, 200)
+    let lit = 0u64
+    for i in 0u64..c.w * c.h {
+        if c.pixels[i * 4 + 3] > 0 { lit += 1 }
+    }
+    assert lit > 50
+}

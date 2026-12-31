@@ -1,133 +1,141 @@
 namespace bloodbank.pages.live
 
+// Shared blood-bag liquid geometry and wave math used by both Subcell and Kitty renderers.
+fn bag_interior_bottom(x: i64) -> i64 {
+    if x < 41 || x >= 87 { 75 } else if x < 52 || x >= 76 { 78 } else { 80 }
+}
+
+fn bag_wave_crest(x: i64, strength: f64, angle: f64) -> f64 {
+    let fx = x.to_f64()
+    strength * (0.85 * std.f64.sin((fx - 38.0) * 0.15 - angle) + 0.32 * std.f64.sin(fx * 0.35 + angle))
+}
+
+fn bag_splash_lift(strength: f64, phase: f64) -> Option<f64> {
+    let f = phase - std.f64.floor(phase)
+    if f >= 0.42 { return .None }
+    .Some(5.0 * (strength - 2.0) * std.f64.sin(3.14159265 * f / 0.42))
+}
+
+fn bloodbank.features.prune.State.bag_wave_strength(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals) -> f64 {
+    if s.no_anim || t.rate <= 0.0 { return 0.0 }
+    let remaining = t.requested.saturating_sub(t.reclaimed).to_f64()
+    s.motion.energy * std.num.min(1.0, remaining / (0.4 * t.rate))
+}
+
 // Draw in the reference's 110 x 114 viewBox, then pack each 2 x 4 tile
 // into a terminal cell. Block terminals sample two rows per cell instead.
-priv struct Sprite {
-    w: u64, h: u64, step: u64, pixels: Vec<u32>,
-}
+priv fn bag_x(p: bloodbank.shared.ui.SubcellCanvas, x: u64) -> u64 { ((x - 9) * p.w + 55) / 110 }
+priv fn bag_y(p: bloodbank.shared.ui.SubcellCanvas, y: u64) -> u64 { ((y + 1) * p.h + 57) / 114 }
 
-priv fn Sprite.x(p: Sprite, x: u64) -> u64 { ((x - 9) * p.w + 55) / 110 }
-priv fn Sprite.y(p: Sprite, y: u64) -> u64 { ((y + 1) * p.h + 57) / 114 }
-
-// Details already snapped to the subpixel grid must not be rescaled.
-priv fn Sprite.fill(mut p: Sprite, x: u64, y: u64, w: u64, h: u64, color: u32) {
-    for j in y..std.num.min(p.h, y+h) {
-        for i in x..std.num.min(p.w, x+w) { p.pixels[j*p.w+i] = color }
-    }
-}
-
-priv fn Sprite.rect(mut p: Sprite, x: u64, y: u64, w: u64, h: u64, color: u32) {
-    let left = p.x(x)
-    let top = p.y(y)
-    p.fill(left, top, std.num.max(1u64, p.x(x+w)-left), std.num.max(1u64, p.y(y+h)-top), color)
+priv fn bag_rect(mut p: bloodbank.shared.ui.SubcellCanvas, x: u64, y: u64, w: u64, h: u64, color: u32) {
+    let left = bag_x(p, x)
+    let top = bag_y(p, y)
+    p.fill_u(left, top, std.num.max(1u64, bag_x(p, x+w)-left), std.num.max(1u64, bag_y(p, y+h)-top), color)
 }
 
 // The shoulders and lower weld mirror about x=64.
-priv fn Sprite.shell(mut p: Sprite) {
-    p.rect(10, 4, 108, 1, 0x33404b)
+priv fn bag_shell(mut p: bloodbank.shared.ui.SubcellCanvas) {
+    bag_rect(mut p, 10, 4, 108, 1, 0x33404b)
     for (x, y, bottom) in [
         (60u64, 10u64, 86u64), (54, 13, 86), (45, 15, 83), (38, 17, 80),
         (35, 20, 80), (33, 24, 76), (39, 80, 83), (51, 83, 86),
     ] {
-        p.rect(x, y, 128 - 2*x, bottom - y, 0xacbdcb)
+        bag_rect(mut p, x, y, 128 - 2*x, bottom - y, 0xacbdcb)
     }
     for (x, y, bottom) in [
         (61u64, 12u64, 84u64), (55, 15, 84), (45, 17, 81), (39, 19, 79),
         (37, 22, 79), (35, 26, 74), (42, 79, 81), (53, 81, 84),
     ] {
-        p.rect(x, y, 128 - 2*x, bottom - y, 0x354252)
+        bag_rect(mut p, x, y, 128 - 2*x, bottom - y, 0x354252)
     }
     // Draw the hanger over the weld so its return reaches the eyelet.
     let mid = p.w/2
     let stem = std.num.max(1u64, p.w/48)
-    let eye = p.y(13)
-    let bend = std.num.min(p.y(6), eye-2)
-    let left = mid - std.num.max(4u64, mid - p.x(56))
-    p.fill(mid-stem-1, 0, 2*stem+2, p.y(4), 0x8699af)
-    p.fill(mid-stem-1, eye, 2*stem+2, std.num.max(1u64, p.y(16)-eye), 0x101620)
-    p.fill(mid-stem, p.y(4), 2*stem, eye-p.y(4), 0xc5d8e0)
-    p.fill(left, bend, 2*stem, stem, 0xc5d8e0)
-    p.fill(left, bend, stem, eye-bend, 0xc5d8e0)
-    p.fill(left, eye-stem, mid-left, stem, 0xc5d8e0)
-    p.rect(39, 24, 50, 51, 0x536477)
-    p.rect(41, 25, 46, 49, 0x233142)
-    let marks = std.num.min(10u64, (p.y(78)-p.y(24))/2+1)
+    let eye = bag_y(p, 13)
+    let bend = std.num.min(bag_y(p, 6), eye-2)
+    let left = mid - std.num.max(4u64, mid - bag_x(p, 56))
+    p.fill_u(mid-stem-1, 0, 2*stem+2, bag_y(p, 4), 0x8699af)
+    p.fill_u(mid-stem-1, eye, 2*stem+2, std.num.max(1u64, bag_y(p, 16)-eye), 0x101620)
+    p.fill_u(mid-stem, bag_y(p, 4), 2*stem, eye-bag_y(p, 4), 0xc5d8e0)
+    p.fill_u(left, bend, 2*stem, stem, 0xc5d8e0)
+    p.fill_u(left, bend, stem, eye-bend, 0xc5d8e0)
+    p.fill_u(left, eye-stem, mid-left, stem, 0xc5d8e0)
+    bag_rect(mut p, 39, 24, 50, 51, 0x536477)
+    bag_rect(mut p, 41, 25, 46, 49, 0x233142)
+    let marks = std.num.min(10u64, (bag_y(p, 78)-bag_y(p, 24))/2+1)
     for i in 0..marks {
-        let y = p.y(24) + i*(p.y(78)-p.y(24))/(marks-1)
-        for x in [16u64,108] { p.fill(p.x(x), y, p.x(x+4)-p.x(x), 1, 0x435665) }
+        let y = bag_y(p, 24) + i*(bag_y(p, 78)-bag_y(p, 24))/(marks-1)
+        for x in [16u64,108] { p.fill_u(bag_x(p, x), y, bag_x(p, x+4)-bag_x(p, x), 1, 0x435665) }
     }
 }
 
-priv fn Sprite.liquid(mut p: Sprite, s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals) -> Option<u64> {
+priv fn bag_liquid(mut p: bloodbank.shared.ui.SubcellCanvas, s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals) -> Option<u64> {
     if s.capacity == 0 || t.requested == 0 { return .None }
     let scale = 54.0 / s.capacity.to_f64()
     let goal = std.num.clamp(std.f64.round(80.0 - scale * std.num.min(t.requested, s.capacity).to_f64()).to_u64(), 24u64, 80u64)
     let level = 80.0 - scale * std.num.min(t.reclaimed, s.capacity).to_f64()
-    let remaining = t.requested.saturating_sub(t.reclaimed).to_f64()
-    let strength = if !s.no_anim && t.rate > 0.0 { s.motion.energy * std.num.min(1.0, remaining / (0.4 * t.rate)) } else { 0.0 }
+    let strength = s.bag_wave_strength(t)
     let angle = s.motion.wave_phase * 6.283185307
     for i in 0u64..18 {
         let x = 38 + i*3
-        let fx = x.to_f64()
-        let crest = strength * (0.85 * std.f64.sin((fx - 38.0)*0.15 - angle) + 0.32 * std.f64.sin(fx*0.35 + angle))
+        let crest = bag_wave_crest(x.to_i64(), strength, angle)
         let top = std.num.max(24u64, std.f64.round(level + crest).to_u64())
-        let bottom = if x < 41 || x >= 87 { 75u64 } else if x < 52 || x >= 76 { 78u64 } else { 80u64 }
+        let bottom = bag_interior_bottom(x.to_i64()).to_u64()
         let width = std.num.min(3u64, 90 - x)
-        if goal < bottom { p.rect(x, goal, width, bottom - goal, 0x512337) }
+        if goal < bottom { bag_rect(mut p, x, goal, width, bottom - goal, 0x512337) }
         if top >= bottom { continue }
         let height = bottom.saturating_sub(top)
-        p.rect(x, top, width, height, bloodbank.shared.ui.DROP)
-        p.rect(x, top, width, std.num.min(2u64, height), 0xff6976)
+        bag_rect(mut p, x, top, width, height, bloodbank.shared.ui.DROP)
+        bag_rect(mut p, x, top, width, std.num.min(2u64, height), 0xff6976)
         let shadow = std.num.max(top, if x < 49 || x >= 79 { 69u64 } else { 72u64 })
-        if shadow < bottom { p.rect(x, shadow, width, bottom - shadow, 0xa50629) }
+        if shadow < bottom { bag_rect(mut p, x, shadow, width, bottom - shadow, 0xa50629) }
         if strength > 2.0 && (i == 3 || i == 14) {
             let phase = s.motion.wave_phase + if i == 3 { 0.0 } else { 0.5 }
-            let f = phase - std.f64.floor(phase)
-            if f >= 0.42 { continue }
-            let lift = (5.0 * (strength - 2.0) * std.f64.sin(3.14159265 * f / 0.42)).to_u64()
+            let .Some(raw_lift) = bag_splash_lift(strength, phase) else { continue }
+            let lift = raw_lift.to_u64()
             if lift > 1 {
                 let y = std.num.max(24u64, top.saturating_sub(lift).saturating_sub(1))
-                p.rect(x, y, 2, std.num.min(2u64, bottom.saturating_sub(y)), 0xff7785)
+                bag_rect(mut p, x, y, 2, std.num.min(2u64, bottom.saturating_sub(y)), 0xff7785)
             }
         }
     }
     if t.active > 0 { .Some(goal) } else { .None }
 }
 
-priv fn Sprite.details(mut p: Sprite, busy: bool, drip: f64, goal: Option<u64>) {
-    p.rect(37, 26, 2, 44, 0xedfbff)
-    p.rect(41, 28, 2, 28, 0xffaeb6)
-    p.rect(41, 59, 2, 5, 0xff889c)
-    p.rect(90, 26, 1, 48, 0xf9abb3)
-    let right = p.x(87)
-    let ticks = std.num.min(12u64, (p.y(73)-p.y(29))/2+1)
+priv fn bag_details(mut p: bloodbank.shared.ui.SubcellCanvas, busy: bool, drip: f64, goal: Option<u64>) {
+    bag_rect(mut p, 37, 26, 2, 44, 0xedfbff)
+    bag_rect(mut p, 41, 28, 2, 28, 0xffaeb6)
+    bag_rect(mut p, 41, 59, 2, 5, 0xff889c)
+    bag_rect(mut p, 90, 26, 1, 48, 0xf9abb3)
+    let right = bag_x(p, 87)
+    let ticks = std.num.min(12u64, (bag_y(p, 73)-bag_y(p, 29))/2+1)
     for i in 0..ticks {
-        let len = if i%2 == 0 { std.num.max(2u64, right-p.x(81)) } else { std.num.max(1u64, right-p.x(84)) }
-        let y = p.y(29) + i*(p.y(73)-p.y(29))/(ticks-1)
-        p.fill(right-len, y, len, 1, 0xfcdce3)
+        let len = if i%2 == 0 { std.num.max(2u64, right-bag_x(p, 81)) } else { std.num.max(1u64, right-bag_x(p, 84)) }
+        let y = bag_y(p, 29) + i*(bag_y(p, 73)-bag_y(p, 29))/(ticks-1)
+        p.fill_u(right-len, y, len, 1, 0xfcdce3)
     }
     if goal is .Some(g) {
         let dash = std.num.max(1u64, (p.w*2+55)/110)
-        let x = p.x(28)
-        while x < p.x(100) {
-            p.fill(x, p.y(g), dash, 1, 0xff8795)
+        let x = bag_x(p, 28)
+        while x < bag_x(p, 100) {
+            p.fill_u(x, bag_y(p, g), dash, 1, 0xff8795)
             x += dash * 2
         }
     }
-    p.label()
-    p.ports(busy, drip)
+    bag_label(mut p)
+    bag_ports(mut p, busy, drip)
 }
 
 // Keep the barcode in its own terminal row. Its dark bars and the red
 // cross would otherwise compete for the same ink against the cream paper.
-priv fn Sprite.label(mut p: Sprite) {
-    let left = p.x(49)/2*2
-    let right = (p.x(76)+1)/2*2
-    let top = p.y(44)
-    let bottom = (p.y(67)+p.step-1)/p.step*p.step
+priv fn bag_label(mut p: bloodbank.shared.ui.SubcellCanvas) {
+    let left = bag_x(p, 49)/2*2
+    let right = (bag_x(p, 76)+1)/2*2
+    let top = bag_y(p, 44)
+    let bottom = (bag_y(p, 67)+p.step-1)/p.step*p.step
     let height = bottom-top
-    p.fill(left+1, top+1, right-left, height, 0x960824)
-    p.fill(left, top, right-left, height, 0xffefdf)
+    p.fill_u(left+1, top+1, right-left, height, 0x960824)
+    p.fill_u(left, top, right-left, height, 0xffefdf)
     let first = (top+p.step-1)/p.step*p.step
     let bars = if bottom-first >= p.step+3 { p.step } else { 0u64 }
     let arm = (bottom-bars-first-1)/2
@@ -135,87 +143,42 @@ priv fn Sprite.label(mut p: Sprite) {
     let cx = (left+right)/2
     let cy = first+arm
     let wide = std.num.min(if p.step == 2 { arm*2 } else { arm }, (right-left)/2-1)
-    p.fill(cx-half, cy-arm, 2*half+1, 2*arm+1, 0xdc1030)
-    p.fill(cx-wide, cy-half, 2*wide+1, 2*half+1, 0xdc1030)
+    p.fill_u(cx-half, cy-arm, 2*half+1, 2*arm+1, 0xdc1030)
+    p.fill_u(cx-wide, cy-half, 2*wide+1, 2*half+1, 0xdc1030)
     if bars > 0 {
         let x = left+1
         while x < right-1 {
-            p.fill(x, bottom-bars+1, 1, bars/2, 0x383240)
+            p.fill_u(x, bottom-bars+1, 1, bars/2, 0x383240)
             x += 2
         }
     }
 }
 
-priv fn Sprite.ports(mut p: Sprite, busy: bool, drip: f64) {
+priv fn bag_ports(mut p: bloodbank.shared.ui.SubcellCanvas, busy: bool, drip: f64) {
     let mid = p.w/2
-    let port = p.x(52)/2*2
-    let cap = (p.y(86)+p.step-1)/p.step*p.step
+    let port = bag_x(p, 52)/2*2
+    let cap = (bag_y(p, 86)+p.step-1)/p.step*p.step
     let neck = std.num.max(1u64, p.w/32)
-    p.fill(port-neck, p.y(83), 2*neck, cap-p.y(83), 0x97acc1)
-    p.fill(port-neck-1, cap, 2*neck+2, p.step/2, 0xe2495e)
+    p.fill_u(port-neck, bag_y(p, 83), 2*neck, cap-bag_y(p, 83), 0x97acc1)
+    p.fill_u(port-neck-1, cap, 2*neck+2, p.step/2, 0xe2495e)
 
     // Keep both side walls out of the cells carrying the falling drop.
     let half = if mid%2 == 0 { 3u64 } else { 2u64 }
-    let top = (p.y(89)+1)/p.step*p.step-1
-    let bottom = p.y(104)
-    let pool = std.num.min(bottom-1, p.y(100))
+    let top = (bag_y(p, 89)+1)/p.step*p.step-1
+    let bottom = bag_y(p, 104)
+    let pool = std.num.min(bottom-1, bag_y(p, 100))
     let tip = if busy { 0xff3859u32 } else { 0x8399acu32 }
-    p.fill(mid-neck, p.y(85), 2*neck, top.saturating_sub(p.y(85)), 0xbdcddd)
-    p.fill(mid-half, top, 2*half, bottom-top, 0x8c9eb1)
-    p.fill(mid-half+1, top+1, 2*half-2, pool.saturating_sub(top+1), 0x182031)
-    p.fill(mid-half+1, pool, 2*half-2, bottom-pool, tip)
-    p.fill(mid-neck, bottom, 2*neck, p.y(107).saturating_sub(bottom), 0x93a5b9)
-    p.fill(mid-1, p.y(107), 2, p.y(112)-p.y(107), tip)
+    p.fill_u(mid-neck, bag_y(p, 85), 2*neck, top.saturating_sub(bag_y(p, 85)), 0xbdcddd)
+    p.fill_u(mid-half, top, 2*half, bottom-top, 0x8c9eb1)
+    p.fill_u(mid-half+1, top+1, 2*half-2, pool.saturating_sub(top+1), 0x182031)
+    p.fill_u(mid-half+1, pool, 2*half-2, bottom-pool, tip)
+    p.fill_u(mid-neck, bottom, 2*neck, bag_y(p, 107).saturating_sub(bottom), 0x93a5b9)
+    p.fill_u(mid-1, bag_y(p, 107), 2, bag_y(p, 112)-bag_y(p, 107), tip)
     if busy && pool > top+2 {
         let y = top+1 + ((pool-top-2).to_f64()*drip).to_u64()
-        p.fill(mid-1, y, 2, 1, tip)
-        p.fill(mid-half+1, y+1, 2*half-2, 1, tip)
+        p.fill_u(mid-1, y, 2, 1, tip)
+        p.fill_u(mid-half+1, y+1, 2*half-2, 1, tip)
     }
-}
-
-fn distance(a: u32, b: u32) -> u32 {
-    let r = (a >> 16).to_i32() - (b >> 16).to_i32()
-    let g = ((a >> 8) & 255).to_i32() - ((b >> 8) & 255).to_i32()
-    let blue = (a & 255).to_i32() - (b & 255).to_i32()
-    (r*r + g*g + blue*blue).to_u32()
-}
-
-// One terminal cell can only have two colors. Pick the source pair with
-// least squared RGB error, keeping the common one- and two-ink cases exact.
-fn quantize(dots: [u32; 8]) -> (u8, u32, u32) {
-    let colors: [u32; 8] = [0; 8]
-    let n = 0u64
-    let mask = 0u8
-    for k in 0u64..8 {
-        let c = dots[k]
-        if c == dots[0] { mask = mask | (1u8 << k.to_u8()) }
-        let seen = for i in 0..n { if colors[i] == c { break true } } else { false }
-        if !seen {
-            colors[n] = c
-            n += 1
-        }
-    }
-    if n == 1 { return (255, colors[0], bloodbank.shared.ui.BG_RGB) }
-    if n == 2 { return (mask, colors[0], colors[1]) }
-    let best = std.u32.MAX
-    let pair = (mask, colors[0], colors[1])
-    for i in 0..n {
-        for j in i+1..n {
-            let error = 0u32
-            let bits = 0u8
-            for k in 0u64..8 {
-                let a = distance(dots[k], colors[i])
-                let b = distance(dots[k], colors[j])
-                if a <= b { bits = bits | (1u8 << k.to_u8()) }
-                error += std.num.min(a, b)
-            }
-            if error < best {
-                best = error
-                pair = (bits, colors[i], colors[j])
-            }
-        }
-    }
-    pair
 }
 
 priv fn silhouette(dots: [u32; 8]) -> (u8, u32, u32) {
@@ -230,27 +193,21 @@ priv fn silhouette(dots: [u32; 8]) -> (u8, u32, u32) {
     (mask, ink, bloodbank.shared.ui.BG_RGB)
 }
 
-priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
-    let step = p.step
+priv fn blit_sprite(p: bloodbank.shared.ui.SubcellCanvas, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
     let cols = p.w/2
     let x0 = a.x.to_u64() + (a.w.to_u64()-cols)/2
+    let cross_row = bag_y(p, 53)/p.step
     for y in 0..a.h.to_u64() {
         for x in 0..cols {
-            let dots: [u32; 8] = [0; 8]
-            let empty = true
-            for k in 0u64..8 {
-                let rgb = p.pixels[(y*step + k*step/8)*p.w + x*2 + k%2]
-                dots[k] = if rgb == 0 { bloodbank.shared.ui.BG_RGB } else { rgb }
-                if dots[k] != bloodbank.shared.ui.BG_RGB { empty = false }
-            }
-            if empty { continue }
+            let .Some(dots) = p.sample_cell(x, y) else { continue }
             let row = a.y.to_u64()+y
-            if g.glyphs == .Ascii && x == (cols-1)/2 && y == p.y(53)/step {
+            if g.glyphs == .Ascii && x == (cols-1)/2 && y == cross_row {
                 terminal.put_char(mut g, x0+x, row, std.text.Char('+'),
                     terminal.style_fg_bg(terminal.hex_color(0xdc1030), terminal.hex_color(0xffefdf)))
                 continue
             }
-            let (mask, fg, bg) = if mono || g.glyphs == .Ascii { silhouette(dots) } else { quantize(dots) }
+            let (mask, fg, bg) = if mono || g.glyphs == .Ascii { silhouette(dots) }
+                else { bloodbank.shared.ui.quantize_subcell(dots) }
             let style = terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bg))
             terminal.put_octant(mut g, x0+x, row, mask, style)
         }
@@ -263,14 +220,12 @@ priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Total
     if a.w < 19 || a.h < 10 { return }
     // The SVG is 110:114 and terminal cells are twice as tall as wide.
     let cols = std.num.min(a.w.to_u64(), (a.h.to_u64()*220 + 57)/114)
-    let w = cols*2
     let step = if g.glyphs == .Octant { 4u64 } else { 2u64 }
-    let h = a.h.to_u64() * step
-    let p = Sprite { w, h, step, pixels: Vec.filled(w*h, 0u32) }
-    p.shell()
-    let goal = p.liquid(s, t)
-    p.details(t.active > 0 && !s.no_anim, s.motion.drip_phase, goal)
-    p.blit(a, mut g, mono)
+    let p = bloodbank.shared.ui.SubcellCanvas.new(cols, a.h.to_u64(), step)
+    bag_shell(mut p)
+    let goal = bag_liquid(mut p, s, t)
+    bag_details(mut p, t.active > 0 && !s.no_anim, s.motion.drip_phase, goal)
+    blit_sprite(p, a, mut g, mono)
 }
 
 priv fn drop(a: ui.tokens.Area, mut g: terminal.Grid, mono: bool, kitty: bool = false) {
@@ -281,26 +236,26 @@ priv fn drop(a: ui.tokens.Area, mut g: terminal.Grid, mono: bool, kitty: bool = 
     if g.glyphs == .Octant {
         // 8 x 11 vertical drop (matching the 16 x 22 HTML mark) with every
         // 2 x 4 cell limited to two colors so edges and the + stay crisp.
-        let p = Sprite { w: 8, h: 12, step: 4, pixels: Vec.filled(96, 0u32) }
-        p.fill(3, 1, 2, 2, red)
-        p.fill(2, 3, 4, 1, red)
-        p.fill(1, 4, 6, 1, red)
-        p.fill(0, 5, 8, 5, red)
-        p.fill(1, 10, 6, 1, red)
-        p.fill(2, 11, 4, 1, red)
-        p.fill(3, 6, 2, 4, cross)
-        p.fill(2, 7, 4, 2, cross)
-        p.blit(a, mut g, mono)
+        let p = bloodbank.shared.ui.SubcellCanvas.new(4, 3, 4)
+        p.fill_u(3, 1, 2, 2, red)
+        p.fill_u(2, 3, 4, 1, red)
+        p.fill_u(1, 4, 6, 1, red)
+        p.fill_u(0, 5, 8, 5, red)
+        p.fill_u(1, 10, 6, 1, red)
+        p.fill_u(2, 11, 4, 1, red)
+        p.fill_u(3, 6, 2, 4, cross)
+        p.fill_u(2, 7, 4, 2, cross)
+        blit_sprite(p, a, mut g, mono)
     } else {
         // 8 x 6 quadrant grid (2 x 2 per cell) for Block terminals.
-        let p = Sprite { w: 8, h: 6, step: 2, pixels: Vec.filled(48, 0u32) }
-        p.fill(3, 0, 2, 1, red)
-        p.fill(2, 1, 4, 1, red)
-        p.fill(1, 2, 6, 1, red)
-        p.fill(0, 3, 8, 2, red)
-        p.fill(1, 5, 6, 1, red)
-        p.fill(3, 2, 2, 3, cross)
-        p.fill(2, 3, 4, 1, cross)
-        p.blit(a, mut g, mono)
+        let p = bloodbank.shared.ui.SubcellCanvas.new(4, 3, 2)
+        p.fill_u(3, 0, 2, 1, red)
+        p.fill_u(2, 1, 4, 1, red)
+        p.fill_u(1, 2, 6, 1, red)
+        p.fill_u(0, 3, 8, 2, red)
+        p.fill_u(1, 5, 6, 1, red)
+        p.fill_u(3, 2, 2, 3, cross)
+        p.fill_u(2, 3, 4, 1, cross)
+        blit_sprite(p, a, mut g, mono)
     }
 }
