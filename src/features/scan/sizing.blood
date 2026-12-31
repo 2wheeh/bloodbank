@@ -9,68 +9,28 @@ struct Output {
     candidate: Option<bloodbank.shared.Candidate> = .None,
 }
 
-enum ResultSize { Sized(bloodbank.shared.sys.Measurement), Protected, Cancelled, Failed }
-
-fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child: bloodbank.shared.sys.Child,
-                 rule: Option<u64>, repo: bool, age: u64, base_depth: u64) -> bool needs { std.os.Libc, bloodbank.shared.sys.GitInspect } {
-    let target = std.path.join(path, child.name)
-    let eligible = rule.is_some() && plan.builds && age >= plan.older_hours && !within(plan.cwd, target) &&
-                   !s.protected.contains(child.id) && s.seen.insert(child.id)
-    if eligible {
-        for skip in plan.ignore {
-            if within(skip, target) { eligible = false; break }
-        }
-    }
-    if eligible && repo {
-        eligible = bloodbank.shared.sys.GitInspect.untracked(mut s.cache, path, child.name, true) catch {
-            std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => {
-                if s.in_tree { s.tree_incomplete = true } else { s.incomplete = true }
-                false
-            },
-        }
-    }
-    if !s.in_tree && !eligible { return true }
-    let st = dir.fstatat(child.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
-    if bloodbank.shared.sys.file_id(st) != child.id || std.sys.stat_meta(st).kind != .Dir ||
-       !bloodbank.shared.sys.resident(st, child.id.dev) { return false }
-    let entry = bloodbank.shared.sys.identity(st)
-    let job = Output { path: move target, entry, base_depth: if s.in_tree { base_depth } else { 0 } }
-    if eligible && rule is .Some(i) {
-        job.candidate = .Some(.{
-            root: if path == "/" { "/" } else { "$path/" }, name: child.name.clone(), kind: .Build(s.rules[i].kind),
-            bytes: 0, age_hours: age, in_repo: repo, entry: .Some(entry),
-        })
-    }
-    s.jobs.push(move job)
-    true
-}
-
-// Reserve room for the source stack, TUI, and transient Git/ignore handles.
-// Share a work-stealing DirFd pool across all queued outputs so even a single
-// large build saturates every worker.
-fn Scanner.sizes(s: Scanner, plan: Plan) -> Vec<ResultSize> needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
-    let limit = std.num.min(std.tasks.Tasks.width(), 12u64)
-    let budget = bloodbank.shared.sys.size_fd_budget(limit, 16)
-    size_wave(s.jobs, s.ignored, plan.cancelled, budget)
-}
-
-fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { std.os.Libc } {
-    let jobs = std.mem.replace(mut s.jobs, Vec.new<Output>())
-    for i in 0..jobs.len() {
-        if plan.cancelled.load(.Relaxed) { return }
-        if results[i] is .Failed { s.incomplete = true }
-        let .Sized(m) = results[i] else { continue }
-        let .Some(candidate) = jobs[i].candidate else { continue }
+fn Scanner.publish_output_indices(mut s: Scanner, plan: Plan, outputs: [OutputSlot], indices: [u64]) needs { std.os.Libc } {
+    let ordered = Vec.new<u64>()
+    for idx in indices { ordered.push(idx) }
+    ordered.sort_by { a, b => outputs[a].path.cmp(outputs[b].path) }
+    for idx in ordered {
+        let slot = outputs[idx]
+        if slot.discard || slot.cancelled || slot.protected { continue }
+        if slot.failed { s.incomplete = true; continue }
+        if slot.pending_tasks != 0 { s.incomplete = true; continue }
+        let .Some(candidate) = slot.candidate else { continue }
+        let m = slot.m
         if m.nested || !m.env_dirs.is_empty() { continue }
-        if !bloodbank.shared.sys.same_entry(jobs[i].path, jobs[i].entry, true) { s.incomplete = true; continue }
+        if !bloodbank.shared.sys.same_entry(slot.path, slot.entry, true) { s.incomplete = true; continue }
         // Each build must release its own links even if another build
         // already accounted for all of their blocks in the displayed total.
         if m.bytes < plan.min_build_bytes && m.total(Set.new()) < plan.min_build_bytes { continue }
         let item = candidate.clone()
+        item.age_hours = slot.age_hours
         item.bytes = m.total(s.counted)
-        let _ = plan.found.fetch_add(1, .Relaxed)
-        let _ = plan.found_bytes.fetch_add(item.bytes, .Relaxed)
-        if s.collect_repos && jobs[i].base_depth == 0 {
+        s.exact_found = s.exact_found.saturating_add(1)
+        s.exact_bytes = s.exact_bytes.saturating_add(item.bytes)
+        if s.collect_repos && slot.base_depth == 0 {
             // Keep the hardlink credit already published for a standalone
             // build in case a later registration supplies its parent.
             s.standalone.push((s.items.len(), item.bytes.saturating_sub(m.bytes)))
@@ -78,10 +38,4 @@ fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { st
         for link in m.links.keys_view() { let _ = s.counted.insert(link) }
         s.items.push(move item)
     }
-}
-
-fn Scanner.flush(mut s: Scanner, plan: Plan) needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
-    if s.jobs.is_empty() || plan.cancelled.load(.Relaxed) { s.jobs.clear(); return }
-    let results = s.sizes(plan)
-    s.publish(plan, results)
 }

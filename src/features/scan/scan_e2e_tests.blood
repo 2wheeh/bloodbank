@@ -129,9 +129,7 @@ test "ignored container probe stops after two levels while finding shallow point
     }
 }
 
-test "progressive build batches grow 8 to 64 and mid-scan cancel keeps measured items as partial" {
-    assert next_batch_limit(8) == 16 && next_batch_limit(16) == 32
-    assert next_batch_limit(32) == 64 && next_batch_limit(64) == 64
+test "streaming scan keeps completed items as partial on mid-scan cancel without tainting incomplete" {
     provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -145,25 +143,31 @@ test "progressive build batches grow 8 to 64 and mid-scan cancel keeps measured 
         let plan = Plan { roots: [root.clone()], min_build_bytes: 0, cwd: root.clone() }
         let s = Scanner {
             rules: bloodbank.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
-            gitignore: walk.Ignore.empty(), collect_repos: false,
+            collect_repos: false,
         }
-        assert s.batch_limit == 8
         let st = std.os.lstat(root)?
         let dev = std.sys.stat_dev(st)
+        let first_wave = Vec.new<ScanTask>()
+        defer { for t in move first_wave { close_scan_task(move t) } }
         for i in 0u64..8 {
             let dir = "$root/p$i"
             let fd = std.os.DirFd.open_dir_nofollow(dir)?
-            defer std.os.DirFd.close_quiet(move fd)
-            assert s.visit(plan, mut fd, dir, "", dev, false) is .Done(_)
+            first_wave.push(ScanTask.Discover {
+                dir: move fd, path: dir, rel: "", dev, in_git: false, mode: .Source, depth: 0,
+                scope_id: .None, from_hidden: false, external_marker: .None, ignore_frames: [],
+            })
         }
-        assert s.items.len() == 8 && s.batch_limit == 16
-        assert plan.found.load(.Relaxed) == 8 && !s.incomplete
+        s.run_seeds(plan, move std.mem.replace(mut first_wave, Vec.new<ScanTask>()))
+        assert s.items.len() == 8 && plan.found.load(.Relaxed) == 8 && !s.incomplete
         plan.cancelled.store(true, .Relaxed)
-        let rest = "$root/p8"
-        let rfd = std.os.DirFd.open_dir_nofollow(rest)?
-        defer std.os.DirFd.close_quiet(move rfd)
-        assert s.visit(plan, mut rfd, rest, "", dev, false) is .Cancelled
-        s.flush(plan)
+        let rest_dir = "$root/p8"
+        let rfd = std.os.DirFd.open_dir_nofollow(rest_dir)?
+        let cancel_wave = Vec.new<ScanTask>()
+        cancel_wave.push(ScanTask.Discover {
+            dir: move rfd, path: rest_dir, rel: "", dev, in_git: false, mode: .Source, depth: 0,
+            scope_id: .None, from_hidden: false, external_marker: .None, ignore_frames: [],
+        })
+        s.run_seeds(plan, move cancel_wave)
         let ordered = s.ordered()
         assert ordered.len() == 8 && !s.incomplete && plan.cancelled.load(.Relaxed)
         let total = 0u64

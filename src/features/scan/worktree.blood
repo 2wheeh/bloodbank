@@ -1,51 +1,49 @@
 namespace bloodbank.features.scan
 
-fn Scanner.worktree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat) -> bool {
-    let id = bloodbank.shared.sys.file_id(opened)
-    if !plan.worktrees || s.excluded_parents.contains(id) || path == "/" { return false }
-    for skip in plan.ignore {
-        if std.path.is_under_in(.Posix, skip, path) { return false }
-    }
-    s.seen.insert(id)
-}
-
 // Source entries were accumulated during discovery. Fold the disjoint
 // pruned subtrees into that snapshot before publishing any child links.
-fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, age: u64) needs { ScanEnv } {
-    let results = s.sizes(plan)
-    let size = std.mem.replace(mut s.tree, bloodbank.shared.sys.Measurement {})
-    s.in_tree = false
-    for result in results {
-        if result is .Sized(m) { size.include(m) }
-        else if result is .Cancelled {
+fn Scanner.finish_tree_record(mut s: Scanner, plan: Plan, tree: TreeRecord, outputs: [OutputSlot])
+                              needs { std.os.Libc, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
+    let size = tree.source_tree.clone()
+    for idx in tree.output_indices {
+        let slot = outputs[idx]
+        if slot.cancelled {
+            size.protected = true
+        } else if slot.failed || slot.pending_tasks != 0 {
+            size.protected = true
+            s.incomplete = true
+        } else if slot.protected || slot.discard {
             size.protected = true
         } else {
-            size.protected = true
-            if result is .Failed { s.incomplete = true }
+            size.include(slot.m)
         }
     }
-    if plan.cancelled.load(.Relaxed) { s.jobs.clear(); return }
-    let wt = bloodbank.shared.sys.GitInspect.inspect(mut s.cache, path, plan.cwd, size, plan.cancelled)
+    let wt = match tree.inspected {
+        .Some(done) => done,
+        .None => {
+            if plan.cancelled.load(.Relaxed) { return }
+            bloodbank.shared.sys.GitInspect.inspect(mut s.cache, tree.path, plan.cwd, size, plan.cancelled)
+        },
+    }
     let bytes = size.total(s.counted)
     let first = s.items.len()
     // An orphan's broken Git pointer can also prevent index inspection.
     // Its builds are suppressed, so that failure cannot affect siblings.
-    if wt.status == .Orphan && !wt.submodule { s.jobs.clear() }
-    else {
-        if s.tree_incomplete { s.incomplete = true }
-        s.publish(plan, results)
+    if !(wt.status == .Orphan && !wt.submodule) {
+        if tree.tree_incomplete { s.incomplete = true }
+        s.publish_output_indices(plan, outputs, tree.output_indices)
     }
-    if wt.submodule || age < plan.older_hours || plan.cancelled.load(.Relaxed) { return }
-    let entry = bloodbank.shared.sys.identity(opened)
-    if !bloodbank.shared.sys.same_entry(path, entry, true) { s.incomplete = true; return }
-    let name = std.path.file_name(path) catch { NotFound {} => return }
-    let root = path[0..path.len()-name.len()].clone()
+    if wt.submodule || tree.age < plan.older_hours { return }
+    let entry = bloodbank.shared.sys.identity(tree.opened)
+    if !bloodbank.shared.sys.same_entry(tree.path, entry, true) { s.incomplete = true; return }
+    let name = std.path.file_name(tree.path) catch { NotFound {} => return }
+    let root = tree.path[0..tree.path.len()-name.len()].clone()
     let parent = s.items.len()
     let children = 0u64
     // An explicit checkout subdirectory may have published builds before
     // reverse discovery reached their owner. Link them by directory identity,
     // including case aliases, and restore links deducted by size.total.
-    let id = bloodbank.shared.sys.file_id(opened)
+    let id = bloodbank.shared.sys.file_id(tree.opened)
     if !s.collect_repos && s.root_ancestors.contains(id) {
         for (index, credit) in s.standalone {
             let ancestors = ancestor_ids(s.items[index].root) catch {
@@ -61,17 +59,17 @@ fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CS
         s.items[i].parent = .Some(parent)
         children = children.saturating_add(s.items[i].bytes)
     }
-    let _ = plan.found.fetch_add(1, .Relaxed)
+    s.exact_found = s.exact_found.saturating_add(1)
     if wt.status.tier() != .Blocked {
         // Child builds have already published their allocations.
-        let _ = plan.found_bytes.fetch_add(bytes.saturating_sub(children), .Relaxed)
+        s.exact_bytes = s.exact_bytes.saturating_add(bytes.saturating_sub(children))
         for link in size.links.keys_view() { let _ = s.counted.insert(link) }
     } else {
-        let _ = plan.found_blocked.fetch_add(1, .Relaxed)
+        s.exact_blocked = s.exact_blocked.saturating_add(1)
     }
     s.items.push(.{
         root: move root, name: move name, kind: .Worktree, entry: .Some(entry),
-        status: wt.status, has_env: wt.has_env, bytes, age_hours: age,
+        status: wt.status, has_env: wt.has_env, bytes, age_hours: tree.age,
     })
 }
 
