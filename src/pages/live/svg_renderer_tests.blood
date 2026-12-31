@@ -1,0 +1,966 @@
+namespace bloodbank.pages.live
+
+priv const SVG_CELL_W: u64 = 8
+priv const SVG_CELL_H: u64 = 16
+priv const SVG_TEXT_BASELINE: u64 = 12
+priv const SVG_DEFAULT_FG: u32 = 0xe6edf3
+priv const SVG_DEFAULT_BG: u32 = 0x0d151e
+
+// 2-bit arm weights per code point in U+2500..U+257F:
+// up = bits 0..1, right = bits 2..3, down = bits 4..5, left = bits 6..7
+// 0 = none, 1 = light/single, 2 = heavy, 3 = double.
+// 0x00 marks dashed, rounded, or diagonal glyphs handled explicitly.
+priv const BOX_ARMS: [u8; 128] = [
+    0x44, 0x88, 0x11, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0x18, 0x24, 0x28,
+    0x50, 0x90, 0x60, 0xa0, 0x05, 0x09, 0x06, 0x0a, 0x41, 0x81, 0x42, 0x82, 0x15, 0x19, 0x16, 0x25,
+    0x26, 0x1a, 0x29, 0x2a, 0x51, 0x91, 0x52, 0x61, 0x62, 0x92, 0xa1, 0xa2, 0x54, 0x94, 0x58, 0x98,
+    0x64, 0xa4, 0x68, 0xa8, 0x45, 0x85, 0x49, 0x89, 0x46, 0x86, 0x4a, 0x8a, 0x55, 0x95, 0x59, 0x99,
+    0x56, 0x65, 0x66, 0x96, 0x5a, 0xa5, 0x69, 0x9a, 0xa9, 0xa6, 0x6a, 0xaa, 0x00, 0x00, 0x00, 0x00,
+    0xcc, 0x33, 0x1c, 0x34, 0x3c, 0xd0, 0x70, 0xf0, 0x0d, 0x07, 0x0f, 0xc1, 0x43, 0xc3, 0x1d, 0x37,
+    0x3f, 0xd1, 0x73, 0xf3, 0xdc, 0x74, 0xfc, 0xcd, 0x47, 0xcf, 0xdd, 0x77, 0xff, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x40, 0x01, 0x04, 0x10, 0x80, 0x02, 0x08, 0x20, 0x48, 0x21, 0x84, 0x12,
+]
+
+priv fn svg_palette_cube(i: u32) -> u32 {
+    if i == 0 { 0 } else { 55 + 40 * i }
+}
+
+priv fn svg_palette_rgb(idx: u8) -> u32 {
+    let i = idx.to_u32()
+    if i < 16 {
+        let ansi: [u32; 16] = [
+            0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
+            0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+        ]
+        ansi[i.to_u64()]
+    } else if i < 232 {
+        let n = i - 16
+        (svg_palette_cube(n / 36) << 16)
+            | (svg_palette_cube((n / 6) % 6) << 8)
+            | svg_palette_cube(n % 6)
+    } else {
+        let gray = 8 + 10 * (i - 232)
+        (gray << 16) | (gray << 8) | gray
+    }
+}
+
+priv fn svg_resolve_color(c: terminal.Color, fallback: u32) -> u32 {
+    match c {
+        .Default => fallback,
+        .Ansi { idx } => svg_palette_rgb(idx),
+        .Palette { idx } => svg_palette_rgb(idx),
+        .Rgb { r, g, b } => (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32(),
+    }
+}
+
+priv fn svg_dim_rgb(fg: u32, bg: u32) -> u32 {
+    let r = (55 * ((fg >> 16) & 0xff) + 45 * ((bg >> 16) & 0xff) + 50) / 100
+    let g = (55 * ((fg >> 8) & 0xff) + 45 * ((bg >> 8) & 0xff) + 50) / 100
+    let b = (55 * (fg & 0xff) + 45 * (bg & 0xff) + 50) / 100
+    (r << 16) | (g << 8) | b
+}
+
+priv fn svg_effective_colors(st: terminal.Style) -> (u32, u32) {
+    let fg = svg_resolve_color(st.fg, SVG_DEFAULT_FG)
+    let bg = svg_resolve_color(st.bg, SVG_DEFAULT_BG)
+    if terminal.attr_has(st.attr, terminal.ATTR_REVERSE) {
+        let tmp = fg
+        fg = bg
+        bg = tmp
+    }
+    if terminal.attr_has(st.attr, terminal.ATTR_DIM) {
+        fg = svg_dim_rgb(fg, bg)
+    }
+    if terminal.attr_has(st.attr, terminal.ATTR_HIDDEN) {
+        fg = bg
+    }
+    (fg, bg)
+}
+
+priv fn svg_push_hex(mut out: std.bytes.Bytes, rgb: u32) {
+    out.push_byte('#')
+    out.push_hex(rgb.to_u64(), 6, .Lower)
+}
+
+priv fn svg_push_rect_path(mut d: std.bytes.Bytes, x: u64, y: u64, w: u64, h: u64) {
+    if w == 0 || h == 0 { return }
+    d.push_byte('M')
+    d.push_u64(x)
+    d.push_byte(' ')
+    d.push_u64(y)
+    d.push_byte('h')
+    d.push_u64(w)
+    d.push_byte('v')
+    d.push_u64(h)
+    d.push_str("h-")
+    d.push_u64(w)
+    d.push_byte('z')
+}
+
+priv fn svg_push_xml_escaped(mut out: std.bytes.Bytes, text: str) {
+    let bytes: [u8] = text
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        match b {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push_byte(b),
+        }
+    }
+}
+
+priv fn svg_cell_span(g: terminal.Grid, col: u64, row: u64) -> u64 {
+    let w = terminal.cell_width(g, col, row)
+    if w <= 1 { return w.to_u64() }
+    let span = 1u64
+    while col + span < g.cols && terminal.cell_width(g, col + span, row) == 0 {
+        span += 1
+    }
+    span
+}
+
+priv fn svg_push_octant(mut d: std.bytes.Bytes, px: u64, py: u64, mask: u8) {
+    let r = 0u64
+    while r < 4 {
+        let pat = (mask >> (r * 2).to_u8()) & 3u8
+        if pat == 0 {
+            r += 1
+            continue
+        }
+        let end = r + 1
+        while end < 4 && (((mask >> (end * 2).to_u8()) & 3u8) == pat) {
+            end += 1
+        }
+        let h = (end - r) * 4
+        let y = py + r * 4
+        if pat == 1 {
+            svg_push_rect_path(mut d, px, y, 4, h)
+        } else if pat == 2 {
+            svg_push_rect_path(mut d, px + 4, y, 4, h)
+        } else {
+            svg_push_rect_path(mut d, px, y, 8, h)
+        }
+        r = end
+    }
+}
+
+priv fn svg_push_braille(mut d: std.bytes.Bytes, px: u64, py: u64, mask: u8) {
+    for r in 0u64..4 {
+        for c in 0u64..2 {
+            if ((mask >> (r * 2 + c).to_u8()) & 1u8) != 0 {
+                svg_push_rect_path(mut d, px + c * 4 + 1, py + r * 4 + 1, 2, 2)
+            }
+        }
+    }
+}
+
+priv fn svg_push_block_extra(mut d: std.bytes.Bytes, px: u64, py: u64, cp: u32) -> bool {
+    if cp >= 0x2581 && cp <= 0x2588 {
+        let n = (cp - 0x2580).to_u64()
+        let h = n * 2
+        svg_push_rect_path(mut d, px, py + (SVG_CELL_H - h), SVG_CELL_W, h)
+        return true
+    }
+    if cp >= 0x2589 && cp <= 0x258f {
+        let w = (0x2590 - cp).to_u64()
+        svg_push_rect_path(mut d, px, py, w, SVG_CELL_H)
+        return true
+    }
+    if cp == 0x2591 {
+        // Light shade (25%): 8 crisp 2x2 dots on a 4x4 grid.
+        for r in 0u64..4 {
+            let x_off = if r % 2 == 0 { 0u64 } else { 2u64 }
+            svg_push_rect_path(mut d, px + x_off, py + r * 4, 2, 2)
+            svg_push_rect_path(mut d, px + x_off + 4, py + r * 4, 2, 2)
+        }
+        return true
+    }
+    if cp == 0x2592 {
+        // Medium shade (50%): 16 crisp 2x2 checkerboard tiles.
+        for r in 0u64..8 {
+            let x_off = if r % 2 == 0 { 0u64 } else { 2u64 }
+            svg_push_rect_path(mut d, px + x_off, py + r * 2, 2, 2)
+            svg_push_rect_path(mut d, px + x_off + 4, py + r * 2, 2, 2)
+        }
+        return true
+    }
+    if cp == 0x2593 {
+        // Dark shade (75%): inverse of light shade across 4x4 tiles.
+        for r in 0u64..4 {
+            let y0 = py + r * 4
+            if r % 2 == 0 {
+                svg_push_rect_path(mut d, px + 2, y0, 2, 2)
+                svg_push_rect_path(mut d, px + 6, y0, 2, 2)
+            } else {
+                svg_push_rect_path(mut d, px, y0, 2, 2)
+                svg_push_rect_path(mut d, px + 4, y0, 2, 2)
+            }
+            svg_push_rect_path(mut d, px, y0 + 2, 8, 2)
+        }
+        return true
+    }
+    if cp == 0x2594 {
+        svg_push_rect_path(mut d, px, py, SVG_CELL_W, 2)
+        return true
+    }
+    if cp == 0x2595 {
+        svg_push_rect_path(mut d, px + 7, py, 1, SVG_CELL_H)
+        return true
+    }
+    false
+}
+
+priv fn svg_push_box_special(mut d: std.bytes.Bytes, px: u64, py: u64, cp: u32) -> bool {
+    match cp {
+        0x2504 => {
+            svg_push_rect_path(mut d, px, py + 8, 2, 1)
+            svg_push_rect_path(mut d, px + 3, py + 8, 2, 1)
+            svg_push_rect_path(mut d, px + 6, py + 8, 2, 1)
+            true
+        },
+        0x2505 => {
+            svg_push_rect_path(mut d, px, py + 7, 2, 2)
+            svg_push_rect_path(mut d, px + 3, py + 7, 2, 2)
+            svg_push_rect_path(mut d, px + 6, py + 7, 2, 2)
+            true
+        },
+        0x2506 => {
+            svg_push_rect_path(mut d, px + 4, py + 1, 1, 4)
+            svg_push_rect_path(mut d, px + 4, py + 6, 1, 4)
+            svg_push_rect_path(mut d, px + 4, py + 11, 1, 4)
+            true
+        },
+        0x2507 => {
+            svg_push_rect_path(mut d, px + 3, py + 1, 2, 4)
+            svg_push_rect_path(mut d, px + 3, py + 6, 2, 4)
+            svg_push_rect_path(mut d, px + 3, py + 11, 2, 4)
+            true
+        },
+        0x2508 => {
+            svg_push_rect_path(mut d, px, py + 8, 1, 1)
+            svg_push_rect_path(mut d, px + 2, py + 8, 1, 1)
+            svg_push_rect_path(mut d, px + 4, py + 8, 1, 1)
+            svg_push_rect_path(mut d, px + 6, py + 8, 1, 1)
+            true
+        },
+        0x2509 => {
+            svg_push_rect_path(mut d, px, py + 7, 1, 2)
+            svg_push_rect_path(mut d, px + 2, py + 7, 1, 2)
+            svg_push_rect_path(mut d, px + 4, py + 7, 1, 2)
+            svg_push_rect_path(mut d, px + 6, py + 7, 1, 2)
+            true
+        },
+        0x250a => {
+            svg_push_rect_path(mut d, px + 4, py, 1, 2)
+            svg_push_rect_path(mut d, px + 4, py + 4, 1, 2)
+            svg_push_rect_path(mut d, px + 4, py + 8, 1, 2)
+            svg_push_rect_path(mut d, px + 4, py + 12, 1, 2)
+            true
+        },
+        0x250b => {
+            svg_push_rect_path(mut d, px + 3, py, 2, 2)
+            svg_push_rect_path(mut d, px + 3, py + 4, 2, 2)
+            svg_push_rect_path(mut d, px + 3, py + 8, 2, 2)
+            svg_push_rect_path(mut d, px + 3, py + 12, 2, 2)
+            true
+        },
+        0x254c => {
+            svg_push_rect_path(mut d, px, py + 8, 3, 1)
+            svg_push_rect_path(mut d, px + 4, py + 8, 3, 1)
+            true
+        },
+        0x254d => {
+            svg_push_rect_path(mut d, px, py + 7, 3, 2)
+            svg_push_rect_path(mut d, px + 4, py + 7, 3, 2)
+            true
+        },
+        0x254e => {
+            svg_push_rect_path(mut d, px + 4, py, 1, 6)
+            svg_push_rect_path(mut d, px + 4, py + 8, 1, 6)
+            true
+        },
+        0x254f => {
+            svg_push_rect_path(mut d, px + 3, py, 2, 6)
+            svg_push_rect_path(mut d, px + 3, py + 8, 2, 6)
+            true
+        },
+        0x256d => {
+            // Rounded down-and-right ╭
+            svg_push_rect_path(mut d, px + 4, py + 11, 1, 5)
+            svg_push_rect_path(mut d, px + 5, py + 9, 1, 2)
+            svg_push_rect_path(mut d, px + 6, py + 8, 2, 1)
+            true
+        },
+        0x256e => {
+            // Rounded down-and-left ╮
+            svg_push_rect_path(mut d, px, py + 8, 3, 1)
+            svg_push_rect_path(mut d, px + 3, py + 9, 1, 2)
+            svg_push_rect_path(mut d, px + 4, py + 11, 1, 5)
+            true
+        },
+        0x256f => {
+            // Rounded up-and-left ╯
+            svg_push_rect_path(mut d, px + 4, py, 1, 6)
+            svg_push_rect_path(mut d, px + 3, py + 6, 1, 2)
+            svg_push_rect_path(mut d, px, py + 8, 3, 1)
+            true
+        },
+        0x2570 => {
+            // Rounded up-and-right ╰
+            svg_push_rect_path(mut d, px + 4, py, 1, 6)
+            svg_push_rect_path(mut d, px + 5, py + 6, 1, 2)
+            svg_push_rect_path(mut d, px + 6, py + 8, 2, 1)
+            true
+        },
+        0x2571 => {
+            for i in 0u64..8 {
+                svg_push_rect_path(mut d, px + (7 - i), py + i * 2, 1, 2)
+            }
+            true
+        },
+        0x2572 => {
+            for i in 0u64..8 {
+                svg_push_rect_path(mut d, px + i, py + i * 2, 1, 2)
+            }
+            true
+        },
+        0x2573 => {
+            for i in 0u64..8 {
+                svg_push_rect_path(mut d, px + (7 - i), py + i * 2, 1, 2)
+                svg_push_rect_path(mut d, px + i, py + i * 2, 1, 2)
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn svg_push_box_arms(mut d: std.bytes.Bytes, px: u64, py: u64, arms: u8) {
+    let up = arms & 3u8
+    let right = (arms >> 2) & 3u8
+    let down = (arms >> 4) & 3u8
+    let left = (arms >> 6) & 3u8
+
+    // Fast path for uniform straight lines to keep paths minimal.
+    if up == 0 && down == 0 && left == right && left != 0 {
+        if left == 1 {
+            svg_push_rect_path(mut d, px, py + 8, SVG_CELL_W, 1)
+        } else if left == 2 {
+            svg_push_rect_path(mut d, px, py + 7, SVG_CELL_W, 2)
+        } else {
+            svg_push_rect_path(mut d, px, py + 6, SVG_CELL_W, 1)
+            svg_push_rect_path(mut d, px, py + 9, SVG_CELL_W, 1)
+        }
+        return
+    }
+    if left == 0 && right == 0 && up == down && up != 0 {
+        if up == 1 {
+            svg_push_rect_path(mut d, px + 4, py, 1, SVG_CELL_H)
+        } else if up == 2 {
+            svg_push_rect_path(mut d, px + 3, py, 2, SVG_CELL_H)
+        } else {
+            svg_push_rect_path(mut d, px + 2, py, 1, SVG_CELL_H)
+            svg_push_rect_path(mut d, px + 5, py, 1, SVG_CELL_H)
+        }
+        return
+    }
+
+    let has_double = up == 3 || right == 3 || down == 3 || left == 3
+    if !has_double {
+        let cx0 = if up == 2 || down == 2 { 3u64 } else { 4u64 }
+        let cx1 = 5u64
+        let cy0 = if left == 2 || right == 2 { 7u64 } else { 8u64 }
+        let cy1 = 9u64
+        if up == 1 { svg_push_rect_path(mut d, px + 4, py, 1, cy1) }
+        else if up == 2 { svg_push_rect_path(mut d, px + 3, py, 2, cy1) }
+        if down == 1 { svg_push_rect_path(mut d, px + 4, py + cy0, 1, SVG_CELL_H - cy0) }
+        else if down == 2 { svg_push_rect_path(mut d, px + 3, py + cy0, 2, SVG_CELL_H - cy0) }
+        if left == 1 { svg_push_rect_path(mut d, px, py + 8, cx1, 1) }
+        else if left == 2 { svg_push_rect_path(mut d, px, py + 7, cx1, 2) }
+        if right == 1 { svg_push_rect_path(mut d, px + cx0, py + 8, SVG_CELL_W - cx0, 1) }
+        else if right == 2 { svg_push_rect_path(mut d, px + cx0, py + 7, SVG_CELL_W - cx0, 2) }
+        return
+    }
+
+    // Double and single+double joins (vertical rails x=2,5; horizontal rails y=6,9; single x=4, y=8).
+    if up == 3 {
+        let yl = if left == 3 { 7u64 } else if down == 3 || right == 3 { 10u64 } else { 9u64 }
+        let yr = if right == 3 { 7u64 } else if down == 3 || left == 3 { 10u64 } else { 9u64 }
+        svg_push_rect_path(mut d, px + 2, py, 1, yl)
+        svg_push_rect_path(mut d, px + 5, py, 1, yr)
+    } else if up == 1 {
+        let y_end = if left == 3 || right == 3 { 7u64 } else { 9u64 }
+        svg_push_rect_path(mut d, px + 4, py, 1, y_end)
+    }
+
+    if down == 3 {
+        let yl = if left == 3 { 9u64 } else if up == 3 || right == 3 { 6u64 } else { 8u64 }
+        let yr = if right == 3 { 9u64 } else if up == 3 || left == 3 { 6u64 } else { 8u64 }
+        svg_push_rect_path(mut d, px + 2, py + yl, 1, SVG_CELL_H - yl)
+        svg_push_rect_path(mut d, px + 5, py + yr, 1, SVG_CELL_H - yr)
+    } else if down == 1 {
+        let y_start = if left == 3 || right == 3 { 9u64 } else { 8u64 }
+        svg_push_rect_path(mut d, px + 4, py + y_start, 1, SVG_CELL_H - y_start)
+    }
+
+    if left == 3 {
+        let xt = if up == 3 { 3u64 } else if right == 3 || down == 3 { 6u64 } else { 5u64 }
+        let xb = if down == 3 { 3u64 } else if right == 3 || up == 3 { 6u64 } else { 5u64 }
+        svg_push_rect_path(mut d, px, py + 6, xt, 1)
+        svg_push_rect_path(mut d, px, py + 9, xb, 1)
+    } else if left == 1 {
+        let x_end = if up == 3 || down == 3 { 3u64 } else { 5u64 }
+        svg_push_rect_path(mut d, px, py + 8, x_end, 1)
+    }
+
+    if right == 3 {
+        let xt = if up == 3 { 5u64 } else if left == 3 || down == 3 { 2u64 } else { 4u64 }
+        let xb = if down == 3 { 5u64 } else if left == 3 || up == 3 { 2u64 } else { 4u64 }
+        svg_push_rect_path(mut d, px + xt, py + 6, SVG_CELL_W - xt, 1)
+        svg_push_rect_path(mut d, px + xb, py + 9, SVG_CELL_W - xb, 1)
+    } else if right == 1 {
+        let x_start = if up == 3 || down == 3 { 5u64 } else { 4u64 }
+        svg_push_rect_path(mut d, px + x_start, py + 8, SVG_CELL_W - x_start, 1)
+    }
+}
+
+priv fn svg_push_crisp_graphic(mut d: std.bytes.Bytes, px: u64, py: u64, cp: u32) -> bool {
+    if cp < 0x80 { return false }
+    if cp == 0x25ae {
+        // Meter bar ▮
+        svg_push_rect_path(mut d, px + 1, py + 2, 6, 12)
+        return true
+    }
+    if cp >= 0x2500 && cp <= 0x257f {
+        if svg_push_box_special(mut d, px, py, cp) { return true }
+        let arms = BOX_ARMS[(cp - 0x2500).to_u64()]
+        if arms != 0 {
+            svg_push_box_arms(mut d, px, py, arms)
+            return true
+        }
+        return false
+    }
+    if cp >= 0x2800 && cp <= 0x28ff {
+        if terminal.braille_mask(cp) is .Some(mask) {
+            svg_push_braille(mut d, px, py, mask)
+            return true
+        }
+    }
+    if terminal.octant_mask(cp) is .Some(mask) {
+        svg_push_octant(mut d, px, py, mask)
+        return true
+    }
+    if cp >= 0x2580 && cp <= 0x259f {
+        return svg_push_block_extra(mut d, px, py, cp)
+    }
+    false
+}
+
+priv fn svg_push_symbol_polygon(mut d: std.bytes.Bytes, px: u64, py: u64, cp: u32) -> bool {
+    match cp {
+        0x276f => {
+            // ❯ focus chevron
+            d.push_byte('M'); d.push_u64(px + 2); d.push_byte(' '); d.push_u64(py + 4)
+            d.push_byte('L'); d.push_u64(px + 4); d.push_byte(' '); d.push_u64(py + 4)
+            d.push_byte('L'); d.push_u64(px + 7); d.push_byte(' '); d.push_u64(py + 8)
+            d.push_byte('L'); d.push_u64(px + 4); d.push_byte(' '); d.push_u64(py + 12)
+            d.push_byte('L'); d.push_u64(px + 2); d.push_byte(' '); d.push_u64(py + 12)
+            d.push_byte('L'); d.push_u64(px + 5); d.push_byte(' '); d.push_u64(py + 8)
+            d.push_byte('z')
+            true
+        },
+        0x2191 => {
+            // ↑ up arrow
+            d.push_byte('M'); d.push_u64(px + 4); d.push_byte(' '); d.push_u64(py + 3)
+            d.push_byte('L'); d.push_u64(px + 7); d.push_byte(' '); d.push_u64(py + 7)
+            d.push_byte('L'); d.push_u64(px + 5); d.push_byte(' '); d.push_u64(py + 7)
+            d.push_byte('L'); d.push_u64(px + 5); d.push_byte(' '); d.push_u64(py + 13)
+            d.push_byte('L'); d.push_u64(px + 3); d.push_byte(' '); d.push_u64(py + 13)
+            d.push_byte('L'); d.push_u64(px + 3); d.push_byte(' '); d.push_u64(py + 7)
+            d.push_byte('L'); d.push_u64(px + 1); d.push_byte(' '); d.push_u64(py + 7)
+            d.push_byte('z')
+            true
+        },
+        0x2193 => {
+            // ↓ down arrow
+            d.push_byte('M'); d.push_u64(px + 3); d.push_byte(' '); d.push_u64(py + 3)
+            d.push_byte('L'); d.push_u64(px + 5); d.push_byte(' '); d.push_u64(py + 3)
+            d.push_byte('L'); d.push_u64(px + 5); d.push_byte(' '); d.push_u64(py + 9)
+            d.push_byte('L'); d.push_u64(px + 7); d.push_byte(' '); d.push_u64(py + 9)
+            d.push_byte('L'); d.push_u64(px + 4); d.push_byte(' '); d.push_u64(py + 13)
+            d.push_byte('L'); d.push_u64(px + 1); d.push_byte(' '); d.push_u64(py + 9)
+            d.push_byte('L'); d.push_u64(px + 3); d.push_byte(' '); d.push_u64(py + 9)
+            d.push_byte('z')
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn svg_is_vector_scalar(cp: u32) -> bool {
+    if cp < 0x80 { return false }
+    if cp == 0x25ae || cp == 0x276f || cp == 0x2191 || cp == 0x2193 { return true }
+    if cp >= 0x2500 && cp <= 0x259f { return true }
+    if cp >= 0x2800 && cp <= 0x28ff { return true }
+    terminal.octant_mask(cp).is_some()
+}
+
+priv fn svg_push_decorations(mut d: std.bytes.Bytes, px: u64, py: u64, span: u64, attr: terminal.Attr) -> bool {
+    let w = span * SVG_CELL_W
+    let emitted = false
+    if terminal.attr_has(attr, terminal.ATTR_UNDERLINE) {
+        svg_push_rect_path(mut d, px, py + 14, w, 1)
+        emitted = true
+    }
+    if terminal.attr_has(attr, terminal.ATTR_UNDERCURL) {
+        let x = 0u64
+        while x < w {
+            let y_off = if (x / 2) % 2 == 0 { 14u64 } else { 15u64 }
+            svg_push_rect_path(mut d, px + x, py + y_off, std.num.min(2u64, w - x), 1)
+            x += 2
+        }
+        emitted = true
+    }
+    if terminal.attr_has(attr, terminal.ATTR_STRIKE) {
+        svg_push_rect_path(mut d, px, py + 8, w, 1)
+        emitted = true
+    }
+    if terminal.attr_has(attr, terminal.ATTR_OVERLINE) {
+        svg_push_rect_path(mut d, px, py, w, 1)
+        emitted = true
+    }
+    emitted
+}
+
+priv fn svg_flush_path(mut out: std.bytes.Bytes, rgb: u32, mut d: std.bytes.Bytes) {
+    if d.len() == 0 { return }
+    out.push_str("<path fill=\"")
+    svg_push_hex(mut out, rgb)
+    out.push_str("\" d=\"")
+    out.push_bytes(d.view_of())
+    out.push_str("\"/>\n")
+    d.clear()
+}
+
+priv fn svg_emit_text(mut out: std.bytes.Bytes, col: u64, row: u64, cols: u64, fg: u32,
+                      bold: bool, italic: bool, text: str) {
+    if cols == 0 || text.is_empty() { return }
+    out.push_str("<text x=\"")
+    out.push_u64(col * SVG_CELL_W)
+    out.push_str("\" y=\"")
+    out.push_u64(row * SVG_CELL_H + SVG_TEXT_BASELINE)
+    out.push_str("\" fill=\"")
+    svg_push_hex(mut out, fg)
+    out.push_byte('"')
+    if bold { out.push_str(" font-weight=\"700\"") }
+    if italic { out.push_str(" font-style=\"italic\"") }
+    out.push_str(" textLength=\"")
+    out.push_u64(cols * SVG_CELL_W)
+    out.push_str("\" lengthAdjust=\"spacingAndGlyphs\" xml:space=\"preserve\">")
+    svg_push_xml_escaped(mut out, text)
+    out.push_str("</text>\n")
+}
+
+priv fn grid_to_svg(g: terminal.Grid) -> str {
+    let width = g.cols * SVG_CELL_W
+    let height = g.rows * SVG_CELL_H
+    let out = std.bytes.Bytes.new()
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
+    out.push_u64(width)
+    out.push_str("\" height=\"")
+    out.push_u64(height)
+    out.push_str("\" viewBox=\"0 0 ")
+    out.push_u64(width)
+    out.push_byte(' ')
+    out.push_u64(height)
+    out.push_str("\">\n<rect width=\"")
+    out.push_u64(width)
+    out.push_str("\" height=\"")
+    out.push_u64(height)
+    out.push_str("\" fill=\"")
+    svg_push_hex(mut out, SVG_DEFAULT_BG)
+    out.push_str("\"/>\n<g shape-rendering=\"crispEdges\">\n")
+
+    // Pass 1: merged horizontal cell background rectangles.
+    for row in 0..g.rows {
+        let col = 0u64
+        while col < g.cols {
+            let (_, bg) = svg_effective_colors(terminal.cell_style(g, col, row))
+            if bg == SVG_DEFAULT_BG {
+                col += 1
+                continue
+            }
+            let end = col + 1
+            while end < g.cols {
+                let (_, next_bg) = svg_effective_colors(terminal.cell_style(g, end, row))
+                if next_bg != bg { break }
+                end += 1
+            }
+            out.push_str("<rect x=\"")
+            out.push_u64(col * SVG_CELL_W)
+            out.push_str("\" y=\"")
+            out.push_u64(row * SVG_CELL_H)
+            out.push_str("\" width=\"")
+            out.push_u64((end - col) * SVG_CELL_W)
+            out.push_str("\" height=\"")
+            out.push_u64(SVG_CELL_H)
+            out.push_str("\" fill=\"")
+            svg_push_hex(mut out, bg)
+            out.push_str("\"/>\n")
+            col = end
+        }
+    }
+
+    // Pass 2: crisp vectorized sub-cell / block / braille / box graphics and text decorations.
+    let path_d = std.bytes.Bytes.new()
+    for row in 0..g.rows {
+        let cur_rgb = 0u32
+        let has_rgb = false
+        let col = 0u64
+        while col < g.cols {
+            let span = svg_cell_span(g, col, row)
+            if span == 0 {
+                col += 1
+                continue
+            }
+            let cell = terminal.cell(g, col, row)
+            let st = terminal.cell_style(g, col, row)
+            let (fg, _) = svg_effective_colors(st)
+            let gl = terminal.unpack_glyph(cell.a)
+            let cell_d = std.bytes.Bytes.new()
+            let px = col * SVG_CELL_W
+            let py = row * SVG_CELL_H
+            if span == 1 && !terminal.is_pooled_glyph(gl) {
+                let _ = svg_push_crisp_graphic(mut cell_d, px, py, gl)
+            }
+            let _ = svg_push_decorations(mut cell_d, px, py, span, st.attr)
+            if cell_d.len() > 0 {
+                if has_rgb && fg != cur_rgb {
+                    svg_flush_path(mut out, cur_rgb, mut path_d)
+                }
+                cur_rgb = fg
+                has_rgb = true
+                path_d.push_bytes(cell_d.view_of())
+            } else if has_rgb {
+                svg_flush_path(mut out, cur_rgb, mut path_d)
+                has_rgb = false
+            }
+            col += span
+        }
+        if has_rgb {
+            svg_flush_path(mut out, cur_rgb, mut path_d)
+        }
+    }
+
+    if g.cursor_visible && g.cursor_col < g.cols && g.cursor_row < g.rows {
+        out.push_str("<rect x=\"")
+        out.push_u64(g.cursor_col * SVG_CELL_W)
+        out.push_str("\" y=\"")
+        out.push_u64(g.cursor_row * SVG_CELL_H + 1)
+        out.push_str("\" width=\"2\" height=\"14\" fill=\"")
+        svg_push_hex(mut out, SVG_DEFAULT_FG)
+        out.push_str("\"/>\n")
+    }
+    out.push_str("</g>\n")
+
+    // Pass 3: smooth polygon UI symbols (❯, ↑, ↓).
+    let sym_out = std.bytes.Bytes.new()
+    for row in 0..g.rows {
+        let cur_rgb = 0u32
+        let has_rgb = false
+        let col = 0u64
+        while col < g.cols {
+            let span = svg_cell_span(g, col, row)
+            if span == 0 {
+                col += 1
+                continue
+            }
+            let cell = terminal.cell(g, col, row)
+            let gl = terminal.unpack_glyph(cell.a)
+            let cell_d = std.bytes.Bytes.new()
+            if span == 1 && !terminal.is_pooled_glyph(gl) {
+                let _ = svg_push_symbol_polygon(mut cell_d, col * SVG_CELL_W, row * SVG_CELL_H, gl)
+            }
+            if cell_d.len() > 0 {
+                let (fg, _) = svg_effective_colors(terminal.cell_style(g, col, row))
+                if has_rgb && fg != cur_rgb {
+                    svg_flush_path(mut sym_out, cur_rgb, mut path_d)
+                }
+                cur_rgb = fg
+                has_rgb = true
+                path_d.push_bytes(cell_d.view_of())
+            } else if has_rgb {
+                svg_flush_path(mut sym_out, cur_rgb, mut path_d)
+                has_rgb = false
+            }
+            col += span
+        }
+        if has_rgb {
+            svg_flush_path(mut sym_out, cur_rgb, mut path_d)
+        }
+    }
+    if sym_out.len() > 0 {
+        out.push_str("<g>\n")
+        out.push_bytes(sym_out.view_of())
+        out.push_str("</g>\n")
+    }
+
+    // Pass 4: text runs merged across adjacent same-style cells, splitting wide/pooled clusters
+    // and multi-space column gaps so every label aligns to its exact grid column.
+    out.push_str("<g font-family=\"monospace\" font-size=\"13\" font-variant-ligatures=\"none\">\n")
+    let run_text = std.bytes.Bytes.new()
+    for row in 0..g.rows {
+        let active = false
+        let run_col = 0u64
+        let run_cols = 0u64
+        let run_fg = 0u32
+        let run_bold = false
+        let run_italic = false
+        let pending_space = false
+        let col = 0u64
+        while col < g.cols {
+            let span = svg_cell_span(g, col, row)
+            if span == 0 {
+                col += 1
+                continue
+            }
+            let cell = terminal.cell(g, col, row)
+            let gl = terminal.unpack_glyph(cell.a)
+            let pooled = terminal.is_pooled_glyph(gl)
+            let st = terminal.cell_style(g, col, row)
+            let (fg, _) = svg_effective_colors(st)
+            let bold = terminal.attr_has(st.attr, terminal.ATTR_BOLD)
+            let italic = terminal.attr_has(st.attr, terminal.ATTR_ITALIC)
+
+            // Skip vectorized cells and break any active text run.
+            if span == 1 && !pooled && svg_is_vector_scalar(gl) {
+                if active {
+                    svg_emit_text(mut out, run_col, row, run_cols, run_fg, run_bold, run_italic,
+                        std.bytes.Bytes.into_str_lossy(std.mem.replace(mut run_text, std.bytes.Bytes.new())))
+                    active = false
+                    pending_space = false
+                }
+                col += 1
+                continue
+            }
+
+            // Plain space: never start/end a run with spaces, and split runs on >= 2 spaces.
+            if span == 1 && !pooled && gl == 0x20 {
+                if active {
+                    if pending_space {
+                        svg_emit_text(mut out, run_col, row, run_cols, run_fg, run_bold, run_italic,
+                            std.bytes.Bytes.into_str_lossy(std.mem.replace(mut run_text, std.bytes.Bytes.new())))
+                        active = false
+                        pending_space = false
+                    } else {
+                        pending_space = true
+                    }
+                }
+                col += 1
+                continue
+            }
+
+            // Isolate wide or multi-scalar pooled clusters so fallback fonts cannot drift later columns.
+            if span > 1 || pooled {
+                if active {
+                    svg_emit_text(mut out, run_col, row, run_cols, run_fg, run_bold, run_italic,
+                        std.bytes.Bytes.into_str_lossy(std.mem.replace(mut run_text, std.bytes.Bytes.new())))
+                    active = false
+                    pending_space = false
+                }
+                svg_emit_text(mut out, col, row, span, fg, bold, italic, terminal.cell_text(g, col, row))
+                col += span
+                continue
+            }
+
+            // Ordinary width-1 non-space scalar.
+            let txt = terminal.cell_text(g, col, row)
+            if active && fg == run_fg && bold == run_bold && italic == run_italic {
+                if pending_space {
+                    run_text.push_byte(' ')
+                    run_cols += 1
+                    pending_space = false
+                }
+                run_text.push_str(txt)
+                run_cols += 1
+            } else {
+                if active {
+                    svg_emit_text(mut out, run_col, row, run_cols, run_fg, run_bold, run_italic,
+                        std.bytes.Bytes.into_str_lossy(std.mem.replace(mut run_text, std.bytes.Bytes.new())))
+                }
+                active = true
+                run_col = col
+                run_cols = 1
+                run_fg = fg
+                run_bold = bold
+                run_italic = italic
+                pending_space = false
+                run_text.push_str(txt)
+            }
+            col += 1
+        }
+        if active {
+            svg_emit_text(mut out, run_col, row, run_cols, run_fg, run_bold, run_italic,
+                std.bytes.Bytes.into_str_lossy(std.mem.replace(mut run_text, std.bytes.Bytes.new())))
+        }
+    }
+    out.push_str("</g>\n</svg>\n")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn svg_count_substr(haystack: str, needle: str) -> u64 {
+    if needle.is_empty() || needle.len() > haystack.len() { return 0 }
+    let count = 0u64
+    let i = 0u64
+    let limit = haystack.len() - needle.len() + 1
+    while i < limit {
+        if haystack[i..i + needle.len()] == needle {
+            count += 1
+            i += needle.len()
+        } else {
+            i += 1
+        }
+    }
+    count
+}
+
+test "svg renderer vectorizes all 256 octants and 256 braille patterns without text fallback" {
+    let fg = terminal.style_fg_bg(terminal.hex_color(0xff4564), terminal.hex_color(SVG_DEFAULT_BG))
+    for m in 0u64..256 {
+        let g = terminal.new_grid(1, 1)
+        let oct = terminal.octant_char(m.to_u8())
+        terminal.put_char(mut g, 0, 0, std.text.Char(oct), fg)
+        let svg = grid_to_svg(g)
+        assert !svg.contains("<text ")
+        if m == 0 {
+            assert !svg.contains("<path ")
+        } else {
+            assert svg.contains("<path fill=\"#ff4564\" d=\"")
+        }
+
+        let gb = terminal.new_grid(1, 1)
+        let br = terminal.braille_char(m.to_u8())
+        terminal.put_char(mut gb, 0, 0, std.text.Char(br), fg)
+        let bsvg = grid_to_svg(gb)
+        assert !bsvg.contains("<text ")
+        if m == 0 {
+            assert !bsvg.contains("<path ")
+        } else {
+            assert svg_count_substr(bsvg, "h2v2h-2z") == m.to_u8().popcount().to_u64()
+        }
+    }
+
+    // Exact geometry checks for representative asymmetric octants and Legacy Computing scalars.
+    let g_exact = terminal.new_grid(5, 1)
+    terminal.put_char(mut g_exact, 0, 0, std.text.Char(terminal.octant_char(0x01)), fg) // U+1CEA8 top-left dot
+    terminal.put_char(mut g_exact, 1, 0, std.text.Char(terminal.octant_char(0x80)), fg) // U+1CEA0 bottom-right dot
+    terminal.put_char(mut g_exact, 2, 0, std.text.Char(terminal.octant_char(0x55)), fg) // left half merged
+    terminal.put_char(mut g_exact, 3, 0, std.text.Char(terminal.octant_char(0x0f)), fg) // upper half merged
+    terminal.put_char(mut g_exact, 4, 0, std.text.Char(terminal.octant_char(0xff)), fg) // full cell merged
+    let exact = grid_to_svg(g_exact)
+    assert exact.contains("M0 0h4v4h-4z")
+    assert exact.contains("M12 12h4v4h-4z")
+    assert exact.contains("M16 0h4v16h-4z")
+    assert exact.contains("M24 0h8v8h-8z")
+    assert exact.contains("M32 0h8v16h-8z")
+}
+
+test "svg renderer vectorizes all 32 block elements, 128 box drawing glyphs, and UI symbols" {
+    let fg = terminal.style_fg_bg(terminal.hex_color(0x84e0e4), terminal.hex_color(SVG_DEFAULT_BG))
+    for cp in 0x2580u32..0x25a0u32 {
+        let g = terminal.new_grid(1, 1)
+        terminal.put_char(mut g, 0, 0, std.text.Char(cp), fg)
+        let svg = grid_to_svg(g)
+        assert !svg.contains("<text ") && svg.contains("<path fill=\"#84e0e4\" d=\"")
+    }
+    for cp in 0x2500u32..0x2580u32 {
+        let g = terminal.new_grid(1, 1)
+        terminal.put_char(mut g, 0, 0, std.text.Char(cp), fg)
+        let svg = grid_to_svg(g)
+        assert !svg.contains("<text ") && svg.contains("<path fill=\"#84e0e4\" d=\"")
+    }
+
+    // Verify eighths, shade density progression, dashed divider, corners, and UI symbols.
+    let g_eighth = terminal.new_grid(4, 1)
+    terminal.put_char(mut g_eighth, 0, 0, std.text.Char(0x2581), fg) // lower 1/8
+    terminal.put_char(mut g_eighth, 1, 0, std.text.Char(0x258f), fg) // left 1/8
+    terminal.put_char(mut g_eighth, 2, 0, std.text.Char(0x2594), fg) // upper 1/8
+    terminal.put_char(mut g_eighth, 3, 0, std.text.Char(0x2595), fg) // right 1/8
+    let esvg = grid_to_svg(g_eighth)
+    assert esvg.contains("M0 14h8v2h-8z")
+    assert esvg.contains("M8 0h1v16h-1z")
+    assert esvg.contains("M16 0h8v2h-8z")
+    assert esvg.contains("M31 0h1v16h-1z")
+
+    let g_light = terminal.new_grid(1, 1)
+    terminal.put_char(mut g_light, 0, 0, std.text.Char(0x2591), fg)
+    let g_med = terminal.new_grid(1, 1)
+    terminal.put_char(mut g_med, 0, 0, std.text.Char(0x2592), fg)
+    let g_dark = terminal.new_grid(1, 1)
+    terminal.put_char(mut g_dark, 0, 0, std.text.Char(0x2593), fg)
+    assert svg_count_substr(grid_to_svg(g_light), "h2v2h-2z") == 8
+    assert svg_count_substr(grid_to_svg(g_med), "h2v2h-2z") == 16
+    assert svg_count_substr(grid_to_svg(g_dark), "h8v2h-8z") == 4
+
+    let g_box = terminal.new_grid(4, 1)
+    terminal.put_char(mut g_box, 0, 0, std.text.Char(0x2504), fg) // ┄ triple dash
+    terminal.put_char(mut g_box, 1, 0, std.text.Char(0x250c), fg) // ┌
+    terminal.put_char(mut g_box, 2, 0, std.text.Char(0x2518), fg) // ┘
+    terminal.put_char(mut g_box, 3, 0, std.text.Char(0x256c), fg) // ╬
+    let bsvg = grid_to_svg(g_box)
+    assert bsvg.contains("M0 8h2v1h-2zM3 8h2v1h-2zM6 8h2v1h-2z")
+    assert bsvg.contains("M12 8h1v8h-1z") && bsvg.contains("M12 8h4v1h-4z")
+    assert bsvg.contains("M20 0h1v9h-1z") && bsvg.contains("M16 8h5v1h-5z")
+
+    let g_sym = terminal.new_grid(4, 1)
+    terminal.put_char(mut g_sym, 0, 0, std.text.Char(0x25ae), fg) // ▮
+    terminal.put_char(mut g_sym, 1, 0, std.text.Char(0x276f), fg) // ❯
+    terminal.put_char(mut g_sym, 2, 0, std.text.Char(0x2191), fg) // ↑
+    terminal.put_char(mut g_sym, 3, 0, std.text.Char(0x2193), fg) // ↓
+    let ssvg = grid_to_svg(g_sym)
+    assert !ssvg.contains("<text ") && ssvg.contains("M1 2h6v12h-6z")
+    assert ssvg.contains("M10 4L12 4L15 8L12 12L10 12L13 8z")
+    assert ssvg.contains("M20 3L23 7L21 7L21 13L19 13L19 7L17 7z")
+    assert ssvg.contains("M27 3L29 3L29 9L31 9L28 13L25 9L27 9z")
+}
+
+test "svg renderer handles colors, attributes, escaping, wide glyphs, cursor, and determinism" {
+    let g = terminal.new_grid(24, 3)
+    let st_plain = terminal.style_fg_bg(terminal.hex_color(0xe6edf3), terminal.hex_color(0x16383d))
+    let _ = terminal.put_str(mut g, 0, 0, "a&b <c>  \"d\"", st_plain)
+
+    let st_dim = terminal.style_full(terminal.hex_color(0xe6edf3), terminal.hex_color(SVG_DEFAULT_BG), terminal.ATTR_DIM)
+    let _ = terminal.put_str(mut g, 0, 1, "dim", st_dim)
+    let st_rev = terminal.style_full(terminal.hex_color(0xe6edf3), terminal.hex_color(0x16383d),
+        terminal.attr_with(terminal.ATTR_REVERSE, terminal.ATTR_UNDERLINE))
+    let _ = terminal.put_str(mut g, 4, 1, " ", st_rev)
+    let st_pal = terminal.style_full(terminal.palette(196), terminal.ansi(4),
+        terminal.attr_with(terminal.ATTR_BOLD, terminal.ATTR_ITALIC))
+    let _ = terminal.put_str(mut g, 6, 1, "한A", st_pal)
+
+    g.cursor_visible = true
+    g.cursor_col = 10
+    g.cursor_row = 2
+
+    let first = grid_to_svg(g)
+    let second = grid_to_svg(g)
+    assert first == second
+    // Row 0: single merged background rect across all 12 cells + multi-space split into 2 text runs.
+    assert first.contains("<rect x=\"0\" y=\"0\" width=\"96\" height=\"16\" fill=\"#16383d\"/>")
+    assert first.contains("textLength=\"56\" lengthAdjust=\"spacingAndGlyphs\" xml:space=\"preserve\">a&amp;b &lt;c&gt;</text>")
+    assert first.contains("x=\"72\" y=\"12\" fill=\"#e6edf3\" textLength=\"24\" lengthAdjust=\"spacingAndGlyphs\" xml:space=\"preserve\">&quot;d&quot;</text>")
+    // Row 1: pre-blended dim color: R=0x84, G=0x8c, B=0x93.
+    assert first.contains("fill=\"#848c93\"")
+    // Reversed underlined space renders swapped bg (#e6edf3) and underline bar in swapped fg (#16383d).
+    assert first.contains("<rect x=\"32\" y=\"16\" width=\"8\" height=\"16\" fill=\"#e6edf3\"/>")
+    assert first.contains("<path fill=\"#16383d\" d=\"M32 30h8v1h-8z\"/>")
+    // Wide glyph isolated to 16px (2 cols), followed by 'A' at x=64 (8px), ANSI blue bg (#000080), palette 196 (#ff0000).
+    assert first.contains("<rect x=\"48\" y=\"16\" width=\"24\" height=\"16\" fill=\"#000080\"/>")
+    assert first.contains("<text x=\"48\" y=\"28\" fill=\"#ff0000\" font-weight=\"700\" font-style=\"italic\" textLength=\"16\" lengthAdjust=\"spacingAndGlyphs\" xml:space=\"preserve\">한</text>")
+    assert first.contains("<text x=\"64\" y=\"28\" fill=\"#ff0000\" font-weight=\"700\" font-style=\"italic\" textLength=\"8\" lengthAdjust=\"spacingAndGlyphs\" xml:space=\"preserve\">A</text>")
+    // Cursor bar at (10, 2).
+    assert first.contains("<rect x=\"80\" y=\"33\" width=\"2\" height=\"14\" fill=\"#e6edf3\"/>")
+}
