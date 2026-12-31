@@ -57,3 +57,42 @@ test "kitty_write_place frames single and chunked transfers and replaces previou
     kitty_write_delete(mut del, 9001, true)
     assert std.bytes.Bytes.into_str_lossy(move del) == "\u{1b}[?2026h\u{1b}_Ga=d,d=I,i=9001,q=2\u{1b}\\\u{1b}[?2026l"
 }
+
+test "phys_cell doubles Retina logical cells and falls back to 20x40" {
+    assert phys_cell(0, 0) == (20, 40)
+    assert phys_cell(10, 20) == (20, 40)
+    assert phys_cell(13, 28) == (26, 56)
+    assert phys_cell(20, 40) == (20, 40)
+    assert phys_cell(16, 34) == (16, 34)
+}
+
+test "KittySlot tracks dirty state, alternates image ids, and clears cleanly" {
+    let slot = KittySlot.new<u64>(9101)
+    assert !slot.is_active()
+    assert !slot.needs_update(.None, false)
+    assert slot.needs_update(.Some(1), false)
+
+    let c = RgbaCanvas.new(1, 1)
+    c.blend_px(0, 0, 0xff0000, 255)
+    let out = std.bytes.Bytes.new()
+    slot.place(mut out, c, 2, 3, 4, 2, 1)
+    assert slot.is_active()
+    assert !slot.needs_update(.Some(1), false)
+    assert slot.needs_update(.Some(1), true)
+    assert slot.needs_update(.Some(2), false)
+    assert slot.needs_update(.None, false)
+    let first = std.bytes.Bytes.into_str_lossy(move out)
+    assert first.contains("i=9101") && !first.contains("a=d")
+
+    let out2 = std.bytes.Bytes.new()
+    slot.place(mut out2, c, 2, 3, 4, 2, 2)
+    let second = std.bytes.Bytes.into_str_lossy(move out2)
+    assert second.contains("i=9102") && second.contains("a=d,d=I,i=9101")
+
+    let del = std.bytes.Bytes.new()
+    assert slot.clear(mut del)
+    assert !slot.is_active()
+    assert !slot.needs_update(.None, false)
+    assert !slot.clear(mut del)
+    assert std.bytes.Bytes.into_str_lossy(move del) == "\u{1b}_Ga=d,d=I,i=9102,q=2\u{1b}\\"
+}

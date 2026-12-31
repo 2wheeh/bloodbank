@@ -759,3 +759,46 @@ test "large-screen ECG and emergency stop scale cleanly and compact scans avoid 
         }
     }
 }
+
+test "KittySurface places, deduplicates, resizes, and clears all live Kitty slots" {
+    let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+    s.begin_scan("/home/dev/code")
+    s.sync_scan(4, 1_500_000_000, 1)
+    advance(mut a, mut s, 500)
+    advance(mut a, mut s, 500)
+    let surface = KittySurface.new(10, 20)
+    let buf = std.bytes.Bytes.new()
+
+    // First sync places drop (9101), bag (9201), and stop (9001).
+    assert surface.sync(a.rt, s, s.totals(), mut buf)
+    let first = std.bytes.Bytes.into_str_lossy(move buf)
+    assert first.contains("i=9101") && first.contains("i=9201") && first.contains("i=9001")
+
+    // Identical state emits nothing.
+    let buf2 = std.bytes.Bytes.new()
+    assert !surface.sync(a.rt, s, s.totals(), mut buf2)
+
+    // Resize forces re-placement with alternating IDs (9102, 9202, 9002).
+    surface.set_cell_size(10, 20)
+    let buf3 = std.bytes.Bytes.new()
+    assert surface.sync(a.rt, s, s.totals(), mut buf3)
+    let resized = std.bytes.Bytes.into_str_lossy(move buf3)
+    assert resized.contains("i=9102") && resized.contains("i=9202") && resized.contains("i=9002")
+
+    // Finishing scan deletes only the stop image while keeping drop and bag intact.
+    s.loaded(.{ items: [], disk: .{ free: 10_000_000_000, total: 100_000_000_000 } })
+    frame(mut a, mut s)
+    let buf4 = std.bytes.Bytes.new()
+    assert surface.sync(a.rt, s, s.totals(), mut buf4)
+    let after_scan = std.bytes.Bytes.into_str_lossy(move buf4)
+    assert after_scan.contains("a=d,d=I,i=9002") && !after_scan.contains("i=9101") && !after_scan.contains("i=9201")
+
+    // clear() deletes remaining active images (drop and bag) and becomes a no-op afterwards.
+    let buf5 = std.bytes.Bytes.new()
+    assert surface.clear(mut buf5)
+    let cleared = std.bytes.Bytes.into_str_lossy(move buf5)
+    assert cleared.contains("a=d,d=I,i=9102") && cleared.contains("a=d,d=I,i=9202")
+    let buf6 = std.bytes.Bytes.new()
+    assert !surface.clear(mut buf6)
+}
