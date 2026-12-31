@@ -221,11 +221,11 @@ priv fn blend(a: u32, b: u32, pct: u32) -> u32 {
 }
 
 priv fn lamp_color(s: bloodbank.features.prune.State) -> u32 {
-    if s.stop_pressed { return CAP_RED }
+    if s.scan.stop.pressed { return CAP_RED }
     let pct = if s.no_anim {
         24u32
     } else {
-        let phase = (s.scan_ms % 1800) / 150
+        let phase = (s.scan.anim_ms % 1800) / 150
         let tri = if phase <= 6 { phase } else { 12 - phase }
         6u32 + (tri.to_u32() * 68u32) / 6u32
     }
@@ -233,16 +233,16 @@ priv fn lamp_color(s: bloodbank.features.prune.State) -> u32 {
 }
 
 priv fn slam_dots(s: bloodbank.features.prune.State, step: u64) -> i64 {
-    if !s.stop_pressed { return 0 }
+    if !s.scan.stop.pressed { return 0 }
     if s.no_anim { return 1 }
-    if s.stop_press_ms < 32 { return 1 }
-    if s.stop_press_ms < 112 { return if step == 4 { 2 } else { 1 } }
+    if s.scan.stop.press_ms < 32 { return 1 }
+    if s.scan.stop.press_ms < 112 { return if step == 4 { 2 } else { 1 } }
     1
 }
 
 priv fn lift_scale(s: bloodbank.features.prune.State) -> f64 {
-    if s.no_anim || !s.stop_revealed || s.stop_lift_ms >= 300 { return 1.0 }
-    match std.num.min(6u64, s.stop_lift_ms * 7 / 300) {
+    if s.no_anim || !s.scan.stop.revealed || s.scan.stop.lift_ms >= 300 { return 1.0 }
+    match std.num.min(6u64, s.scan.stop.lift_ms * 7 / 300) {
         0 => -1.24,
         1 => -0.75,
         2 => -0.25,
@@ -399,14 +399,14 @@ priv fn callout_colors(s: bloodbank.features.prune.State, mono: bool) -> (u32, u
     let amber = if s.no_anim {
         READY_AMBER
     } else {
-        let phase = s.scan_ms % 2000
+        let phase = s.scan.anim_ms % 2000
         if phase < 500 { blend(READY_AMBER, READY_AMBER_HI, (phase * 100 / 500).to_u32()) }
         else if phase < 1000 { blend(READY_AMBER_HI, READY_AMBER, ((phase - 500) * 100 / 500).to_u32()) }
         else if phase < 1500 { blend(READY_AMBER, READY_AMBER_LO, ((phase - 1000) * 100 / 500).to_u32()) }
         else { blend(READY_AMBER_LO, READY_AMBER, ((phase - 1500) * 100 / 500).to_u32()) }
     }
-    if !s.no_anim && s.stop_revealed && s.stop_lift_ms < 240 {
-        let pct = (s.stop_lift_ms * 100 / 240).to_u32()
+    if !s.no_anim && s.scan.stop.revealed && s.scan.stop.lift_ms < 240 {
+        let pct = (s.scan.stop.lift_ms * 100 / 240).to_u32()
         return (blend(CALLOUT_SIZE_DIM, WHITE_TEXT, pct), blend(CALLOUT_AMBER_DIM, amber, pct))
     }
     (WHITE_TEXT, amber)
@@ -432,15 +432,15 @@ priv fn paint_callout_arrow(col_center_x: u64, width: u64, row: u64, dy: i64,
 
 priv fn paint_callout(s: bloodbank.features.prune.State, x0: u64, base_y: u64, width: u64, rows: u64,
                       can_bob: bool, mut g: terminal.Grid, mono: bool) {
-    if s.stop_pressed || rows < 2 { return }
+    if s.scan.stop.pressed || rows < 2 { return }
     let (size_fg, amber_fg) = callout_colors(s, mono)
-    let bytes = bloodbank.shared.size(s.scan_bytes)
+    let bytes = bloodbank.shared.size(s.scan.bytes)
     let bg = bloodbank.shared.ui.BG_RGB
     let text_y = base_y
     let arrow_y = base_y + 2
     let arrow_dy = 0i64
     if can_bob && !s.no_anim && base_y > 0 {
-        let phase = s.scan_ms % 2000
+        let phase = s.scan.anim_ms % 2000
         if phase < 450 {
             text_y = base_y
             arrow_y = base_y + 2
@@ -515,7 +515,7 @@ priv fn draw_full_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, s
 
     // Row 4 socket (cols 20..27): deep black well top + chamfered crimson cap top (or full dark when slammed).
     p.fill(40, st * 4, 16, st, STEEL_INK)
-    if !s.stop_pressed {
+    if !s.scan.stop.pressed {
         p.fill(41, st * 4 + half, 14, st - half, cap_top)
     }
 
@@ -526,14 +526,14 @@ priv fn draw_full_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, s
 
     // Crisp proportional white '+' cross kept 100% inside Rows 5..6 even when slammed.
     if step == 4 {
-        if s.stop_pressed {
+        if s.scan.stop.pressed {
             p.fill(47, st * 5 + 2, 2, 6, 0xffffff)
             p.fill(45, st * 5 + 4, 6, 2, 0xffffff)
         } else {
             p.fill(47, st * 5 + 1, 2, 6, 0xffffff)
             p.fill(45, st * 5 + 3, 6, 2, 0xffffff)
         }
-    } else if s.stop_pressed {
+    } else if s.scan.stop.pressed {
         p.fill(47, st * 5 + 1, 2, 3, 0xffffff)
         p.fill(45, st * 5 + 2, 6, 1, 0xffffff)
     } else {
@@ -600,7 +600,7 @@ priv fn draw_medium_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64,
 
     // Row 2 socket (cols 17..23): dark well top + chamfered crimson cap top.
     p.fill(34, st * 2, 14, st, STEEL_INK)
-    if !s.stop_pressed {
+    if !s.scan.stop.pressed {
         p.fill(35, st * 2 + half, 12, st - half, cap_top)
     }
 
@@ -609,14 +609,14 @@ priv fn draw_medium_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64,
     p.fill(35, st * 3, 12, st * 2, cap)
     p.fill(47, st * 3, 1, st * 2, CAP_SHADE)
     if step == 4 {
-        if s.stop_pressed {
+        if s.scan.stop.pressed {
             p.fill(40, st * 3 + 2, 2, 6, 0xffffff)
             p.fill(38, st * 3 + 4, 6, 2, 0xffffff)
         } else {
             p.fill(40, st * 3 + 1, 2, 6, 0xffffff)
             p.fill(38, st * 3 + 3, 6, 2, 0xffffff)
         }
-    } else if s.stop_pressed {
+    } else if s.scan.stop.pressed {
         p.fill(40, st * 3 + 1, 2, 3, 0xffffff)
         p.fill(38, st * 3 + 2, 6, 1, 0xffffff)
     } else {
@@ -653,7 +653,7 @@ priv fn draw_full_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg:
     let cap_fg = if mono { bg } else { 0xffffffu32 }
     let cap_style = terminal.style_fg_bg(terminal.hex_color(cap_fg), terminal.hex_color(cap_bg))
     cap_style.attr = terminal.ATTR_BOLD
-    let visor_closed = !s.no_anim && s.stop_revealed && s.stop_lift_ms < 130
+    let visor_closed = !s.no_anim && s.scan.stop.revealed && s.scan.stop.lift_ms < 130
     let scale = lift_scale(s)
     let hw_y = sg.hw_y.to_u64()
     if sg.tier == .Full {
@@ -672,19 +672,19 @@ priv fn draw_full_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg:
         let _ = terminal.put_str(mut g, gx + 2, hw_y + 4, "/=/=/=/=/=/=/=", amber)
         let _ = terminal.put_str(mut g, gx + 16, hw_y + 4, " |", steel)
         let _ = terminal.put_str(mut g, gx + 18, hw_y + 4, "|", steel)
-        let _ = terminal.put_str(mut g, gx + 19, hw_y + 4, if visor_closed { "//////////" } else if s.stop_pressed { "          " } else { "  ______  " }, if visor_closed { edge } else { cap_style })
+        let _ = terminal.put_str(mut g, gx + 19, hw_y + 4, if visor_closed { "//////////" } else if s.scan.stop.pressed { "          " } else { "  ______  " }, if visor_closed { edge } else { cap_style })
         let _ = terminal.put_str(mut g, gx + 29, hw_y + 4, "|", steel)
         let _ = terminal.put_str(mut g, gx, hw_y + 5, "|", steel)
         put_centered(mut g, gx + 1, 16, hw_y + 5, "EMERGENCY", if mono { 0xe6edf3 } else { PLATE_TEXT }, bg, true, mono)
         let _ = terminal.put_str(mut g, gx + 17, hw_y + 5, "||", steel)
-        let _ = terminal.put_str(mut g, gx + 19, hw_y + 5, if visor_closed { "//////////" } else if s.stop_pressed { "  |____|  " } else { "  |[++]|  " }, if visor_closed { edge } else { cap_style })
+        let _ = terminal.put_str(mut g, gx + 19, hw_y + 5, if visor_closed { "//////////" } else if s.scan.stop.pressed { "  |____|  " } else { "  |[++]|  " }, if visor_closed { edge } else { cap_style })
         let _ = terminal.put_str(mut g, gx + 29, hw_y + 5, "|", steel)
         let _ = terminal.put_str(mut g, gx, hw_y + 6, "|", steel)
         let _ = terminal.put_str(mut g, gx + 3, hw_y + 6, "- ", edge)
         let _ = terminal.put_str(mut g, gx + 5, hw_y + 6, "[Enter]", terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { KEY_TEXT }), terminal.hex_color(bg)))
         let _ = terminal.put_str(mut g, gx + 12, hw_y + 6, " -", edge)
         let _ = terminal.put_str(mut g, gx + 17, hw_y + 6, "||", steel)
-        let _ = terminal.put_str(mut g, gx + 19, hw_y + 6, if visor_closed { "//////////" } else if s.stop_pressed { "  |[++]|  " } else { "  |____|  " }, if visor_closed { edge } else { cap_style })
+        let _ = terminal.put_str(mut g, gx + 19, hw_y + 6, if visor_closed { "//////////" } else if s.scan.stop.pressed { "  |[++]|  " } else { "  |____|  " }, if visor_closed { edge } else { cap_style })
         let _ = terminal.put_str(mut g, gx + 29, hw_y + 6, "|", steel)
         let _ = terminal.put_str(mut g, gx, hw_y + 7, "+----------------+", steel)
         let _ = terminal.put_str(mut g, gx + 18, hw_y + 7, if visor_closed { "|__________|" } else { "+----------+" }, steel)
@@ -707,14 +707,14 @@ priv fn draw_full_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg:
     let _ = terminal.put_str(mut g, gx, hw_y + 3, "|", steel)
     put_centered(mut g, gx + 1, 14, hw_y + 3, "EMERGENCY", if mono { 0xe6edf3 } else { PLATE_TEXT }, bg, true, mono)
     let _ = terminal.put_str(mut g, gx + 15, hw_y + 3, "|", edge)
-    let _ = terminal.put_str(mut g, gx + 16, hw_y + 3, if visor_closed { "/////////" } else if s.stop_pressed { "  _____  " } else { "  [+++]  " }, if visor_closed { edge } else { cap_style })
+    let _ = terminal.put_str(mut g, gx + 16, hw_y + 3, if visor_closed { "/////////" } else if s.scan.stop.pressed { "  _____  " } else { "  [+++]  " }, if visor_closed { edge } else { cap_style })
     let _ = terminal.put_str(mut g, gx + 25, hw_y + 3, "|", steel)
     let _ = terminal.put_str(mut g, gx, hw_y + 4, "|", steel)
     let _ = terminal.put_str(mut g, gx + 2, hw_y + 4, "- ", edge)
     let _ = terminal.put_str(mut g, gx + 4, hw_y + 4, "[Enter]", terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { KEY_TEXT }), terminal.hex_color(bg)))
     let _ = terminal.put_str(mut g, gx + 11, hw_y + 4, " -", edge)
     let _ = terminal.put_str(mut g, gx + 15, hw_y + 4, "|", edge)
-    let _ = terminal.put_str(mut g, gx + 16, hw_y + 4, if s.stop_pressed { "  [+++]  " } else { "  |___|  " }, cap_style)
+    let _ = terminal.put_str(mut g, gx + 16, hw_y + 4, if s.scan.stop.pressed { "  [+++]  " } else { "  |___|  " }, cap_style)
     let _ = terminal.put_str(mut g, gx + 25, hw_y + 4, "|", steel)
     let _ = terminal.put_str(mut g, gx, hw_y + 5, "+--------------+---------+", steel)
     let _ = gy
@@ -730,10 +730,10 @@ priv fn draw_compact(s: bloodbank.features.prune.State, gx: u64, gy: u64, hw_y: 
         let _ = terminal.put_str(mut g, gx + 1, hw_y, "+---==---+", steel)
         let _ = terminal.put_str(mut g, gx + 1, hw_y + 1, "|////////|", steel)
         let _ = terminal.put_str(mut g, gx, hw_y + 2, "+=", steel)
-        let _ = terminal.put_str(mut g, gx + 2, hw_y + 2, if s.stop_pressed { "  ____  " } else { "  [++]  " }, cap)
+        let _ = terminal.put_str(mut g, gx + 2, hw_y + 2, if s.scan.stop.pressed { "  ____  " } else { "  [++]  " }, cap)
         let _ = terminal.put_str(mut g, gx + 10, hw_y + 2, "=+", steel)
         let _ = terminal.put_str(mut g, gx, hw_y + 3, "| ", steel)
-        let _ = terminal.put_str(mut g, gx + 2, hw_y + 3, if s.stop_pressed { "  [++]  " } else { "  |__|  " }, cap)
+        let _ = terminal.put_str(mut g, gx + 2, hw_y + 3, if s.scan.stop.pressed { "  [++]  " } else { "  |__|  " }, cap)
         let _ = terminal.put_str(mut g, gx + 10, hw_y + 3, " |", steel)
         let _ = terminal.put_str(mut g, gx, hw_y + 4, "+-[Enter]--+", steel)
     } else {
@@ -767,8 +767,8 @@ priv fn draw_pill(s: bloodbank.features.prune.State, a: ui.tokens.Area, mut g: t
     let gx = a.x.to_u64()
     let gy = a.y.to_u64()
     let w = a.w.to_u64()
-    if !s.stop_pressed {
-        let bytes = bloodbank.shared.size(s.scan_bytes)
+    if !s.scan.stop.pressed {
+        let bytes = bloodbank.shared.size(s.scan.bytes)
         let line_w = bytes.str_width() + 6
         let col = gx + w.saturating_sub(line_w) / 2
         let b_style = terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { WHITE_TEXT }), terminal.hex_color(bg))
@@ -786,7 +786,7 @@ priv fn draw_pill(s: bloodbank.features.prune.State, a: ui.tokens.Area, mut g: t
         let key = terminal.style_fg_bg(terminal.hex_color(if mono { 0xe6edf3 } else { KEY_TEXT }), terminal.hex_color(if mono { bg } else { STEEL_BODY }))
         key.attr = terminal.ATTR_BOLD
         let pad = w.saturating_sub(11) / 2
-        let next = terminal.put_str(mut g, gx + pad, gy + 1, if s.stop_pressed { " _ " } else { " + " }, cap)
+        let next = terminal.put_str(mut g, gx + pad, gy + 1, if s.scan.stop.pressed { " _ " } else { " + " }, cap)
         let _ = terminal.put_str(mut g, next, gy + 1, " [Enter]", key)
     }
 }
@@ -910,7 +910,7 @@ priv fn draw_large_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, 
 
     // Row 5 socket (cols 26..37): deep black well top + chamfered crimson cap top.
     p.fill(52, st * 5, 24, st, STEEL_INK)
-    if !s.stop_pressed {
+    if !s.scan.stop.pressed {
         p.fill(53, st * 5 + half, 22, st - half, cap_top)
     }
 
@@ -921,11 +921,11 @@ priv fn draw_large_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, 
 
     // Proportional square white '+' cross kept strictly inside Rows 6..9 even when slammed.
     if step == 4 {
-        let dy = if s.stop_pressed { 2i64 } else { 0i64 }
+        let dy = if s.scan.stop.pressed { 2i64 } else { 0i64 }
         p.fill(62, st * 6 + 3 + dy, 4, 10, 0xffffff)
         p.fill(59, st * 6 + 6 + dy, 10, 4, 0xffffff)
     } else {
-        let dy = if s.stop_pressed { 1i64 } else { 0i64 }
+        let dy = if s.scan.stop.pressed { 1i64 } else { 0i64 }
         p.fill(62, st * 6 + 1 + dy, 4, 5, 0xffffff)
         p.fill(59, st * 6 + 3 + dy, 10, 2, 0xffffff)
     }
@@ -969,7 +969,7 @@ priv fn draw_large_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg
     let cap_fg = if mono { bg } else { 0xffffffu32 }
     let cap_style = terminal.style_fg_bg(terminal.hex_color(cap_fg), terminal.hex_color(cap_bg))
     cap_style.attr = terminal.ATTR_BOLD
-    let visor_closed = !s.no_anim && s.stop_revealed && s.stop_lift_ms < 130
+    let visor_closed = !s.no_anim && s.scan.stop.revealed && s.scan.stop.lift_ms < 130
     let scale = lift_scale(s)
     let hw_y = sg.hw_y.to_u64()
     if visor_closed {
@@ -988,16 +988,16 @@ priv fn draw_large_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg
     let _ = terminal.put_str(mut g, gx + 2, hw_y + 5, "/=/=/=/=/=/=/=/=/=/=", amber)
     let _ = terminal.put_str(mut g, gx + 22, hw_y + 5, " |", steel)
     let _ = terminal.put_str(mut g, gx + 24, hw_y + 5, "|", steel)
-    let _ = terminal.put_str(mut g, gx + 25, hw_y + 5, if visor_closed { "//////////////" } else if s.stop_pressed { "              " } else { "  __________  " }, if visor_closed { edge } else { cap_style })
+    let _ = terminal.put_str(mut g, gx + 25, hw_y + 5, if visor_closed { "//////////////" } else if s.scan.stop.pressed { "              " } else { "  __________  " }, if visor_closed { edge } else { cap_style })
     let _ = terminal.put_str(mut g, gx + 39, hw_y + 5, "|", steel)
     for dy in 6u64..10 {
         let _ = terminal.put_str(mut g, gx, hw_y + dy, "|", steel)
         let _ = terminal.put_str(mut g, gx + 23, hw_y + dy, "||", steel)
         let body = if visor_closed { "//////////////" }
-            else if dy == 6 { if s.stop_pressed { "  |        |  " } else { "  |   ++   |  " } }
-            else if dy == 7 { if s.stop_pressed { "  |   ++   |  " } else { "  | [++++] |  " } }
-            else if dy == 8 { if s.stop_pressed { "  | [++++] |  " } else { "  |   ++   |  " } }
-            else { if s.stop_pressed { "  |___++___|  " } else { "  |________|  " } }
+            else if dy == 6 { if s.scan.stop.pressed { "  |        |  " } else { "  |   ++   |  " } }
+            else if dy == 7 { if s.scan.stop.pressed { "  |   ++   |  " } else { "  | [++++] |  " } }
+            else if dy == 8 { if s.scan.stop.pressed { "  | [++++] |  " } else { "  |   ++   |  " } }
+            else { if s.scan.stop.pressed { "  |___++___|  " } else { "  |________|  " } }
         let _ = terminal.put_str(mut g, gx + 25, hw_y + dy, body, if visor_closed { edge } else { cap_style })
         let _ = terminal.put_str(mut g, gx + 39, hw_y + dy, "|", steel)
     }
@@ -1024,12 +1024,12 @@ priv fn restore_panel_border(gx: u64, gy: u64, sg: StopGeom, mut g: terminal.Gri
 }
 
 fn stop_switch(s: bloodbank.features.prune.State, l: Layout, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
-    let sg = stop_geom_for(l, s.kitty_graphics)
+    let sg = stop_geom_for(l, l.kitty)
     if sg.tier == .Pill {
         draw_pill(s, a, mut g, mono)
         return
     }
-    if s.kitty_graphics { return }
+    if l.kitty { return }
     let gx = a.x.to_u64()
     let gy = a.y.to_u64()
     restore_panel_border(gx, gy, sg, mut g, mono)

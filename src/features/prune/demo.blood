@@ -2,6 +2,50 @@ namespace bloodbank.features.prune
 
 priv const TREES: str = "~/.t3/worktrees/"
 
+pub const DEMO_DISK: bloodbank.shared.DiskStats = .{ free: 38_600_000_000, total: 926_000_000_000 }
+
+// Host samples exclude blocks that remain shared. Divide first to bound the product.
+fn demo_sample_disk(mut s: State, reclaimed: u64) {
+    let freed = reclaimed / 1000 * 952 + reclaimed % 1000 * 952 / 1000
+    s.disk.free = std.num.min(s.disk.total, DEMO_DISK.free.saturating_add(freed))
+}
+
+fn demo_start(mut s: State, id: u64, initial: u64) {
+    // Only one job owns any allocation, even when the child finished first.
+    let cleared = initial
+    for i in 0..s.items.len() {
+        if s.items[i].parent == .Some(id) {
+            cleared = cleared.saturating_add(s.jobs[i].cleared)
+            s.jobs[i] = bloodbank.shared.DeleteJob {}
+        }
+    }
+    cleared = std.num.min(cleared, s.items[id].bytes)
+    let remaining = s.items[id].bytes.saturating_sub(cleared).to_f64()
+    let duration = 3.0 + 1.9 * (1.0 - std.f64.exp(-remaining / 5_500_000_000.0))
+    s.jobs[id] = bloodbank.shared.DeleteJob {
+        status: if remaining == 0.0 { .Done } else { .Deleting },
+        cleared, bytes_per_second: remaining / duration,
+    }
+    if remaining == 0.0 { demo_sample_disk(mut s, s.totals().reclaimed) }
+}
+
+fn demo_tick(mut s: State, dt: f64, share: f64) {
+    for i in 0..s.jobs.len() {
+        let job = s.jobs[i]
+        if job.status != .Deleting { continue }
+        let delta = (dt * share * job.bytes_per_second).to_u64()
+        let size = s.items[i].bytes
+        if delta >= size.saturating_sub(job.cleared) {
+            s.jobs[i] = bloodbank.shared.DeleteJob { status: .Done, cleared: size }
+        } else {
+            s.jobs[i] = bloodbank.shared.DeleteJob { cleared: job.cleared + delta, ..job }
+        }
+    }
+    let now = s.totals()
+    demo_sample_disk(mut s, now.reclaimed)
+    s.motion.step(now.active, dt, s.no_anim)
+}
+
 priv fn tree(name: str, size: u64, days: u64, status: bloodbank.shared.WorktreeStatus,
              root: str = TREES) -> bloodbank.shared.Candidate {
     bloodbank.shared.Candidate {
@@ -91,6 +135,6 @@ pub fn demo(options: DemoOptions) -> State {
     s.start(0, s.items[0].bytes)
     s.start(1, 6_600_000_000)
     s.tick(0)
-    if !s.no_anim { s.energy = 1.0 }
+    if !s.no_anim { s.motion.energy = 1.0 }
     s
 }

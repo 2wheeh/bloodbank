@@ -213,20 +213,20 @@ priv fn draw_text_7x10_scaled(mut c: bloodbank.shared.ui.RgbaCanvas, cx: i64, to
 }
 
 priv fn kitty_lift_step(s: bloodbank.features.prune.State) -> u8 {
-    if s.no_anim || !s.stop_revealed || s.stop_lift_ms >= 300 { return 7 }
-    std.num.min(6u64, s.stop_lift_ms * 7 / 300).to_u8()
+    if s.no_anim || !s.scan.stop.revealed || s.scan.stop.lift_ms >= 300 { return 7 }
+    std.num.min(6u64, s.scan.stop.lift_ms * 7 / 300).to_u8()
 }
 
 priv fn kitty_slam_step(s: bloodbank.features.prune.State) -> u8 {
-    if !s.stop_pressed { return 0 }
+    if !s.scan.stop.pressed { return 0 }
     if s.no_anim { return 5 }
-    std.num.min(4u64, s.stop_press_ms * 5 / 160).to_u8()
+    std.num.min(4u64, s.scan.stop.press_ms * 5 / 160).to_u8()
 }
 
 priv fn kitty_lamp_step(s: bloodbank.features.prune.State) -> u8 {
-    if s.stop_pressed { return 255 }
+    if s.scan.stop.pressed { return 255 }
     if s.no_anim { return 254 }
-    let phase = (s.scan_ms % 1800) / 150
+    let phase = (s.scan.anim_ms % 1800) / 150
     (if phase <= 6 { phase } else { 12 - phase }).to_u8()
 }
 
@@ -238,13 +238,13 @@ priv fn kitty_lamp_alpha(step: u8) -> u8 {
 
 priv fn kitty_bob_px(s: bloodbank.features.prune.State, vs: u64) -> i8 {
     if s.no_anim { return 0 }
-    let angle = 6.283185307 * (s.scan_ms % 2000).to_f64() / 2000.0
+    let angle = 6.283185307 * (s.scan.anim_ms % 2000).to_f64() / 2000.0
     std.f64.round(0.8 * vs.to_f64() * std.f64.cos(angle)).to_i8()
 }
 
 priv fn kitty_fade_step(s: bloodbank.features.prune.State) -> u8 {
-    if s.no_anim || !s.stop_revealed || s.stop_lift_ms >= 240 { return 16 }
-    std.num.min(16u64, s.stop_lift_ms * 16 / 240).to_u8()
+    if s.no_anim || !s.scan.stop.revealed || s.scan.stop.lift_ms >= 240 { return 16 }
+    std.num.min(16u64, s.scan.stop.lift_ms * 16 / 240).to_u8()
 }
 
 priv fn build_cap_canvas(vs: u64, lamp_alpha: u8) -> bloodbank.shared.ui.RgbaCanvas {
@@ -399,10 +399,10 @@ priv fn render_stop_hd(s: bloodbank.features.prune.State, compact: bool, box_w: 
     }
 
     // 7. Crisp proportional Retina floating callout (size=6*vs, READY=5*vs) with smooth +-bob.
-    if !s.stop_pressed {
+    if !s.scan.stop.pressed {
         let fade_a = ((kitty_fade_step(s).to_u32() * 255) / 16).to_u8()
         let bob = kitty_bob_px(s, vs).to_i64()
-        let bytes = bloodbank.shared.size(s.scan_bytes)
+        let bytes = bloodbank.shared.size(s.scan.bytes)
         let size_half = measure_8x12_scaled(bytes, iv, 2) / 2
         let raw_cx = ox + if compact { 20 * iv } else { 67 * iv }
         let ccx = std.num.max(size_half + 1, std.num.min(raw_cx, box_w.to_i64() - 2 - size_half))
@@ -421,7 +421,7 @@ priv fn render_stop_hd(s: bloodbank.features.prune.State, compact: bool, box_w: 
 }
 
 fn stop_kitty_key(s: bloodbank.features.prune.State, l: Layout, cell_w: u32, cell_h: u32) -> Option<StopKittyKey> {
-    if !s.scanning || !s.stop_visible() || !s.kitty_graphics { return .None }
+    if !s.scan.active || !s.stop_visible() || !l.kitty { return .None }
     let sg = stop_geom_for(l, true)
     if sg.tier == .Pill { return .None }
     let (box_w, box_h) = phys_box(sg, cell_w, cell_h)
@@ -437,13 +437,13 @@ fn stop_kitty_key(s: bloodbank.features.prune.State, l: Layout, cell_w: u32, cel
         h: sg.h,
         box_w,
         box_h,
-        bytes_str: bloodbank.shared.size(s.scan_bytes),
+        bytes_str: bloodbank.shared.size(s.scan.bytes),
         lift_step: kitty_lift_step(s),
         slam_step: kitty_slam_step(s),
         lamp_step: kitty_lamp_step(s),
         bob_px: kitty_bob_px(s, vs),
         fade_step: kitty_fade_step(s),
-        pressed: s.stop_pressed,
+        pressed: s.scan.stop.pressed,
     })
 }
 

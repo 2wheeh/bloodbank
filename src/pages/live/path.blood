@@ -141,7 +141,7 @@ priv fn wrap(text: str, width: u64) -> Vec<u64> {
 }
 
 fn disclosure(s: bloodbank.features.prune.State, l: Layout) -> Option<Disclosure> {
-    if s.editing || s.scanning || s.cursor >= s.visible.len() { return .None }
+    if s.editing || s.scan.active || s.cursor >= s.visible.len() { return .None }
     let id = s.visible[s.cursor]
     if !row_path(s, l, id).truncated { return .None }
     // Nested rows are relative to their visible worktree. Always disclose

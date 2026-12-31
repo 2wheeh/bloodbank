@@ -63,30 +63,30 @@ test "emergency stop gates on 500ms and findings, slams for 160ms, and rescan on
     s.tick(1)
     assert !s.stop_visible()
     assert s.sync_scan(1, 2_000_000, 0)
-    assert s.stop_visible() && s.stop_ready() && s.stop_revealed && s.stop_lift_ms == 0
+    assert s.stop_visible() && s.stop_ready() && s.scan.stop.revealed && s.scan.stop.lift_ms == 0
     s.tick(300)
-    assert s.stop_lift_ms == 300
+    assert s.scan.stop.lift_ms == 300
     s.update(.StopScan)
-    assert s.stop_pressed && !s.stop_ready() && !s.stop_requested
+    assert s.scan.stop.pressed && !s.stop_ready() && !s.scan.stop.requested
     s.tick(159)
-    assert !s.stop_requested
+    assert !s.scan.stop.requested
     s.tick(1)
-    assert s.stop_requested
+    assert s.scan.stop.requested
 
     // --no-anim skips both lift and slam delays.
     s.no_anim = true
     s.begin_scan("/tmp/work")
     assert s.sync_scan(2, 5_000_000, 1)
     s.tick(500)
-    assert s.stop_visible() && s.stop_lift_ms == 300 && s.scan_ms == 0
+    assert s.stop_visible() && s.scan.stop.lift_ms == 300 && s.scan.anim_ms == 0
     s.update(.StopScan)
-    assert s.stop_pressed && s.stop_requested
+    assert s.scan.stop.pressed && s.scan.stop.requested
 
     // Complete scans cannot rescan; partial scans require idle workers and no modal.
     s.loaded(.{ items: [build("a/target", 2, 10, .CargoTarget)], partial: false })
     assert !s.can_rescan()
     s.update(.Rescan)
-    assert !s.scanning && !s.rescan_requested
+    assert !s.scan.active && !s.scan.rescan_requested
 
     let items: Vec<bloodbank.shared.Candidate> = [
         build("a/target", 2, 10, .CargoTarget),
@@ -94,11 +94,11 @@ test "emergency stop gates on 500ms and findings, slams for 160ms, and rescan on
     ]
     s.dry_run = true
     s.loaded(.{ items: move items, partial: true })
-    assert s.partial && !s.incomplete && s.can_rescan()
+    assert s.scan.partial && !s.scan.incomplete && s.can_rescan()
     s.update(.Search)
     assert !s.can_rescan()
     s.update(.Rescan)
-    assert !s.scanning
+    assert !s.scan.active
     s.update(.Escape)
     assert s.can_rescan()
     s.update(.Move(1))
@@ -109,9 +109,9 @@ test "emergency stop gates on 500ms and findings, slams for 160ms, and rescan on
     s.update(.Space)
     assert s.totals().active == 1 && !s.can_rescan()
     s.update(.Rescan)
-    assert !s.scanning
+    assert !s.scan.active
     s.tick(6000)
     assert s.totals().active == 0 && s.can_rescan()
     s.update(.Rescan)
-    assert s.scanning && s.rescan_requested && !s.partial
+    assert s.scan.active && s.scan.rescan_requested && !s.scan.partial
 }

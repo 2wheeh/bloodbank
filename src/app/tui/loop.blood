@@ -70,6 +70,8 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
     let mail = Mailbox { reports, commands, events, disk, control }
     let cfg = tui.RunConfig { title: "bloodbank" }
     let caps = resolve_caps(options)
+    let allow_kitty = kitty_allowed(options, caps)
+    caps.kitty_graphics = supports_kitty_graphics(options, caps)
     let host = tui.open_host(cfg)
     if !host.is_tty() { return finish(move host, 2) }
     let size = host.size()
@@ -88,9 +90,7 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
     if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
         state.home = std.path.trim_dir_in(.Posix, home)
     }
-    let allow_kitty = kitty_allowed(options, caps)
-    state.kitty_graphics = supports_kitty_graphics(options, caps)
-    if !state.kitty_graphics && allow_kitty {
+    if !rt.caps.kitty_graphics && allow_kitty {
         let _ = host.write(bloodbank.shared.ui.KITTY_PROBE_SEQ)
     }
     let result = if options.demo {
@@ -150,8 +150,8 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
         if surface.clear(mut kitty_buf) { let _ = host.write(kitty_buf.view_of()) }
     }
     while host.is_tty() {
-        if state.rescan_requested {
-            state.rescan_requested = false
+        if state.scan.rescan_requested {
+            state.scan.rescan_requested = false
             scan_cancelled_sent = false
             request.found.store(0, .Relaxed)
             request.found_bytes.store(0, .Relaxed)
@@ -159,15 +159,15 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             request.cancelled.store(false, .Release)
             let _ = mail.control.try_send(.Rescan)
         }
-        if state.scanning && state.stop_requested && !scan_cancelled_sent {
+        if state.scan.active && state.scan.stop.requested && !scan_cancelled_sent {
             request.cancelled.store(true, .Release)
             scan_cancelled_sent = true
         }
-        if state.scanning && (!state.stop_pressed || state.stop_requested) && mail.reports.try_recv() is .Ok(report) {
+        if state.scan.active && (!state.scan.stop.pressed || state.scan.stop.requested) && mail.reports.try_recv() is .Ok(report) {
             state.loaded(move report)
             scan_cancelled_sent = false
             rt.mark_dirty()
-        } else if state.scanning {
+        } else if state.scan.active {
             let found = request.found.load(.Relaxed)
             let bytes = request.found_bytes.load(.Relaxed)
             let blocked = request.found_blocked.load(.Relaxed)
@@ -187,7 +187,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
         if rt.modes.want != 0 && !host.apply(mut rt.modes) { return 2 }
         if rt.is_dirty() {
             let totals = state.totals()
-            let progress: terminal.ProgressState = if state.scanning { .Indeterminate }
+            let progress: terminal.ProgressState = if state.scan.active { .Indeterminate }
                 else if totals.active > 0 && totals.requested > 0 {
                     let ratio = std.num.min(totals.reclaimed, totals.requested).to_f64() / totals.requested.to_f64()
                     .Normal { pct: (ratio * 100.0).to_u8() }
@@ -204,10 +204,10 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
                 terminal.encoder_forget(mut rt.enc)
             }
         }
-        let counters_only = state.scanning && state.no_anim
+        let counters_only = state.scan.active && state.no_anim
         let next = if state.stop_animating() { last.saturating_add(STOP_FRAME_NS) }
             else if counters_only { last.saturating_add(COUNTER_NS) }
-            else if state.scanning || state.totals().active > 0 { last.saturating_add(FRAME_NS) }
+            else if state.scan.active || state.totals().active > 0 { last.saturating_add(FRAME_NS) }
             else { 0u64 }
         let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now().saturating_add(1_000_000) } else { next })
         rt.compact_rx()
@@ -223,7 +223,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             if ms > 0 {
                 let was_visible = state.stop_visible()
                 state.update(.Tick(ms))
-                if !counters_only || state.stop_visible() != was_visible || state.stop_requested {
+                if !counters_only || state.stop_visible() != was_visible || state.scan.stop.requested {
                     progressed = true
                 }
                 last = last.saturating_add(ms.saturating_mul(1_000_000))
@@ -233,8 +233,8 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             if ev is .Unknown { span } {
                 let raw = rt.rx.view_span(span)
                 if allow_kitty && raw.len() >= 3 && raw[0] == 27 && raw[1] == '_' && raw[2] == 'G' {
-                    if rt.caps.apply_reply_raw(raw) && rt.caps.kitty_graphics && !state.kitty_graphics {
-                        state.kitty_graphics = true
+                    let had_kitty = rt.caps.kitty_graphics
+                    if rt.caps.apply_reply_raw(raw) && rt.caps.kitty_graphics && !had_kitty {
                         rt.mark_dirty()
                     }
                 }

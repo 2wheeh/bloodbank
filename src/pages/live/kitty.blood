@@ -34,11 +34,11 @@ pub fn KittySurface.set_cell_size(mut k: KittySurface, cell_w: u32, cell_h: u32)
 pub fn KittySurface.sync(mut k: KittySurface, rt: tui.Runtime<bloodbank.features.prune.Msg>,
                          state: bloodbank.features.prune.State, totals: bloodbank.features.prune.Totals,
                          mut buf: std.bytes.Bytes) -> bool {
-    let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
+    let l = layout_for(rt)
     let drop_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("drop"))
     let bag_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("bag"))
-    let next_drop = drop_kitty_key(state, drop_area, k.cell_w, k.cell_h)
-    let next_bag = bag_kitty_key(state, totals, bag_area, k.cell_w, k.cell_h)
+    let next_drop = drop_kitty_key(l.kitty, drop_area, k.cell_w, k.cell_h)
+    let next_bag = bag_kitty_key(l.kitty, state, totals, bag_area, k.cell_w, k.cell_h)
     let next_stop = stop_kitty_key(state, l, k.cell_w, k.cell_h)
 
     let update_drop = k.drop.needs_update(next_drop, k.force_place)
