@@ -1,0 +1,154 @@
+namespace bloodbank.pages.live
+
+priv fn snapshot_repo_root() -> str needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let flavor = std.path.host_flavor()
+    let dir = std.sys.Fs.resolve(".")?
+    for _step in 0u64..64 {
+        let manifest = std.path.join_in(flavor, dir, "package.blood")
+        if std.sys.Fs.exists(manifest)? {
+            return dir
+        }
+        let next = std.path.parent_in(flavor, dir) catch { std.NotFound {} => break }
+        if next == dir { break }
+        dir = next
+    }
+    std.test.fail_msg("could not locate package.blood from working directory")
+    ""
+}
+
+priv fn assert_svg_snapshot(name: str, g: terminal.Grid) needs {
+    std.sys.Fs, std.sys.Env, std.test.Asserts,
+} fails { std.sys.IoError, std.Malformed } {
+    let root = snapshot_repo_root()?
+    if root.is_empty() { return }
+    let flavor = std.path.host_flavor()
+    let dir = std.path.join_in(flavor, root, "tests/snapshots/tui")
+    let path = std.path.join_in(flavor, dir, "$name.svg")
+    let got = grid_to_svg(g)
+    if std.sys.Env.var("UPDATE_SNAPSHOTS") == .Some("1") {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(path, got)?
+        return
+    }
+    if !std.sys.Fs.exists(path)? {
+        std.test.fail_msg("missing snapshot: $path\nRun UPDATE_SNAPSHOTS=1 blood test --guard=underflow to generate it.")
+        return
+    }
+    let want = std.sys.Fs.read_text(path)?
+    if want != got {
+        let diff = match tui.golden_diff(want, got) {
+            .Some(d) => d,
+            .None => "content differs",
+        }
+        std.test.fail_msg("snapshot mismatch: $path\n$diff\nRun UPDATE_SNAPSHOTS=1 blood test --guard=underflow to update.")
+    }
+}
+
+test "tui svg snapshot demo-112x32-octant-active" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        assert s.totals().active == 1 && s.energy == 1.0
+        assert_svg_snapshot("demo-112x32-octant-active", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot demo-112x32-octant-idle" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        advance(mut a, mut s, 6000)
+        assert s.energy == 0.0 && s.totals().active == 0
+        assert_svg_snapshot("demo-112x32-octant-idle", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot demo-112x32-block" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        a.rt.grid.glyphs = .Block
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        assert_svg_snapshot("demo-112x32-block", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot demo-80x24-compact" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(80, 24)
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        assert_svg_snapshot("demo-80x24-compact", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot demo-112x32-confirm" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        input(mut a, mut s, b"/dirty")
+        input(mut a, mut s, b"\r ")
+        assert s.visible.len() == 1 && a.contains("Delete? [y/Enter]") && a.contains("/dirty")
+        assert_svg_snapshot("demo-112x32-confirm", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot scan-112x32-active" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        assert !s.stop_visible() && a.contains("~/code · 7 found · 2.5 GB")
+        assert_svg_snapshot("scan-112x32-active", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot scan-112x32-stop" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 500)
+        advance(mut a, mut s, 500)
+        assert s.stop_visible() && s.stop_lift_ms == 300 && a.contains("EMERGENCY") && a.contains("READY")
+        assert_svg_snapshot("scan-112x32-stop", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot demo-180x50-octant-active" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        let l = layout(180, 50, false)
+        assert l.panel == 44 && l.bag_height == 22 && s.totals().active == 1 && s.energy == 1.0
+        assert_svg_snapshot("demo-180x50-octant-active", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot scan-180x50-stop" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 500)
+        advance(mut a, mut s, 500)
+        let l = layout(180, 50, false)
+        assert l.panel == 44 && l.bag_height == 22 && s.stop_visible() && s.stop_lift_ms == 300
+        assert_svg_snapshot("scan-180x50-stop", a.rt.grid)?
+    }
+}
