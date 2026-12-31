@@ -193,14 +193,25 @@ priv fn footer(s: bloodbank.features.prune.State, t: bloodbank.features.prune.To
     }
     if s.scanning {
         let room = inner.saturating_sub(reserve.to_u64())
-        v.row(width: .Fill, height: .Fixed(l.foot_h), padding: .{ right: reserve }, gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
-            let done = "0 done"
-            let blocked = "${s.scan_blocked} blocked"
-            if room >= done.len() + blocked.len() + 1 {
+        let sep = if l.ascii { " / " } else { " · " }
+        let done = "0 done"
+        let blocked = "${s.scan_blocked} blocked"
+        if s.stop_visible() {
+            v.row(width: .Fill, height: .Fixed(l.foot_h), padding: .{ right: reserve }, align: .Center) { mut v =>
+                if room >= done.str_width() + sep.str_width() + blocked.str_width() {
+                    v.rich { mut v =>
+                        v.span(done, foreground: bloodbank.shared.ui.CYAN)
+                        v.span(sep, foreground: bloodbank.shared.ui.QUIET)
+                        v.span(blocked, foreground: bloodbank.shared.ui.QUIET)
+                    }
+                } else {
+                    v.text(fit("$done ${s.scan_blocked}b", room, l.ascii), foreground: bloodbank.shared.ui.CYAN)
+                }
+            }
+        } else {
+            v.row(width: .Fill, height: .Fixed(l.foot_h), gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
                 v.text(done, foreground: bloodbank.shared.ui.CYAN)
                 v.text(blocked, foreground: bloodbank.shared.ui.QUIET)
-            } else {
-                v.text(fit("$done ${s.scan_blocked}b", room, l.ascii), foreground: bloodbank.shared.ui.CYAN)
             }
         }
         return
@@ -318,7 +329,9 @@ priv fn scanning(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<b
     let bytes = bloodbank.shared.size(s.scan_bytes)
     let room = width.to_u64().saturating_sub(12 + count.len() + bytes.len())
     let root = fit(single_line(shortened(s.scan_root, s.home), l.ascii), room, l.ascii)
-    let lift_pad = if l.count >= 13 { 5u16 } else if l.count >= 10 { 2u16 } else { 0u16 }
+    let content_h = (if l.count >= 8 { 8u16 } else if l.count >= 7 { 7u16 } else { 1u16 })
+    let desired_pad = if l.count >= 16 { 6u16 } else if l.count >= 13 { 5u16 } else if l.count >= 10 { 2u16 } else { 0u16 }
+    let lift_pad = std.num.min(desired_pad, l.count.saturating_sub(content_h.to_u64()).to_u16())
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
         if l.count >= 7 {
             v.canvas("scan", width: .Fixed(std.num.min(42u16, width)), height: .Fixed(6))

@@ -411,37 +411,44 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
         }
     }
 
-    // Check v4 callout palette (white size + amber READY/▾) and Block-only graphic cells.
+    // Check v4 callout palette (white size + amber READY/stepped arrow) and Block-only graphic cells.
     a.resize(112, 32)
     a.rt.grid.glyphs = .Octant
     s.scan_ms = 0
     s.stop_lift_ms = 300
     frame(mut a, mut s)
     let sg = stop_geom(layout(112, 32, false))
+    let cx = (sg.x + sg.callout_x).to_u64()
     assert a.row((sg.y + 1).to_u64()).contains("2.5 GB")
     assert a.row((sg.y + 2).to_u64()).contains("READY")
-    assert a.row((sg.y + 3).to_u64()).contains("▾")
-    let num_col = (sg.x + 16).to_u64()
-    assert terminal.cell_style(a.rt.grid, num_col, (sg.y + 1).to_u64()).fg == terminal.hex_color(0xfff7ec)
-    assert terminal.cell_style(a.rt.grid, num_col, (sg.y + 2).to_u64()).fg == terminal.hex_color(0xffc367)
-    assert terminal.cell_style(a.rt.grid, (sg.x + 18).to_u64(), (sg.y + 3).to_u64()).fg == terminal.hex_color(0xffc367)
+    assert terminal.cell_style(a.rt.grid, cx + 3, (sg.y + 1).to_u64()).fg == terminal.hex_color(0xfff7ec)
+    assert terminal.cell_style(a.rt.grid, cx + 4, (sg.y + 2).to_u64()).fg == terminal.hex_color(0xffc367)
+    assert terminal.cell_style(a.rt.grid, cx + 5, (sg.y + 3).to_u64()).fg == terminal.hex_color(0xffc367)
     a.rt.grid.glyphs = .Block
     frame(mut a, mut s)
     for y in sg.hw_y.to_u64()..(sg.hw_y + 2).to_u64() {
-        for x in (sg.x + 14).to_u64()..(sg.x + 24).to_u64() {
+        for x in cx..(sg.x + sg.w).to_u64() {
             for ch in terminal.cell_text(a.rt.grid, x, y).chars() {
                 assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f)
             }
         }
     }
-
+    for x in (cx + 4)..(cx + 8) {
+        for ch in terminal.cell_text(a.rt.grid, x, (sg.y + 3).to_u64()).chars() {
+            assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f)
+        }
+    }
     // Space and clicking the empty top-left notch are ignored; clicking the button triggers StopScan.
     a.rt.grid.glyphs = .Octant
     frame(mut a, mut s)
     assert !stop_hit(layout(112, 32, false), (sg.x + 2).to_u32(), (sg.y + 1).to_u32())
-    input(mut a, mut s, b" \t\x1b[<0;55;22M")
+    let notch_x = (sg.x + 2).to_u64() + 1
+    let notch_y = (sg.y + 1).to_u64() + 1
+    let hit_x = (sg.x + sg.callout_x + 4).to_u64() + 1
+    let hit_y = (sg.hw_y + 4).to_u64() + 1
+    input(mut a, mut s, " \t\x1b[<0;$notch_x;${notch_y}M")
     assert !s.stop_pressed && s.scope == .All
-    input(mut a, mut s, b"\x1b[<0;71;27M")
+    input(mut a, mut s, "\x1b[<0;$hit_x;${hit_y}M")
     assert s.stop_pressed && !s.stop_requested
     frame(mut a, mut s)
     assert !a.contains("READY")
