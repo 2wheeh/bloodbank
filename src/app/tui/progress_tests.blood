@@ -41,7 +41,7 @@ test "quitting during a scan clears OSC progress on the terminal" {
         defer std.sync.Channel.release(move control)
         let mail = Mailbox { reports, commands, events, disk, control }
         let state = bloodbank.features.prune.State { items: [], jobs: [], no_anim: true }
-        state.begin_scan(.Pulse, "/tmp")
+        state.begin_scan("/tmp")
         let rt = tui.Runtime.new<bloodbank.features.prune.Msg>(42, 10, .Dark, terminal.caps_from_env(), .{ title: "bloodbank" })
         let host = terminal.host_open_fds(slave, slave, .{ kitty: false, probes: false })
         let sent = std.os.Libc.write(master, b"q") catch { std.os.Errno { .. } => 0 }

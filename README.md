@@ -33,7 +33,7 @@ Optional shell alias: `alias bb=bloodbank` (or `alias bbank=bloodbank` if `bb` i
 
 ## Live TUI
 
-In a terminal, bloodbank opens one screen with a pulse or lens scan view, `~`-shortened paths (full path in the footer when focused and truncated), and parallel deletion while you browse. **Deletion is permanent — nothing goes to Trash.**
+In a terminal, bloodbank opens one screen with a pulse scan view, `~`-shortened paths (full path in the footer when focused and truncated), and parallel deletion while you browse. **Deletion is permanent — nothing goes to Trash.**
 
 - **Tier 1** (eligible builds, clean merged worktrees): `Space` or click deletes immediately.
 - **Tier 2** (dirty, unmerged, detached, default branch, or unknown ignored files like `.env`): `Space`, then `y` or `Enter` on the same row to force removal. A second `Space` or click never confirms.

@@ -5,7 +5,7 @@ priv fn invoke(cwd: str, args: [str], status: u8 = 0, production: bool = false) 
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
 } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+    provide { std.sys.Stdio.Capture } {
         std.sys.Stdio.Capture.set_tty(false)
         let code = if production { execute(args, cwd) } else { execute(args, cwd, 0) }
         assert code == status

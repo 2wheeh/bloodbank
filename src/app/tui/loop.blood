@@ -4,11 +4,6 @@ priv const STOP_FRAME_NS: u64 = 32_000_000
 priv const FRAME_NS: u64 = 65_000_000
 priv const COUNTER_NS: u64 = 200_000_000
 
-priv fn pick_scan_anim() -> bloodbank.shared.ScanAnim needs { std.sys.Random } {
-    let draw = std.sys.Random.bytes(1) catch { std.os.Errno { .. } => return .Pulse }
-    if draw[0] % 2 == 0 { .Pulse } else { .Lens }
-}
-
 @derive(Copy)
 priv enum ScanControl { Rescan }
 
@@ -134,7 +129,7 @@ fn resolve_caps(options: Options) -> terminal.Caps needs { std.sys.Env } {
 
 fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio, std.sys.Random,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio,
 } {
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -190,10 +185,10 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pru
              mail: Mailbox, request: bloodbank.features.scan.Plan, allow_kitty: bool = false) -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bloodbank.features.prune.FsDrainer,
-    bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.sys.Random,
+    bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove,
 } {
     state.disk = .{ free: 0, total: 0 }
-    state.begin_scan(pick_scan_anim(), request.roots[0])
+    state.begin_scan(request.roots[0])
     let waker = wake.waker()
     let shutdown = std.sync.Atomic.new(false)
     scope {

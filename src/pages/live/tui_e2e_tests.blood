@@ -241,41 +241,39 @@ test "live deletion frames follow worker totals, including partial failures and 
 test "scan animates one trace across resizes, streams counts and locks actions until loaded" {
     let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
     let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
-    for anim in [bloodbank.shared.ScanAnim.Pulse, .Lens] {
-        s.no_anim = false
-        s.begin_scan(anim, "/home/dev/code")
-        assert s.scan_found == 0 && s.scan_bytes == 0 && s.scan_ms == 0
-        for (cols, rows) in [(140u16,40u16), (112,32), (80,24)] {
-            a.resize(cols, rows)
-            frame(mut a, mut s)
-            assert !a.contains("SCANNING") && !a.contains("0 / 0") && a.contains("DISK FREE")
-            assert terminal.cell_text(a.rt.grid, layout(cols, rows, false).width.to_u64(), 3) == "┐"
-            assert a.contains("+0.0 GB") && !sprite(a).trim().is_empty()
-            let first = sprite(a, "scan")
-            assert !first.trim().is_empty() && first.str_width() == 42*6
-            a.rt.grid.glyphs = .Block
-            frame(mut a, mut s)
-            let block_scan = sprite(a, "scan")
-            assert block_scan == first
-            for ch in block_scan.chars() {
-                assert ch == 32 || (ch >= 0x2800 && ch <= 0x28ff)
-            }
-            a.rt.grid.glyphs = .Octant
-            input(mut a, mut s, b"j\t/as \x1b[<0;12;4M")
-            assert s.scope == .All && !s.editing && s.order == .Size && s.older_hours == 0
-            s.scan_found = 7
-            s.scan_bytes = 2_500_000_000
-            advance(mut a, mut s, 325)
-            assert s.scan_anim == anim && sprite(a, "scan") != first
-            assert a.contains("~/code · 7 found · 2.5 GB")
-            s.no_anim = true
-            frame(mut a, mut s)
-            let still = sprite(a, "scan")
-            let ms = s.scan_ms
-            advance(mut a, mut s, 500)
-            assert s.scan_ms == ms && sprite(a, "scan") == still && !still.trim().is_empty()
-            s.no_anim = false
+    s.no_anim = false
+    s.begin_scan("/home/dev/code")
+    assert s.scan_found == 0 && s.scan_bytes == 0 && s.scan_ms == 0
+    for (cols, rows) in [(140u16,40u16), (112,32), (80,24)] {
+        a.resize(cols, rows)
+        frame(mut a, mut s)
+        assert !a.contains("SCANNING") && !a.contains("0 / 0") && a.contains("DISK FREE")
+        assert terminal.cell_text(a.rt.grid, layout(cols, rows, false).width.to_u64(), 3) == "┐"
+        assert a.contains("+0.0 GB") && !sprite(a).trim().is_empty()
+        let first = sprite(a, "scan")
+        assert !first.trim().is_empty() && first.str_width() == 42*6
+        a.rt.grid.glyphs = .Block
+        frame(mut a, mut s)
+        let block_scan = sprite(a, "scan")
+        assert block_scan == first
+        for ch in block_scan.chars() {
+            assert ch == 32 || (ch >= 0x2800 && ch <= 0x28ff)
         }
+        a.rt.grid.glyphs = .Octant
+        input(mut a, mut s, b"j\t/as \x1b[<0;12;4M")
+        assert s.scope == .All && !s.editing && s.order == .Size && s.older_hours == 0
+        s.scan_found = 7
+        s.scan_bytes = 2_500_000_000
+        advance(mut a, mut s, 325)
+        assert sprite(a, "scan") != first
+        assert a.contains("~/code · 7 found · 2.5 GB")
+        s.no_anim = true
+        frame(mut a, mut s)
+        let still = sprite(a, "scan")
+        let ms = s.scan_ms
+        advance(mut a, mut s, 500)
+        assert s.scan_ms == ms && sprite(a, "scan") == still && !still.trim().is_empty()
+        s.no_anim = false
     }
     a.resize(42, 14)
     a.rt.grid.glyphs = .Ascii
@@ -376,7 +374,7 @@ test "ASCII path rows and wrapping keep literal backslashes and escape tokens di
 test "emergency stop overlay renders across glyph modes and sizes, guards Space, and gates rescan" {
     let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
     let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
-    s.begin_scan(.Pulse, "/home/dev/code")
+    s.begin_scan("/home/dev/code")
     s.sync_scan(7, 2_500_000_000, 2)
     frame(mut a, mut s)
     assert !s.stop_visible() && !a.contains("EMERGENCY") && !a.contains("READY")
@@ -522,7 +520,7 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     frame(mut a, mut s)
     assert s.totals().active == 0 && a.contains("1 done") && a.contains("Partial") && a.contains("[r] Rescan")
     input(mut a, mut s, b"r")
-    assert s.scanning && s.rescan_requested && s.scan_anim == .Lens
+    assert s.scanning && s.rescan_requested
 
     // Mono narrow size renders cleanly without invisible ASCII.
     let mono = tui.TestApp.new_mono<bloodbank.features.prune.Msg>(42, 14)
@@ -553,7 +551,7 @@ priv fn same_pixels(a: bloodbank.shared.ui.RgbaCanvas, b: bloodbank.shared.ui.Rg
 test "kitty graphics stop, drop, and bag clear backing cells, render distinct frames, and preserve scan protocol events" {
     let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
     let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
-    s.begin_scan(.Pulse, "/home/dev/code")
+    s.begin_scan("/home/dev/code")
     s.sync_scan(7, 25_800_000_000, 2)
     assert stop_kitty_key(s, layout(112, 32, false), 16, 34).is_none()
 

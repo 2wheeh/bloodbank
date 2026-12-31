@@ -57,7 +57,7 @@ test "live requests never queue a blocked or unconfirmed worktree" {
 
 test "emergency stop gates on 500ms and findings, slams for 160ms, and rescan only runs when partial and idle" {
     let s = State { items: [], jobs: [] }
-    s.begin_scan(.Pulse, "/tmp/work")
+    s.begin_scan("/tmp/work")
     s.tick(499)
     assert !s.stop_visible() && !s.stop_ready()
     s.tick(1)
@@ -75,7 +75,7 @@ test "emergency stop gates on 500ms and findings, slams for 160ms, and rescan on
 
     // --no-anim skips both lift and slam delays.
     s.no_anim = true
-    s.begin_scan(.Lens, "/tmp/work")
+    s.begin_scan("/tmp/work")
     assert s.sync_scan(2, 5_000_000, 1)
     s.tick(500)
     assert s.stop_visible() && s.stop_lift_ms == 300 && s.scan_ms == 0
@@ -113,5 +113,5 @@ test "emergency stop gates on 500ms and findings, slams for 160ms, and rescan on
     s.tick(6000)
     assert s.totals().active == 0 && s.can_rescan()
     s.update(.Rescan)
-    assert s.scanning && s.rescan_requested && !s.partial && s.scan_anim == .Pulse
+    assert s.scanning && s.rescan_requested && !s.partial
 }

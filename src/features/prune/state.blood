@@ -26,7 +26,6 @@ pub struct State {
     pending: Vec<DeleteCmd> = [],
     last_error: str = "",
     scanning: bool = false,
-    scan_anim: bloodbank.shared.ScanAnim = .Pulse,
     scan_root: str = "",
     scan_found: u64 = 0,
     scan_bytes: u64 = 0,
@@ -81,11 +80,10 @@ pub fn State.sync_scan(mut s: State, found: u64, bytes: u64, blocked: u64) -> bo
     changed || s.stop_visible() != was_visible
 }
 
-pub fn State.begin_scan(mut s: State, anim: bloodbank.shared.ScanAnim, root: str) {
+pub fn State.begin_scan(mut s: State, root: str) {
     s.scanning = true
     s.partial = false
     s.incomplete = false
-    s.scan_anim = anim
     s.scan_root = root.clone()
     s.scan_found = 0
     s.scan_bytes = 0
@@ -323,8 +321,7 @@ pub fn State.update(mut s: State, msg: Msg) {
         },
         .Rescan => {
             if !s.can_rescan() { return }
-            let next_anim: bloodbank.shared.ScanAnim = if s.scan_anim == .Pulse { .Lens } else { .Pulse }
-            s.begin_scan(next_anim, s.scan_root.clone())
+            s.begin_scan(s.scan_root.clone())
             s.rescan_requested = true
         },
         .Type(_) | .Backspace => (),
