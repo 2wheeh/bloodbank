@@ -205,7 +205,7 @@ pub layer LiveGitInspect: GitInspect needs { std.os.Libc, walk.DarwinBulkSys, st
         let dir = parent.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => return .{} }
         defer std.os.DirFd.close_quiet(move dir)
         let size = Measurement {}
-        size.walk_tree(mut dir, entry, Set.new<std.sys.FileId>(), cancel, .Recheck, 0) catch {
+        size.walk_tree(mut dir, entry, Set.new<std.sys.FileId>(), cancel, .Recheck, 0, stack_fd_budget(4, 24)) catch {
             std.os.Errno { .. } | std.Malformed { .. } | Stop.Protected | Stop.Cancelled | Stop.Changed => return .{},
         }
         let cache = GitCache {}

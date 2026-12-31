@@ -2,86 +2,249 @@ namespace bloodbank.features.scan
 
 // A hidden or unanchored directory still contributes to the worktree, but
 // only an eligible build has its own row in the inventory.
-struct Output {
+priv struct Output {
     path: str,
     base_depth: u64, // Worktree-relative depth, zero for a standalone build.
     entry: bloodbank.shared.EntryId,
     candidate: Option<bloodbank.shared.Candidate> = .None,
 }
 
-enum ResultSize { Sized(bloodbank.shared.sys.Measurement), Protected, Cancelled, Failed }
+@derive(Copy)
+priv enum SliceOutcome { Ok, Protected, Cancelled, Failed }
 
-fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child: bloodbank.shared.sys.Child,
-                 rule: Option<u64>, repo: bool, age: u64, base_depth: u64) -> bool needs { std.os.Libc, bloodbank.shared.sys.GitInspect } {
-    let target = std.path.join(path, child.name)
-    let eligible = rule.is_some() && plan.builds && age >= plan.older_hours && !within(plan.cwd, target) &&
-                   !s.protected.contains(child.id) && s.seen.insert(child.id)
-    if eligible {
-        for skip in plan.ignore {
-            if within(skip, target) { eligible = false; break }
+priv fn donate_size_subdir(
+    rt: PoolRuntime, dir: std.os.DirFd, parent_path: str, parent_entry: bloodbank.shared.EntryId,
+    parent_already_recorded: bool, child: bloodbank.shared.sys.Child, out_idx: u64,
+    depth: u64, base_depth: u64, ancestors: [std.sys.FileId], stack: [bloodbank.shared.sys.Frame],
+) -> bool needs { std.os.Libc } fails { std.os.Errno, bloodbank.shared.sys.Stop } {
+    if !rt.reserve_queued_fd() { return false }
+    let next = dir.open_dir_at_nofollow(child.name) catch {
+        std.os.Errno { code } => {
+            let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+            fail std.os.Errno { code }
+        },
+    }
+    let st = next.borrow().fstat() catch {
+        std.os.Errno { code } => {
+            std.os.DirFd.close_quiet(move next)
+            let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+            fail std.os.Errno { code }
+        },
+    }
+    if bloodbank.shared.sys.file_id(st) != child.id || !bloodbank.shared.sys.resident(st, child.id.dev) {
+        std.os.DirFd.close_quiet(move next)
+        let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+        fail bloodbank.shared.sys.Stop.Changed
+    }
+    let mounted = bloodbank.shared.sys.mount_root(next) catch {
+        std.os.Errno { code } => {
+            std.os.DirFd.close_quiet(move next)
+            let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+            fail std.os.Errno { code }
+        },
+    }
+    if mounted {
+        std.os.DirFd.close_quiet(move next)
+        let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+        fail bloodbank.shared.sys.Stop.Protected
+    }
+    let sub_ancestors = Vec.new<std.sys.FileId>()
+    for a in ancestors { sub_ancestors.push(a) }
+    for f in stack { sub_ancestors.push(.{ dev: f.entry.dev, low: f.entry.ino }) }
+    rt.state.with { mut ps =>
+        ps.outputs[out_idx].pending_tasks += 1
+        if !parent_already_recorded {
+            ps.outputs[out_idx].donated_parents.push((parent_path.clone(), parent_entry))
         }
     }
-    if eligible && repo {
-        eligible = bloodbank.shared.sys.GitInspect.untracked(mut s.cache, path, child.name, true) catch {
-            std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => {
-                if s.in_tree { s.tree_incomplete = true } else { s.incomplete = true }
-                false
-            },
-        }
+    let _ = rt.outstanding.fetch_add(1, .AcqRel)
+    let task = ScanTask.SizeSubdir {
+        out_idx, dir: move next, path: std.path.join(parent_path, child.name),
+        entry: bloodbank.shared.sys.identity(st), depth, base_depth, ancestors: move sub_ancestors,
     }
-    if !s.in_tree && !eligible { return true }
-    let st = dir.fstatat(child.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
-    if bloodbank.shared.sys.file_id(st) != child.id || std.sys.stat_meta(st).kind != .Dir ||
-       !bloodbank.shared.sys.resident(st, child.id.dev) { return false }
-    let entry = bloodbank.shared.sys.identity(st)
-    let job = Output { path: move target, entry, base_depth: if s.in_tree { base_depth } else { 0 } }
-    if eligible && rule is .Some(i) {
-        job.candidate = .Some(.{
-            root: if path == "/" { "/" } else { "$path/" }, name: child.name.clone(), kind: .Build(s.rules[i].kind),
-            bytes: 0, age_hours: age, in_repo: repo, entry: .Some(entry),
-        })
+    if rt.ch.send(move task) is .Err(e) {
+        close_scan_send_err(move e)
+        let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+        let _ = rt.outstanding.fetch_sub(1, .AcqRel)
+        rt.state.with { mut ps => ps.outputs[out_idx].pending_tasks = ps.outputs[out_idx].pending_tasks.saturating_sub(1) }
+        fail bloodbank.shared.sys.Stop.Cancelled
     }
-    s.jobs.push(move job)
     true
 }
 
-priv fn size_output(job: Output, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> ResultSize
-                    needs { std.os.Libc, walk.DarwinBulkSys } {
-    let size = bloodbank.shared.sys.measure(job.path, job.entry, ignored, cancel, job.base_depth) catch {
-        bloodbank.shared.sys.Stop.Cancelled => return .Cancelled,
-        bloodbank.shared.sys.Stop.Protected => return .Protected,
-        std.os.Errno { code } => return if code == std.os.ECANCELED && cancel.load(.Relaxed) { .Cancelled } else { .Failed },
-        std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => return .Failed,
+priv fn walk_size_in_pool(
+    plan: Plan, rt: PoolRuntime, mut m: bloodbank.shared.sys.Measurement, mut dir: std.os.DirFd,
+    start_path: str, entry: bloodbank.shared.EntryId, out_idx: u64,
+    start_depth: u64, base_depth: u64, ancestors: [std.sys.FileId], mut scratch: std.bytes.Bytes,
+) needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, bloodbank.shared.sys.Stop } {
+    let inspect_ignore = base_depth > 0
+    let stack = Vec.new<bloodbank.shared.sys.Frame>()
+    let paths = Vec.new<str>()
+    let donated = Vec.new<bool>()
+    let parents = Vec.new<std.os.DirFd>()
+    defer bloodbank.shared.sys.close_fds(move parents)
+    stack.push(bloodbank.shared.sys.frame(dir, .{ dev: entry.dev, low: entry.ino }, mut scratch, plan.cancelled, .Size)?)
+    paths.push(start_path.clone())
+    donated.push(false)
+    if stack[0].entry != entry { fail bloodbank.shared.sys.Stop.Changed }
+    m.note_dir(stack[0].children.is_empty(), base_depth + start_depth)
+    loop {
+        if plan.cancelled.load(.Relaxed) { fail bloodbank.shared.sys.Stop.Cancelled }
+        let top = stack.len() - 1
+        let .Ok(child) = try stack[top].children.pop() else {
+            if !bloodbank.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top].entry, true) {
+                fail bloodbank.shared.sys.Stop.Changed
+            }
+            if top == 0 { return }
+            let kept = stack[top].saved
+            stack.truncate(top)
+            paths.truncate(top)
+            donated.truncate(top)
+            if kept {
+                let .Ok(up) = try parents.pop() else { fail bloodbank.shared.sys.Stop.Changed }
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+            } else {
+                let up = dir.open_dir_at_nofollow("..")?
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+                if !bloodbank.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) {
+                    fail bloodbank.shared.sys.Stop.Changed
+                }
+            }
+            continue
+        }
+        if child.protected || (child.kind == .Dir && rt.ctx.ignored.contains(child.id)) {
+            fail bloodbank.shared.sys.Stop.Protected
+        }
+        if bloodbank.shared.sys.env_name(child.name) {
+            for a in ancestors { let _ = m.env_dirs.insert(a) }
+            for f in stack { let _ = m.env_dirs.insert(.{ dev: f.entry.dev, low: f.entry.ino }) }
+        }
+        m.observe_entry(child, false)
+        if inspect_ignore && !m.negation && child.kind == .File && child.name == ".gitignore" {
+            let data = bloodbank.shared.sys.read_ignore(dir)?
+            m.note_gitignore(data.view_of())
+        }
+        m.add(child)
+        if child.kind == .Dir {
+            if !stack[top].children.is_empty() && rt.idle.load(.Relaxed) > 0 &&
+               donate_size_subdir(rt, dir, paths[top], stack[top].entry, donated[top], child,
+                                  out_idx, start_depth + top + 1, base_depth, ancestors, stack)? {
+                donated[top] = true
+                continue
+            }
+            let next = dir.open_dir_at_nofollow(child.name)?
+            let keep = parents.len() < rt.ctx.budget.stack_fds
+            if keep {
+                parents.push(std.mem.replace(mut dir, move next))
+            } else {
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
+            }
+            stack.push(bloodbank.shared.sys.frame(dir, child.id, mut scratch, plan.cancelled, .Size, keep)?)
+            paths.push(std.path.join(paths[top], child.name))
+            donated.push(false)
+            m.note_dir(stack[top + 1].children.is_empty(), base_depth + start_depth + top + 1)
+        }
     }
-    .Sized(move size)
 }
 
-// Each worker holds at most two descriptors. Reserve room for the source fd and TUI.
-fn Scanner.sizes(s: Scanner, plan: Plan) -> Vec<ResultSize> needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
-    let jobs = s.jobs
-    let ignored = s.ignored
-    let limit = std.num.min(std.tasks.Tasks.width(), 12u64)
-    let workers = walk.compute_fd_plan_reserved(limit, 16).workers
-    std.tasks.for_n_bounded(jobs.len(), workers) { i => size_output(jobs[i], ignored, plan.cancelled) }
+priv fn skip_size_slice(plan: Plan, rt: PoolRuntime, out_idx: u64, cancelled: bool) needs { std.os.Libc } {
+    let spawn_tree: Option<u64> = .None
+    rt.state.with { mut ps =>
+        if cancelled { ps.outputs[out_idx].cancelled = true; ps.outputs[out_idx].stop = true }
+        ps.outputs[out_idx].pending_tasks = ps.outputs[out_idx].pending_tasks.saturating_sub(1)
+        if ps.outputs[out_idx].pending_tasks == 0 && ps.outputs[out_idx].tree_id is .Some(tid) {
+            ps.trees[tid].pending_outputs = ps.trees[tid].pending_outputs.saturating_sub(1)
+            if ps.trees[tid].pending_outputs == 0 && !plan.cancelled.load(.Relaxed) { spawn_tree = .Some(tid) }
+        }
+    }
+    if spawn_tree is .Some(tid) { rt.push_inspect_tree(tid) }
 }
 
-fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { std.os.Libc } {
-    let jobs = std.mem.replace(mut s.jobs, Vec.new<Output>())
-    for i in 0..jobs.len() {
-        if plan.cancelled.load(.Relaxed) { return }
-        if results[i] is .Failed { s.incomplete = true }
-        let .Sized(m) = results[i] else { continue }
-        let .Some(candidate) = jobs[i].candidate else { continue }
+priv fn finish_size_slice(
+    plan: Plan, rt: PoolRuntime, out_idx: u64,
+    m: bloodbank.shared.sys.Measurement, outcome: SliceOutcome,
+) needs { std.os.Libc } {
+    let done = false
+    let verify: Option<(str, bloodbank.shared.EntryId, Vec<(str, bloodbank.shared.EntryId)>)> = .None
+    rt.state.with { mut ps =>
+        match outcome {
+            .Ok => ps.outputs[out_idx].m.include(m),
+            .Protected => { ps.outputs[out_idx].protected = true; ps.outputs[out_idx].stop = true },
+            .Cancelled => { ps.outputs[out_idx].cancelled = true; ps.outputs[out_idx].stop = true },
+            .Failed => { ps.outputs[out_idx].failed = true; ps.outputs[out_idx].stop = true },
+        }
+        ps.outputs[out_idx].pending_tasks = ps.outputs[out_idx].pending_tasks.saturating_sub(1)
+        if ps.outputs[out_idx].pending_tasks == 0 {
+            done = true
+            if !ps.outputs[out_idx].protected && !ps.outputs[out_idx].cancelled &&
+               !ps.outputs[out_idx].failed && !ps.outputs[out_idx].discard {
+                let parents = std.mem.replace(mut ps.outputs[out_idx].donated_parents, Vec.new<(str, bloodbank.shared.EntryId)>())
+                verify = .Some((ps.outputs[out_idx].path.clone(), ps.outputs[out_idx].entry, move parents))
+            }
+        }
+    }
+    if !done { return }
+    let valid = match verify {
+        .Some((path, entry, parents)) => {
+            let ok = bloodbank.shared.sys.same_entry(path, entry, true)
+            if ok {
+                for (p_path, p_entry) in parents {
+                    if !bloodbank.shared.sys.same_entry(p_path, p_entry, true) { ok = false; break }
+                }
+            }
+            ok
+        },
+        .None => true,
+    }
+    let live_bytes = 0u64
+    let live_found = false
+    let spawn_tree: Option<u64> = .None
+    rt.state.with { mut ps =>
+        if !valid { ps.outputs[out_idx].failed = true }
+        let o = ps.outputs[out_idx]
+        if o.tree_id is .Some(tid) {
+            ps.trees[tid].pending_outputs = ps.trees[tid].pending_outputs.saturating_sub(1)
+            if ps.trees[tid].pending_outputs == 0 && !plan.cancelled.load(.Relaxed) { spawn_tree = .Some(tid) }
+        } else if valid && o.scope_resolved && !o.live_reported && !o.protected && !o.cancelled &&
+                  !o.failed && !o.discard && o.candidate.is_some() &&
+                  !o.m.nested && o.m.env_dirs.is_empty() {
+            let tot = o.m.total(Set.new())
+            if o.m.bytes >= plan.min_build_bytes || tot >= plan.min_build_bytes {
+                ps.outputs[out_idx].live_reported = true
+                live_found = true
+                live_bytes = tot
+            }
+        }
+    }
+    if live_found {
+        let _ = plan.found.fetch_add(1, .Relaxed)
+        let _ = plan.found_bytes.fetch_add(live_bytes, .Relaxed)
+    }
+    if spawn_tree is .Some(tid) { rt.push_inspect_tree(tid) }
+}
+
+fn Scanner.publish_output_indices(mut s: Scanner, plan: Plan, outputs: [OutputSlot], indices: [u64]) needs { std.os.Libc } {
+    let ordered = Vec.new<u64>()
+    for idx in indices { ordered.push(idx) }
+    ordered.sort_by { a, b => outputs[a].path.cmp(outputs[b].path) }
+    for idx in ordered {
+        let slot = outputs[idx]
+        if slot.discard || slot.cancelled || slot.protected { continue }
+        if slot.failed { s.incomplete = true; continue }
+        if slot.pending_tasks != 0 { s.incomplete = true; continue }
+        let .Some(candidate) = slot.candidate else { continue }
+        let m = slot.m
         if m.nested || !m.env_dirs.is_empty() { continue }
-        if !bloodbank.shared.sys.same_entry(jobs[i].path, jobs[i].entry, true) { s.incomplete = true; continue }
+        if !bloodbank.shared.sys.same_entry(slot.path, slot.entry, true) { s.incomplete = true; continue }
         // Each build must release its own links even if another build
         // already accounted for all of their blocks in the displayed total.
         if m.bytes < plan.min_build_bytes && m.total(Set.new()) < plan.min_build_bytes { continue }
         let item = candidate.clone()
+        item.age_hours = slot.age_hours
         item.bytes = m.total(s.counted)
-        let _ = plan.found.fetch_add(1, .Relaxed)
-        let _ = plan.found_bytes.fetch_add(item.bytes, .Relaxed)
-        if s.collect_repos && jobs[i].base_depth == 0 {
+        s.exact_found = s.exact_found.saturating_add(1)
+        s.exact_bytes = s.exact_bytes.saturating_add(item.bytes)
+        if s.collect_repos && slot.base_depth == 0 {
             // Keep the hardlink credit already published for a standalone
             // build in case a later registration supplies its parent.
             s.standalone.push((s.items.len(), item.bytes.saturating_sub(m.bytes)))
@@ -89,10 +252,4 @@ fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { st
         for link in m.links.keys_view() { let _ = s.counted.insert(link) }
         s.items.push(move item)
     }
-}
-
-fn Scanner.flush(mut s: Scanner, plan: Plan) needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
-    if s.jobs.is_empty() || plan.cancelled.load(.Relaxed) { s.jobs.clear(); return }
-    let results = s.sizes(plan)
-    s.publish(plan, results)
 }

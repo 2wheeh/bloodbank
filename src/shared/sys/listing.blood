@@ -21,7 +21,8 @@ priv fn stat_child(dir: std.os.DirFd, name: str, dev: u64, sizing: bool) -> Chil
        protected: !resident(st, dev) || mount_at(dir, name)? }
 }
 
-priv const CHUNK: u64 = 65536
+priv const BULK_CHUNK: u64 = 262144
+priv const PORTABLE_CHUNK: u64 = 65536
 // pkg/walk keeps these ATTR_* bits private. bulk_decode_rec exposes the
 // common and file masks, but the directory mask lives at header offset 12.
 priv const DEVICE_FLAGS: u32 = 0x0004_0002
@@ -30,10 +31,10 @@ priv const MOUNT_ALLOC: u32 = 0x0000_000c
 priv fn bulk(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, cancel: std.sync.Atomic<bool>,
              want: walk.BulkWant, search: bool, sizing: bool) -> Option<Vec<Child>>
              needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed } {
-    let .Count(count) = walk.bulk_try_first_chunk(dir, want, mut scratch, CHUNK)? else { return .None }
+    let .Count(count) = walk.bulk_try_first_chunk(dir, want, mut scratch, BULK_CHUNK)? else { return .None }
     let result = Vec.new<Child>()
     while count > 0 {
-        let raw = scratch.view_range(0, CHUNK)
+        let raw = scratch.view_range(0, BULK_CHUNK)
         let offset = 0u64
         for _ in 0..count.to_u64() {
             if cancel.load(.Relaxed) { fail std.os.Errno { code: std.os.ECANCELED } }
@@ -63,7 +64,7 @@ priv fn bulk(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, cancel: 
                 },
             }
         }
-        count = walk.bulk_read_dir_chunk(dir, want, mut scratch, CHUNK)?
+        count = walk.bulk_read_dir_chunk(dir, want, mut scratch, BULK_CHUNK)?
     }
     .Some(move result)
 }
@@ -92,7 +93,7 @@ priv fn portable(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, canc
                  search: bool, sizing: bool) -> Vec<Child> needs { std.os.Libc } fails { std.os.Errno, std.Malformed } {
     let result = Vec.new<Child>()
     let cursor = std.os.DirCursor.new()
-    while cursor.next(dir, mut scratch, CHUNK)? is .Some(ent) {
+    while cursor.next(dir, mut scratch, PORTABLE_CHUNK)? is .Some(ent) {
         if cancel.load(.Relaxed) { fail std.os.Errno { code: std.os.ECANCELED } }
         let name = std.text.from_utf8_slice(scratch.view_range(ent.name_off, ent.name_off + ent.name_len))?
         if search && ent.dtype != 0 && ent.dtype != 4 && name != ".git" { continue }

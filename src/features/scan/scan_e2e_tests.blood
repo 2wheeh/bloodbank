@@ -129,9 +129,7 @@ test "ignored container probe stops after two levels while finding shallow point
     }
 }
 
-test "progressive build batches grow 8 to 64 and mid-scan cancel keeps measured items as partial" {
-    assert next_batch_limit(8) == 16 && next_batch_limit(16) == 32
-    assert next_batch_limit(32) == 64 && next_batch_limit(64) == 64
+test "streaming scan keeps completed items as partial on mid-scan cancel without tainting incomplete" {
     provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -145,25 +143,31 @@ test "progressive build batches grow 8 to 64 and mid-scan cancel keeps measured 
         let plan = Plan { roots: [root.clone()], min_build_bytes: 0, cwd: root.clone() }
         let s = Scanner {
             rules: bloodbank.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
-            gitignore: walk.Ignore.empty(), collect_repos: false,
+            collect_repos: false,
         }
-        assert s.batch_limit == 8
         let st = std.os.lstat(root)?
         let dev = std.sys.stat_dev(st)
+        let first_wave = Vec.new<ScanTask>()
+        defer { for t in move first_wave { close_scan_task(move t) } }
         for i in 0u64..8 {
             let dir = "$root/p$i"
             let fd = std.os.DirFd.open_dir_nofollow(dir)?
-            defer std.os.DirFd.close_quiet(move fd)
-            assert s.visit(plan, mut fd, dir, "", dev, false) is .Done(_)
+            first_wave.push(ScanTask.Discover {
+                dir: move fd, path: dir, rel: "", dev, in_git: false, mode: .Source, depth: 0,
+                scope_id: .None, from_hidden: false, external_marker: .None, ignore_frames: [],
+            })
         }
-        assert s.items.len() == 8 && s.batch_limit == 16
-        assert plan.found.load(.Relaxed) == 8 && !s.incomplete
+        s.run_seeds(plan, move std.mem.replace(mut first_wave, Vec.new<ScanTask>()))
+        assert s.items.len() == 8 && plan.found.load(.Relaxed) == 8 && !s.incomplete
         plan.cancelled.store(true, .Relaxed)
-        let rest = "$root/p8"
-        let rfd = std.os.DirFd.open_dir_nofollow(rest)?
-        defer std.os.DirFd.close_quiet(move rfd)
-        assert s.visit(plan, mut rfd, rest, "", dev, false) is .Cancelled
-        s.flush(plan)
+        let rest_dir = "$root/p8"
+        let rfd = std.os.DirFd.open_dir_nofollow(rest_dir)?
+        let cancel_wave = Vec.new<ScanTask>()
+        cancel_wave.push(ScanTask.Discover {
+            dir: move rfd, path: rest_dir, rel: "", dev, in_git: false, mode: .Source, depth: 0,
+            scope_id: .None, from_hidden: false, external_marker: .None, ignore_frames: [],
+        })
+        s.run_seeds(plan, move cancel_wave)
         let ordered = s.ordered()
         assert ordered.len() == 8 && !s.incomplete && plan.cancelled.load(.Relaxed)
         let total = 0u64
@@ -172,5 +176,45 @@ test "progressive build batches grow 8 to 64 and mid-scan cancel keeps measured 
             if i > 0 { assert ordered[i - 1].bytes >= ordered[i].bytes }
         }
         assert plan.found_bytes.load(.Relaxed) == total
+    }
+}
+
+test "parallel discovery and streaming sizing preserve deterministic hardlinks, guards, and deferred --older age" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let old = std.os.Timespec { sec: 1_600_000_000, nsec: 0 }
+        for i in 0..16 {
+            let proj = "$root/org-$i/app"
+            std.sys.Fs.make_dir_all("$proj/src/deep")?
+            std.sys.Fs.make_dir_all("$proj/node_modules/pkg-a")?
+            std.sys.Fs.make_dir_all("$proj/node_modules/pkg-b")?
+            std.sys.write_text("$proj/package.json", "{}")?
+            std.sys.write_text("$proj/src/deep/index.ts", "export const v = $i;")?
+            std.sys.write_text("$proj/node_modules/pkg-a/a.js", "artifact-$i")?
+            std.sys.write_text("$proj/node_modules/pkg-b/b.js", "artifact-$i")?
+            if i < 12 {
+                for f in ["$proj/package.json", "$proj/src/deep/index.ts"] {
+                    std.os.utimens(f, .{ access: old, modified: old }, 0)?
+                }
+            }
+        }
+        // Gitignore root manifest in org-3 so newest stays i64.MIN until donated subdirs finish.
+        std.sys.write_text("$root/org-3/app/.gitignore", "package.json\n.gitignore\n")?
+        std.os.utimens("$root/org-3/app/.gitignore", .{ access: old, modified: old }, 0)?
+        // Hide a secret inside org-0's node_modules and share a hardlink across org-1 and org-2.
+        std.sys.write_text("$root/org-0/app/node_modules/pkg-b/.env.local", "SECRET=1")?
+        std.os.link("$root/org-1/app/node_modules/pkg-a/a.js", "$root/org-2/app/node_modules/pkg-a/shared.js")?
+        let all_a = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: root.clone() })
+        let all_b = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: root.clone() })
+        assert !all_a.incomplete && !all_b.incomplete
+        assert all_a.items.len() == 15 && all_b.items.len() == 15
+        for i in 0..15 {
+            assert all_a.items[i].root == all_b.items[i].root && all_a.items[i].bytes == all_b.items[i].bytes
+        }
+        // With --older 720h, all 11 old projects (including org-3 with gitignored manifest) survive.
+        let aged = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: root.clone(), older_hours: 720 })
+        assert !aged.incomplete && aged.items.len() == 11
     }
 }

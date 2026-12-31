@@ -1,0 +1,278 @@
+namespace bloodbank.features.scan
+
+// Unified work-stealing DirFd scan pool: schedules discovery, intra-artifact
+// sizing, and worktree Git inspection onto one bounded worker pool.
+
+priv struct OutputSlot {
+    path: str,
+    entry: bloodbank.shared.EntryId,
+    base_depth: u64,
+    candidate: Option<bloodbank.shared.Candidate> = .None,
+    tree_id: Option<u64> = .None,
+    m: bloodbank.shared.sys.Measurement = .{},
+    pending_tasks: u64 = 1,
+    donated_parents: Vec<(str, bloodbank.shared.EntryId)> = [],
+    protected: bool = false,
+    cancelled: bool = false,
+    failed: bool = false,
+    stop: bool = false,
+    discard: bool = false,
+    scope_resolved: bool = true,
+    live_reported: bool = false,
+    age_hours: u64 = 0,
+    deferred: Option<DeferredOutput> = .None,
+}
+
+priv struct TreeRecord {
+    path: str,
+    opened: std.sys.CStat,
+    age: u64,
+    source_tree: bloodbank.shared.sys.Measurement,
+    tree_incomplete: bool = false,
+    output_indices: Vec<u64> = [],
+    pending_outputs: u64 = 0,
+    inspected: Option<bloodbank.shared.sys.Inspection> = .None,
+}
+
+priv struct PoolState {
+    seen: Set<std.sys.FileId>,
+    seen_commons: Set<std.sys.FileId>,
+    commons: Vec<(str, u64)> = [],
+    scopes: Vec<ScopeNode> = [],
+    outputs: Vec<OutputSlot> = [],
+    trees: Vec<TreeRecord> = [],
+    incomplete: bool = false,
+}
+
+priv struct PoolContext {
+    rules: Vec<bloodbank.shared.Rule>,
+    now: i64,
+    collect_repos: bool,
+    protected: Set<std.sys.FileId>,
+    excluded_parents: Set<std.sys.FileId>,
+    ignored: Set<std.sys.FileId>,
+    budget: bloodbank.shared.sys.SizeBudget,
+}
+
+struct PoolRuntime {
+    ctx: PoolContext,
+    state: std.sync.Mutex<PoolState>,
+    ch: std.sync.Channel<ScanTask>,
+    outstanding: std.sync.Atomic<u64>,
+    idle: std.sync.Atomic<u64>,
+    queued_fds: std.sync.Atomic<u64>,
+}
+
+priv enum ScanTask {
+    Discover {
+        dir: std.os.DirFd,
+        path: str,
+        rel: str,
+        dev: u64,
+        in_git: bool,
+        mode: WalkMode,
+        depth: u64,
+        scope_id: Option<u64>,
+        from_hidden: bool,
+        external_marker: Option<(str, std.sys.FileId)>,
+        ignore_frames: Vec<(str, std.bytes.Bytes)>,
+    },
+    SizeRoot { out_idx: u64 },
+    SizeSubdir {
+        out_idx: u64,
+        dir: std.os.DirFd,
+        path: str,
+        entry: bloodbank.shared.EntryId,
+        depth: u64,
+        base_depth: u64,
+        ancestors: Vec<std.sys.FileId>,
+    },
+    InspectTree { tree_idx: u64 },
+}
+
+priv fn close_scan_task(move task: ScanTask) needs { std.os.Libc } {
+    match move task {
+        .Discover { dir, .. } => std.os.DirFd.close_quiet(move dir),
+        .SizeRoot { .. } => (),
+        .SizeSubdir { dir, .. } => std.os.DirFd.close_quiet(move dir),
+        .InspectTree { .. } => (),
+    }
+}
+
+priv fn close_scan_send_err(move e: std.sync.SendError<ScanTask>) needs { std.os.Libc } {
+    let item = match move e {
+        std.sync.SendError.Closed { item } => item,
+        std.sync.SendError.Full { item } => item,
+    }
+    close_scan_task(move item)
+}
+
+fn PoolRuntime.push_size_root(rt: PoolRuntime, out_idx: u64) needs { std.os.Libc } {
+    let _ = rt.outstanding.fetch_add(1, .AcqRel)
+    if rt.ch.send(.SizeRoot { out_idx }) is .Err(e) {
+        close_scan_send_err(move e)
+        let _ = rt.outstanding.fetch_sub(1, .AcqRel)
+    }
+}
+
+fn PoolRuntime.push_inspect_tree(rt: PoolRuntime, tree_idx: u64) needs { std.os.Libc } {
+    let _ = rt.outstanding.fetch_add(1, .AcqRel)
+    if rt.ch.send(.InspectTree { tree_idx }) is .Err(e) {
+        close_scan_send_err(move e)
+        let _ = rt.outstanding.fetch_sub(1, .AcqRel)
+    }
+}
+
+fn PoolRuntime.reserve_queued_fd(rt: PoolRuntime) -> bool {
+    let max_queued = rt.ctx.budget.queued_fds
+    if max_queued == 0 { return false }
+    let prev = rt.queued_fds.fetch_add(1, .AcqRel)
+    if prev >= max_queued {
+        let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+        return false
+    }
+    true
+}
+
+priv fn run_scan_task(
+    move task: ScanTask, plan: Plan, rt: PoolRuntime,
+    mut cache: bloodbank.shared.sys.GitCache, mut scratch: std.bytes.Bytes,
+) needs { ScanEnv } {
+    match move task {
+        .Discover { dir, path, rel, dev, in_git, mode, depth, scope_id, from_hidden, external_marker, ignore_frames } => {
+            defer std.os.DirFd.close_quiet(move dir)
+            if scope_id.is_some() { let _ = rt.queued_fds.fetch_sub(1, .AcqRel) }
+            if external_marker is .Some((common, expected_id)) {
+                if !verify_external_marker(dir, path, common, expected_id) {
+                    rt.state.with { mut st => st.incomplete = true }
+                    return
+                }
+            }
+            let ig = build_ignore(ignore_frames)
+            let frames = move ignore_frames
+            let lt = LocalTree {}
+            let outcome = visit_local(plan, rt, mut cache, mut dir, path, rel, dev, in_git, mode, depth, 0,
+                                      mut ig, mut frames, mut lt, mut scratch)
+            match outcome {
+                .Done { newest, complete, cancelled } => {
+                    if scope_id is .Some(sid) {
+                        finish_scope(plan, rt, sid, newest, complete, cancelled, from_hidden)
+                    } else if !complete && !cancelled {
+                        rt.state.with { mut st => st.incomplete = true }
+                    }
+                },
+                .Async { scope_id: child_sid } => {
+                    if scope_id is .Some(parent_sid) {
+                        attach_child_scope(rt, parent_sid, child_sid, from_hidden)
+                        finish_scope(plan, rt, parent_sid, std.i64.MIN, true, false, true)
+                    } else {
+                        mark_root_scope(rt, child_sid)
+                    }
+                },
+            }
+        },
+        .SizeRoot { out_idx } => {
+            let (stopped, cancelled, path, entry, base_depth, age, deferred) = rt.state.with { mut ps =>
+                let canc = plan.cancelled.load(.Relaxed)
+                let stp = canc || ps.outputs[out_idx].stop || ps.outputs[out_idx].discard
+                let p = ps.outputs[out_idx].path.clone()
+                let e = ps.outputs[out_idx].entry
+                let bd = ps.outputs[out_idx].base_depth
+                let ag = ps.outputs[out_idx].age_hours
+                let def_opt = std.mem.replace(mut ps.outputs[out_idx].deferred, .None)
+                (stp, canc, move p, e, bd, ag, move def_opt)
+            }
+            if stopped {
+                skip_size_slice(plan, rt, out_idx, cancelled)
+                return
+            }
+            if move deferred is .Some(def_out) {
+                let .Some((resolved_path, resolved_entry)) = resolve_deferred_root(rt, mut cache, out_idx, def_out, age) else {
+                    skip_size_slice(plan, rt, out_idx, false)
+                    return
+                }
+                path = move resolved_path
+                entry = resolved_entry
+            }
+            let m = bloodbank.shared.sys.Measurement {}
+            let outcome = SliceOutcome.Ok
+            try {
+                let dir = bloodbank.shared.sys.open_output(path)?
+                defer std.os.DirFd.close_quiet(move dir)
+                m.bytes = bloodbank.shared.sys.allocated(dir.borrow().fstat()?)
+                walk_size_in_pool(plan, rt, mut m, mut dir, path, entry, out_idx, 0, base_depth, [], mut scratch)?
+            } catch {
+                bloodbank.shared.sys.Stop.Cancelled => outcome = .Cancelled,
+                bloodbank.shared.sys.Stop.Protected => outcome = .Protected,
+                std.os.Errno { code } => outcome = if code == std.os.ECANCELED && plan.cancelled.load(.Relaxed) { .Cancelled } else { .Failed },
+                std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => outcome = .Failed,
+            }
+            finish_size_slice(plan, rt, out_idx, m, outcome)
+        },
+        .SizeSubdir { out_idx, dir, path, entry, depth, base_depth, ancestors } => {
+            defer std.os.DirFd.close_quiet(move dir)
+            let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+            let cancelled = plan.cancelled.load(.Relaxed)
+            let stopped = cancelled || rt.state.with { ps => ps.outputs[out_idx].stop || ps.outputs[out_idx].discard }
+            if stopped {
+                skip_size_slice(plan, rt, out_idx, cancelled)
+                return
+            }
+            let m = bloodbank.shared.sys.Measurement {}
+            let outcome = SliceOutcome.Ok
+            try {
+                walk_size_in_pool(plan, rt, mut m, mut dir, path, entry, out_idx, depth, base_depth, ancestors, mut scratch)?
+            } catch {
+                bloodbank.shared.sys.Stop.Cancelled => outcome = .Cancelled,
+                bloodbank.shared.sys.Stop.Protected => outcome = .Protected,
+                std.os.Errno { code } => outcome = if code == std.os.ECANCELED && plan.cancelled.load(.Relaxed) { .Cancelled } else { .Failed },
+                std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => outcome = .Failed,
+            }
+            finish_size_slice(plan, rt, out_idx, m, outcome)
+        },
+        .InspectTree { tree_idx } => inspect_tree_task(plan, rt, mut cache, tree_idx),
+    }
+}
+
+priv fn run_wave(
+    move seeds: Vec<ScanTask>, plan: Plan, move ctx: PoolContext, move initial_state: PoolState,
+) -> PoolState needs { ScanEnv } {
+    if seeds.is_empty() {
+        for task in move seeds { close_scan_task(move task) }
+        return move initial_state
+    }
+    let ch = std.sync.Channel.unbounded<ScanTask>()
+    let sent = 0u64
+    for task in move seeds {
+        if ch.send(move task) is .Err(e) { close_scan_send_err(move e) }
+        else { sent += 1 }
+    }
+    if sent == 0 {
+        std.sync.Channel.close_drain(move ch) { move t => close_scan_task(move t) }
+        return move initial_state
+    }
+    let workers = std.num.max(ctx.budget.workers, 1u64)
+    let rt = PoolRuntime {
+        ctx: move ctx,
+        state: std.sync.Mutex.new(move initial_state),
+        ch: move ch,
+        outstanding: std.sync.Atomic.new(sent),
+        idle: std.sync.Atomic.new(0u64),
+        queued_fds: std.sync.Atomic.new(0u64),
+    }
+    let _ = std.tasks.for_n_bounded(workers, workers) { _ =>
+        let scratch = std.bytes.Bytes.new()
+        let cache = bloodbank.shared.sys.GitCache {}
+        loop {
+            let _ = rt.idle.fetch_add(1, .AcqRel)
+            let next: Option<ScanTask> = try { .Some(rt.ch.recv()?) } catch { std.sync.ChannelClosed {} => .None }
+            let _ = rt.idle.fetch_sub(1, .AcqRel)
+            let .Some(task) = move next else { break }
+            run_scan_task(move task, plan, rt, mut cache, mut scratch)
+            if rt.outstanding.fetch_sub(1, .AcqRel) == 1 { rt.ch.close() }
+        }
+    }
+    let PoolRuntime { state, ch: done_ch, .. } = move rt
+    std.sync.Channel.close_drain(move done_ch) { move t => close_scan_task(move t) }
+    std.sync.Mutex.into_inner(move state)
+}

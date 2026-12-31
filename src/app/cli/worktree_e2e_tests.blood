@@ -808,3 +808,47 @@ test "production threshold hides small standalone builds but keeps their bytes a
         assert !std.sys.Fs.exists("$repo/.git/worktrees/tiny")?
     }
 }
+
+test "pipelined worktree inspection preserves per-package ages and deterministic statuses across many checkouts" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["m1", "m2", "m3", "dirty", "unmerged", "ignored"])?
+        let base = "$root/trees/project"
+        let old = std.os.Timespec { sec: 1_600_000_000, nsec: 0 }
+        for name in ["m1", "m2", "m3", "dirty", "unmerged"] {
+            std.sys.Fs.make_dir_all("$base/$name/target")?
+            std.sys.write_text("$base/$name/target/bin", "artifact-$name")?
+        }
+        // Make m1's nested web package old while m1's checkout root stays fresh.
+        std.sys.Fs.make_dir_all("$base/m1/packages/web/node_modules")?
+        std.sys.write_text("$base/m1/packages/web/node_modules/pkg.js", "old-pkg")?
+        std.os.utimens("$base/m1/packages/web/package.json", .{ access: old, modified: old }, 0)?
+        std.sys.write_text("$base/dirty/source", "modified")?
+        let _ = bloodbank.shared.sys.fixture_git("$base/unmerged", ["commit", "--allow-empty", "-qm", "ahead"])?
+        std.sys.Fs.make_dir_all("$base/ignored/private")?
+        std.sys.write_text("$base/ignored/private/.env", "KEY=1")?
+        let first = inventory(root, root)
+        let second = inventory(root, root)
+        assert !first.incomplete && !second.incomplete
+        assert first.items.len() == 12 && second.items.len() == 12
+        let found_old_pkg = false
+        for i in 0..12 {
+            assert first.items[i].root == second.items[i].root
+            assert first.items[i].name == second.items[i].name
+            assert first.items[i].status == second.items[i].status
+            assert first.items[i].bytes == second.items[i].bytes
+            assert first.items[i].parent == second.items[i].parent
+            if first.items[i].name == "node_modules" && first.items[i].root.ends_with("/m1/packages/web/") {
+                assert first.items[i].age_hours >= 720
+                found_old_pkg = true
+            }
+        }
+        assert found_old_pkg
+    }
+}
