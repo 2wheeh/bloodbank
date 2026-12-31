@@ -53,7 +53,6 @@ cat > "$out_file" <<EOF
 class Bloodbank < Formula
   desc "Blood-native terminal pruner for linked Git worktrees and build artifacts"
   homepage "https://github.com/${repository}"
-  version "${version}"
   license "MIT"
 
   on_macos do
@@ -86,8 +85,9 @@ class Bloodbank < Formula
     binary = Dir["bloodbank-*"].first
     raise "bloodbank binary not found in archive" if binary.nil?
 
+    chmod 0755, binary
     bin.install binary => "bloodbank"
-    generate_completions_from_executable(bin/"bloodbank", "completions", shells: [:bash, :zsh, :fish])
+    generate_completions_from_executable(bin/"bloodbank", "completions")
   end
 
   test do
