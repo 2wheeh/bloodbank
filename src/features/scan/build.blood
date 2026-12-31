@@ -137,7 +137,7 @@ fn Scanner.run_seeds(mut s: Scanner, plan: Plan, move seeds: Vec<ScanTask>) need
         seen: std.mem.replace(mut s.seen, Set.new()),
         seen_commons: std.mem.replace(mut s.seen_commons, Set.new()),
     }
-    let done_state = run_wave(move seeds, plan, ctx, move init)
+    let done_state = run_wave(move seeds, plan, move ctx, move init)
     let PoolState { seen, seen_commons, commons, outputs, trees, incomplete, .. } = move done_state
     s.seen = move seen
     s.seen_commons = move seen_commons

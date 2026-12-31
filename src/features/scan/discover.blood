@@ -1,0 +1,517 @@
+namespace bloodbank.features.scan
+
+// Parallel source discovery: traverses source directories and linked checkouts
+// with O_NOFOLLOW containment, donating sibling directories to idle workers.
+
+priv fn build_ignore(frames: [(str, std.bytes.Bytes)]) -> walk.Ignore {
+    let ig = walk.Ignore.empty()
+    for (rel, raw) in frames {
+        ig.add_bytes_tiered(rel, .UnderRoot, raw.view_of(), .Gitignore)
+    }
+    move ig
+}
+
+@derive(Copy)
+priv enum VisitOutcome {
+    Done { newest: i64, complete: bool, cancelled: bool },
+    Async { scope_id: u64 },
+}
+
+priv const VISIT_FAILED: VisitOutcome = .Done { newest: std.i64.MIN, complete: false, cancelled: false }
+priv const VISIT_CANCELLED: VisitOutcome = .Done { newest: std.i64.MIN, complete: true, cancelled: true }
+
+priv struct LocalTree {
+    active: bool = false,
+    incomplete: bool = false,
+    tree: bloodbank.shared.sys.Measurement = .{},
+    outputs: Vec<Output> = [],
+}
+
+priv enum PrepOut { Skip, Ready(Output), Failed }
+
+priv fn note_common_shared(plan: Plan, rt: PoolRuntime, common: str, dev: u64) needs { std.os.Libc, std.sys.Fs } {
+    if excluded(common, plan.ignore) { return }
+    let info = std.os.lstat(common) catch {
+        std.os.Errno { .. } => { rt.state.with { mut st => st.incomplete = true }; return },
+    }
+    if std.sys.stat_meta(info).kind != .Dir || !bloodbank.shared.sys.resident(info, dev) { return }
+    let id = bloodbank.shared.sys.file_id(info)
+    if rt.ctx.ignored.contains(id) { return }
+    if !plan.ignore.is_empty() {
+        let ancestors = ancestor_ids(common) catch {
+            std.sys.IoError { .. } => { rt.state.with { mut st => st.incomplete = true }; return },
+        }
+        if covered(ancestors, dev, Set.new(), rt.ctx.ignored) { return }
+    }
+    rt.state.with { mut st =>
+        if st.seen_commons.insert(id) { st.commons.push((common.clone(), dev)) }
+    }
+}
+
+priv fn prepare_output(
+    plan: Plan, rt: PoolRuntime, mut cache: bloodbank.shared.sys.GitCache,
+    dir: std.os.DirFd, path: str, child: bloodbank.shared.sys.Child,
+    rule: Option<u64>, repo: bool, age_ok: bool, age: u64, base_depth: u64,
+    mut lt: LocalTree,
+) -> PrepOut needs { std.os.Libc, bloodbank.shared.sys.GitInspect } {
+    let target = std.path.join(path, child.name)
+    let eligible = rule.is_some() && plan.builds && age_ok && !within(plan.cwd, target) &&
+                   !rt.ctx.protected.contains(child.id)
+    if eligible {
+        for skip in plan.ignore {
+            if within(skip, target) { eligible = false; break }
+        }
+    }
+    if eligible {
+        eligible = rt.state.with { mut st => st.seen.insert(child.id) }
+    }
+    if eligible && repo {
+        let failed = false
+        let untracked_ok = bloodbank.shared.sys.GitInspect.untracked(mut cache, path, child.name, true) catch {
+            std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => { failed = true; false },
+        }
+        if failed {
+            if lt.active { lt.incomplete = true } else { rt.state.with { mut st => st.incomplete = true } }
+        }
+        eligible = untracked_ok
+    }
+    if !lt.active && !eligible { return .Skip }
+    let st = dir.fstatat(child.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return .Failed }
+    if bloodbank.shared.sys.file_id(st) != child.id || std.sys.stat_meta(st).kind != .Dir ||
+       !bloodbank.shared.sys.resident(st, child.id.dev) { return .Failed }
+    let entry = bloodbank.shared.sys.identity(st)
+    let out = Output { path: move target, entry, base_depth: if lt.active { base_depth } else { 0 } }
+    if eligible && rule is .Some(i) {
+        out.candidate = .Some(.{
+            root: if path == "/" { "/" } else { "$path/" }, name: child.name.clone(), kind: .Build(rt.ctx.rules[i].kind),
+            bytes: 0, age_hours: age, in_repo: repo, entry: .Some(entry),
+        })
+    }
+    .Ready(move out)
+}
+
+priv fn check_worktree_claim(plan: Plan, rt: PoolRuntime, path: str, opened: std.sys.CStat) -> bool {
+    let id = bloodbank.shared.sys.file_id(opened)
+    if !plan.worktrees || rt.ctx.excluded_parents.contains(id) || path == "/" { return false }
+    for skip in plan.ignore {
+        if std.path.is_under_in(.Posix, skip, path) { return false }
+    }
+    rt.state.with { mut st => st.seen.insert(id) }
+}
+
+priv fn donate_discover(
+    rt: PoolRuntime, dir: std.os.DirFd, child: bloodbank.shared.sys.Child,
+    child_path: str, sub: str, dev: u64, repo: bool, next: WalkMode, depth: u64,
+    mut my_scope: Option<u64>, hidden: bool, ignore_frames: [(str, std.bytes.Bytes)],
+) -> Option<bool> needs { std.os.Libc } {
+    if !rt.reserve_queued_fd() { return .Some(false) }
+    let fd = dir.open_dir_at_nofollow(child.name) catch {
+        std.os.Errno { .. } => {
+            let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+            return .None
+        },
+    }
+    let actual = fd.borrow().fstat() catch {
+        std.os.Errno { .. } => {
+            std.os.DirFd.close_quiet(move fd)
+            let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+            return .None
+        },
+    }
+    if bloodbank.shared.sys.file_id(actual) != child.id {
+        std.os.DirFd.close_quiet(move fd)
+        let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+        return .None
+    }
+    let sid = match my_scope {
+        .Some(id) => {
+            rt.state.with { mut st => st.scopes[id].pending += 1 }
+            id
+        },
+        .None => {
+            let id = rt.state.with { mut st =>
+                let idx = st.scopes.len()
+                st.scopes.push(.{ pending: 2 })
+                idx
+            }
+            my_scope = .Some(id)
+            id
+        },
+    }
+    let frames_copy = Vec.new<(str, std.bytes.Bytes)>()
+    for (r, b) in ignore_frames { frames_copy.push((r.clone(), b.clone())) }
+    let _ = rt.outstanding.fetch_add(1, .AcqRel)
+    let task = ScanTask.Discover {
+        dir: move fd, path: child_path.clone(), rel: sub.clone(), dev, in_git: repo, mode: next, depth,
+        scope_id: .Some(sid), from_hidden: hidden, external_marker: .None, ignore_frames: move frames_copy,
+    }
+    if rt.ch.send(move task) is .Err(e) {
+        close_scan_send_err(move e)
+        let _ = rt.queued_fds.fetch_sub(1, .AcqRel)
+        let _ = rt.outstanding.fetch_sub(1, .AcqRel)
+        rt.state.with { mut st => st.scopes[sid].pending = st.scopes[sid].pending.saturating_sub(1) }
+        return .None
+    }
+    .Some(true)
+}
+
+priv fn verify_external_marker(dir: std.os.DirFd, path: str, common: str, expected: std.sys.FileId) -> bool needs { std.os.Libc, std.sys.Fs } {
+    let marker = dir.fstatat(".git", std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
+    if std.sys.stat_meta(marker).kind != .File || bloodbank.shared.sys.file_id(marker) != expected { return false }
+    let owner = bloodbank.shared.sys.registered_common(path) catch {
+        std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | bloodbank.shared.sys.Unsafe {} => return false,
+    }
+    if owner == common { return true }
+    let a = std.os.lstat(owner) catch { std.os.Errno { .. } => return false }
+    let b = std.os.lstat(common) catch { std.os.Errno { .. } => return false }
+    bloodbank.shared.sys.file_id(a) == bloodbank.shared.sys.file_id(b)
+}
+
+// Prepare all local outputs before committing slots into `rt.state` so an error
+// or cancel on a later output never leaves unsized slots behind.
+priv fn commit_async_outputs(
+    plan: Plan, rt: PoolRuntime, mut cache: bloodbank.shared.sys.GitCache,
+    dir: std.os.DirFd, path: str, entries: [bloodbank.shared.sys.Child],
+    outputs: [(u64, Option<u64>)], repo: bool, newest: i64,
+    complete: bool, cancelled: bool, sid: u64, mut lt: LocalTree,
+) needs { ScanEnv } {
+    let own_age = age_from(newest, rt.ctx.now)
+    let is_complete = complete
+    let is_cancelled = cancelled
+    let ready_stream = Vec.new<Output>()
+    let ready_defer = Vec.new<DeferredOutput>()
+    if is_complete && !is_cancelled && !plan.cancelled.load(.Relaxed) {
+        for (index, anchor) in outputs {
+            if plan.cancelled.load(.Relaxed) { is_cancelled = true; break }
+            let child = entries[index]
+            if plan.older_hours > 0 {
+                // Only reject early when a visible timestamp is known and already too fresh.
+                if newest != std.i64.MIN && own_age < plan.older_hours { continue }
+                let .Some(rule_idx) = anchor else { continue }
+                if !plan.builds { continue }
+                let target = std.path.join(path, child.name)
+                if within(plan.cwd, target) || rt.ctx.protected.contains(child.id) { continue }
+                let skip_out = for skip in plan.ignore {
+                    if within(skip, target) { break true }
+                } else { false }
+                if skip_out { continue }
+                ready_defer.push(.{
+                    parent_path: path.clone(), name: child.name.clone(),
+                    child_id: child.id, rule_idx, repo,
+                })
+            } else {
+                match prepare_output(plan, rt, mut cache, dir, path, child, anchor, repo, true, 0, 0, mut lt) {
+                    .Ready(o) => ready_stream.push(move o),
+                    .Skip => continue,
+                    .Failed => { is_complete = false; break },
+                }
+            }
+        }
+    }
+    let to_spawn = Vec.new<u64>()
+    if is_complete && !is_cancelled && !plan.cancelled.load(.Relaxed) {
+        rt.state.with { mut st =>
+            for out in move ready_stream {
+                let idx = st.outputs.len()
+                st.outputs.push(.{
+                    path: move out.path, entry: out.entry, base_depth: 0,
+                    candidate: move out.candidate, scope_resolved: false,
+                })
+                st.scopes[sid].patch_outputs.push(idx)
+                to_spawn.push(idx)
+            }
+            for def_out in move ready_defer {
+                st.scopes[sid].deferred_outputs.push(move def_out)
+            }
+        }
+    }
+    for out_idx in to_spawn { rt.push_size_root(out_idx) }
+    finish_scope(plan, rt, sid, newest, is_complete, is_cancelled, false)
+}
+
+priv fn commit_sync_outputs(
+    plan: Plan, rt: PoolRuntime, mut cache: bloodbank.shared.sys.GitCache,
+    dir: std.os.DirFd, path: str, opened: std.sys.CStat, entries: [bloodbank.shared.sys.Child],
+    outputs: [(u64, Option<u64>)], repo: bool, newest: i64, tree_depth: u64, checkout: bool,
+    mut lt: LocalTree,
+) -> VisitOutcome needs { ScanEnv } {
+    let age = age_from(newest, rt.ctx.now)
+    let prepared = Vec.new<Output>()
+    for (index, anchor) in outputs {
+        if plan.cancelled.load(.Relaxed) { return VISIT_CANCELLED }
+        let child = entries[index]
+        let age_ok = age >= plan.older_hours
+        match prepare_output(plan, rt, mut cache, dir, path, child, anchor, repo,
+                             age_ok, age, tree_depth + 1, mut lt) {
+            .Ready(o) => prepared.push(move o),
+            .Skip => continue,
+            .Failed => return VISIT_FAILED,
+        }
+    }
+    if lt.active {
+        for out in move prepared { lt.outputs.push(move out) }
+        let final_st = dir.borrow().fstat() catch { std.os.Errno { .. } => return VISIT_FAILED }
+        if !bloodbank.shared.sys.matches_entry(final_st, bloodbank.shared.sys.identity(opened), true) {
+            return VISIT_FAILED
+        }
+        if checkout {
+            let tree_outputs = std.mem.replace(mut lt.outputs, Vec.new<Output>())
+            let source_tree = std.mem.replace(mut lt.tree, bloodbank.shared.sys.Measurement {})
+            let tree_inc = lt.incomplete
+            lt.active = false
+            let tree_spawn = Vec.new<u64>()
+            let inspect_now: Option<u64> = .None
+            rt.state.with { mut st =>
+                let tid = st.trees.len()
+                let indices = Vec.new<u64>()
+                for out in move tree_outputs {
+                    let out_age = match out.candidate { .Some(c) => c.age_hours, .None => age }
+                    let oidx = st.outputs.len()
+                    st.outputs.push(.{
+                        path: move out.path, entry: out.entry, base_depth: out.base_depth,
+                        candidate: move out.candidate, tree_id: .Some(tid), age_hours: out_age,
+                    })
+                    indices.push(oidx)
+                    tree_spawn.push(oidx)
+                }
+                let pending = indices.len()
+                st.trees.push(.{
+                    path: path.clone(), opened, age, source_tree: move source_tree,
+                    tree_incomplete: tree_inc, output_indices: move indices, pending_outputs: pending,
+                })
+                if pending == 0 && !plan.cancelled.load(.Relaxed) { inspect_now = .Some(tid) }
+            }
+            for oidx in tree_spawn { rt.push_size_root(oidx) }
+            if inspect_now is .Some(tid) { rt.push_inspect_tree(tid) }
+        }
+    } else if !prepared.is_empty() {
+        let to_spawn = Vec.new<u64>()
+        rt.state.with { mut st =>
+            for out in move prepared {
+                let out_idx = st.outputs.len()
+                st.outputs.push(.{
+                    path: move out.path, entry: out.entry, base_depth: 0,
+                    candidate: move out.candidate, age_hours: age,
+                })
+                to_spawn.push(out_idx)
+            }
+        }
+        for out_idx in to_spawn { rt.push_size_root(out_idx) }
+    }
+    .Done { newest, complete: true, cancelled: false }
+}
+
+priv fn visit_local(
+    plan: Plan, rt: PoolRuntime, mut cache: bloodbank.shared.sys.GitCache,
+    mut dir: std.os.DirFd, path: str, rel: str, dev: u64, in_git: bool,
+    mode: WalkMode, depth: u64, fd_depth: u64,
+    mut gitignore: walk.Ignore, mut ignore_frames: Vec<(str, std.bytes.Bytes)>,
+    mut lt: LocalTree, mut scratch: std.bytes.Bytes,
+) -> VisitOutcome needs { ScanEnv } {
+    let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return VISIT_FAILED }
+    if !bloodbank.shared.sys.resident(opened, dev) { return VISIT_FAILED }
+    if !rel.is_empty() {
+        let mounted = bloodbank.shared.sys.mount_root(dir) catch { std.os.Errno { .. } => return VISIT_FAILED }
+        if mounted { return VISIT_FAILED }
+    }
+    let linked = false
+    if mode is .Search(level) {
+        linked = try {
+            std.sys.stat_meta(dir.fstatat(".git", std.os.AT_SYMLINK_NOFOLLOW)?).kind == .File
+        } catch {
+            std.os.Errno { code } if code == std.os.ENOENT => false,
+            std.os.Errno { .. } => return VISIT_FAILED,
+        }
+        if !linked && level >= 2 { return .Done { newest: std.i64.MIN, complete: true, cancelled: false } }
+    }
+    let listing_mode: bloodbank.shared.sys.Listing = if mode is .Search(_) && !linked { .Search } else { .Source }
+    let entries = bloodbank.shared.sys.listing(dir, dev, mut scratch, plan.cancelled, listing_mode) catch {
+        std.os.Errno { code } => {
+            let was_cancel = code == std.os.ECANCELED && plan.cancelled.load(.Relaxed)
+            return if was_cancel { VISIT_CANCELLED } else { VISIT_FAILED }
+        },
+        std.Malformed { .. } => return VISIT_FAILED,
+    }
+    if mode is .Source {
+        for child in entries {
+            if child.name == ".git" && child.kind == .File { linked = true; break }
+        }
+    }
+    let checkout = linked && check_worktree_claim(plan, rt, path, opened)
+    let tree_depth = if checkout { 0u64 } else { depth }
+    if checkout {
+        lt.active = true
+        lt.incomplete = false
+        lt.tree = .{ bytes: bloodbank.shared.sys.allocated(opened) }
+        lt.outputs.clear()
+    }
+    let outer_ig: Option<walk.Ignore> = if linked {
+        .Some(std.mem.replace(mut gitignore, walk.Ignore.empty()))
+    } else { .None }
+    let outer_frames: Option<Vec<(str, std.bytes.Bytes)>> = if linked {
+        .Some(std.mem.replace(mut ignore_frames, Vec.new<(str, std.bytes.Bytes)>()))
+    } else { .None }
+    let frame_mark = ignore_frames.len()
+    let ig_mark = gitignore.mark()
+    defer {
+        ignore_frames.truncate(frame_mark)
+        gitignore.rewind(ig_mark)
+        if move outer_ig is .Some(rules) { gitignore = move rules }
+        if move outer_frames is .Some(frames) { ignore_frames = move frames }
+        if checkout && lt.active { lt.outputs.clear(); lt.active = false }
+    }
+    let next_mode: WalkMode = if linked { .Checkout } else { mode }
+    let searching = next_mode is .Search(_)
+    let complete = true
+    let files = Map.new<str, i64>()
+    let repo = in_git
+    let dirs = Vec.new<u64>()
+    if lt.active { lt.tree.note_dir(entries.is_empty(), tree_depth) }
+    for i in 0..entries.len() {
+        if plan.cancelled.load(.Relaxed) { return VISIT_CANCELLED }
+        let child = entries[i]
+        let entry = child.name
+        let marker = std.text.eq_ignore_ascii_case(entry, ".git")
+        if marker { repo = true }
+        if child.protected || (child.kind == .Dir && rt.ctx.ignored.contains(child.id)) ||
+           (!plan.ignore.is_empty() && excluded(std.path.join(path, entry), plan.ignore)) {
+            if lt.active { lt.tree.protected = true }
+            continue
+        }
+        if rt.ctx.collect_repos && entry == ".git" && !rt.ctx.ignored.contains(child.id) {
+            if child.kind == .Dir && !searching {
+                if bloodbank.shared.sys.directory_common(std.path.join(path, entry)) is .Some(common) {
+                    note_common_shared(plan, rt, common, dev)
+                }
+            } else if linked && bloodbank.shared.sys.linked_common(path) is .Some(common) {
+                note_common_shared(plan, rt, common, dev)
+            }
+        }
+        if lt.active {
+            lt.tree.observe_entry(child, checkout)
+            if bloodbank.shared.sys.env_name(entry) { let _ = lt.tree.env_dirs.insert(bloodbank.shared.sys.file_id(opened)) }
+            if child.kind != .Dir { lt.tree.add(child) }
+        }
+        if marker && !(lt.active && child.kind == .Dir) { continue }
+        if entry == ".swiftpm" && !lt.active { continue }
+        match child.kind {
+            .Dir => dirs.push(i),
+            .File => {
+                if searching || entry == ".swiftpm" { continue }
+                files.insert(entry.clone(), child.mtime)
+                if entry == ".gitignore" {
+                    let data: Option<std.bytes.Bytes> = try bloodbank.shared.sys.read_ignore(dir)
+                    let .Some(raw) = move data else { return VISIT_FAILED }
+                    if lt.active { lt.tree.note_gitignore(raw.view_of()) }
+                    gitignore.add_bytes_tiered(rel, .UnderRoot, raw.view_of(), .Gitignore)
+                    ignore_frames.push((rel.clone(), move raw))
+                }
+            },
+            _ => (),
+        }
+    }
+    let newest = std.i64.MIN
+    for name in files.keys_view() {
+        if gitignore.ignored(std.path.join(rel, name), .File) { continue }
+        newest = std.num.max(newest, files.get(name) ?? rt.ctx.now)
+    }
+    let outputs = Vec.new<(u64, Option<u64>)>()
+    let visit_dirs = Vec.new<(u64, str, bool)>()
+    for index in dirs {
+        if plan.cancelled.load(.Relaxed) { return VISIT_CANCELLED }
+        let child = entries[index]
+        let name = child.name
+        let prune = name == ".swiftpm" || std.text.eq_ignore_ascii_case(name, ".git")
+        let anchor: Option<u64> = .None
+        for i in 0..rt.ctx.rules.len() {
+            let rule = rt.ctx.rules[i]
+            if rule.name != name { continue }
+            prune = rule.kind != .GradleBuild
+            for marker in rule.markers {
+                if files.contains(marker) { prune = true; anchor = .Some(i); break }
+            }
+            break
+        }
+        let sub = std.path.join(rel, name)
+        let hidden = searching || gitignore.ignored(sub, .Dir)
+        if prune || (hidden && next_mode is .Checkout) {
+            if lt.active || anchor.is_some() { outputs.push((index, anchor)) }
+            continue
+        }
+        visit_dirs.push((index, move sub, hidden))
+    }
+    let my_scope: Option<u64> = .None
+    let total_dirs = visit_dirs.len()
+    let cancelled = false
+    for di in 0..total_dirs {
+        if plan.cancelled.load(.Relaxed) { cancelled = true; break }
+        let (index, sub, hidden) = visit_dirs[di]
+        let child = entries[index]
+        let name = child.name
+        let child_path = std.path.join(path, name)
+        let next: WalkMode = if next_mode is .Search(level) { .Search(level + 1) }
+            else if hidden { .Search(0) } else { next_mode }
+        let can_donate = !lt.active && !linked && (di + 1 < total_dirs) && rt.idle.load(.Relaxed) > 0
+        if can_donate {
+            match donate_discover(rt, dir, child, child_path, sub, dev, repo, next, tree_depth + 1,
+                                  mut my_scope, hidden, ignore_frames) {
+                .Some(true) => continue,
+                .Some(false) => (),
+                .None => { complete = false; continue },
+            }
+        }
+        let fd = dir.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => { complete = false; continue } }
+        let outcome = VISIT_FAILED
+        if fd_depth < rt.ctx.budget.stack_fds {
+            defer std.os.DirFd.close_quiet(move fd)
+            let actual = fd.borrow().fstat() catch {
+                std.os.Errno { .. } => { complete = false; continue },
+            }
+            if bloodbank.shared.sys.file_id(actual) != child.id { complete = false; continue }
+            if lt.active { lt.tree.add(child) }
+            outcome = visit_local(plan, rt, mut cache, mut fd, child_path, sub, dev, repo, next,
+                                  tree_depth + 1, fd_depth + 1, mut gitignore, mut ignore_frames, mut lt, mut scratch)
+        } else {
+            std.os.DirFd.close_quiet(std.mem.replace(mut dir, move fd))
+            let actual = dir.borrow().fstat() catch { std.os.Errno { .. } => { complete = false; break } }
+            if bloodbank.shared.sys.file_id(actual) != child.id { complete = false; break }
+            if lt.active { lt.tree.add(child) }
+            outcome = visit_local(plan, rt, mut cache, mut dir, child_path, sub, dev, repo, next,
+                                  tree_depth + 1, fd_depth, mut gitignore, mut ignore_frames, mut lt, mut scratch)
+            let up = dir.open_dir_at_nofollow("..") catch { std.os.Errno { .. } => { complete = false; break } }
+            std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+            let recovered = dir.borrow().fstat() catch { std.os.Errno { .. } => { complete = false; break } }
+            if bloodbank.shared.sys.file_id(recovered) != bloodbank.shared.sys.file_id(opened) { complete = false; break }
+        }
+        match outcome {
+            .Done { newest: stamp, complete: child_ok, cancelled: child_cancel } => {
+                if child_cancel { cancelled = true; break }
+                if !child_ok { complete = false }
+                else if !hidden { newest = std.num.max(newest, stamp) }
+            },
+            .Async { scope_id: child_sid } => {
+                let sid = match my_scope {
+                    .Some(id) => id,
+                    .None => {
+                        let id = rt.state.with { mut st =>
+                            let idx = st.scopes.len()
+                            st.scopes.push(.{ pending: 1 })
+                            idx
+                        }
+                        my_scope = .Some(id)
+                        id
+                    },
+                }
+                attach_child_scope(rt, sid, child_sid, hidden)
+            },
+        }
+    }
+
+    if my_scope is .Some(sid) {
+        commit_async_outputs(plan, rt, mut cache, dir, path, entries, outputs, repo, newest, complete, cancelled, sid, mut lt)
+        return .Async { scope_id: sid }
+    }
+    if cancelled { return VISIT_CANCELLED }
+    if !complete { return VISIT_FAILED }
+    commit_sync_outputs(plan, rt, mut cache, dir, path, opened, entries, outputs, repo, newest, tree_depth, checkout, mut lt)
+}

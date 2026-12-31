@@ -1,0 +1,174 @@
+namespace bloodbank.features.scan
+
+// Async scope tree for donated discovery tasks: aggregates newest timestamps,
+// completion status, and deferred --older output resolution across workers.
+
+priv struct DeferredOutput {
+    parent_path: str,
+    name: str,
+    child_id: std.sys.FileId,
+    rule_idx: u64,
+    repo: bool,
+}
+
+priv struct ScopeNode {
+    parent: Option<u64> = .None,
+    from_hidden: bool = false,
+    is_root: bool = false,
+    pending: u64 = 1,
+    newest: i64 = std.i64.MIN,
+    complete: bool = true,
+    cancelled: bool = false,
+    done: bool = false,
+    patch_outputs: Vec<u64> = [],
+    deferred_outputs: Vec<DeferredOutput> = [],
+}
+
+priv fn age_from(newest: i64, now: i64) -> u64 {
+    if newest == std.i64.MIN || newest >= now { 0u64 } else { now.saturating_sub(newest).to_u64() / 3600 }
+}
+
+priv fn finish_scope(
+    plan: Plan, rt: PoolRuntime, start_id: u64, stamp: i64, ok: bool, cancelled: bool, from_hidden: bool,
+) needs { std.os.Libc } {
+    let to_spawn = Vec.new<u64>()
+    let live_add = 0u64
+    let live_bytes = 0u64
+    rt.state.with { mut st =>
+        let cur: Option<u64> = .Some(start_id)
+        let cur_stamp = stamp
+        let cur_ok = ok
+        let cur_cancel = cancelled
+        let cur_hidden = from_hidden
+        while cur is .Some(sid) {
+            if cur_cancel { st.scopes[sid].cancelled = true }
+            else if !cur_ok { st.scopes[sid].complete = false }
+            if !cur_hidden { st.scopes[sid].newest = std.num.max(st.scopes[sid].newest, cur_stamp) }
+            st.scopes[sid].pending = st.scopes[sid].pending.saturating_sub(1)
+            if st.scopes[sid].pending > 0 { break }
+            st.scopes[sid].done = true
+            let final_cancel = st.scopes[sid].cancelled
+            let final_ok = st.scopes[sid].complete && !final_cancel
+            let final_newest = st.scopes[sid].newest
+            let age = age_from(final_newest, rt.ctx.now)
+            let patches = std.mem.replace(mut st.scopes[sid].patch_outputs, Vec.new<u64>())
+            for out_idx in patches {
+                st.outputs[out_idx].scope_resolved = true
+                if final_ok {
+                    st.outputs[out_idx].age_hours = age
+                    let o = st.outputs[out_idx]
+                    if o.pending_tasks == 0 && !o.live_reported && !o.protected && !o.cancelled && !o.failed &&
+                       !o.discard && o.tree_id.is_none() && o.candidate.is_some() &&
+                       !o.m.nested && o.m.env_dirs.is_empty() {
+                        let tot = o.m.total(Set.new())
+                        if o.m.bytes >= plan.min_build_bytes || tot >= plan.min_build_bytes {
+                            st.outputs[out_idx].live_reported = true
+                            live_add += 1
+                            live_bytes = live_bytes.saturating_add(tot)
+                        }
+                    }
+                } else {
+                    st.outputs[out_idx].discard = true
+                    st.outputs[out_idx].stop = true
+                }
+            }
+            let deferred = std.mem.replace(mut st.scopes[sid].deferred_outputs, Vec.new<DeferredOutput>())
+            if final_ok && age >= plan.older_hours && !plan.cancelled.load(.Relaxed) {
+                for def_out in move deferred {
+                    let target = std.path.join(def_out.parent_path, def_out.name)
+                    let out_idx = st.outputs.len()
+                    st.outputs.push(.{
+                        path: move target, entry: .{ dev: 0, ino: 0, mtime_sec: 0, mtime_nsec: 0 }, base_depth: 0,
+                        age_hours: age, deferred: .Some(move def_out),
+                    })
+                    to_spawn.push(out_idx)
+                }
+            }
+            if st.scopes[sid].parent is .Some(pid) {
+                cur_stamp = final_newest
+                cur_ok = st.scopes[sid].complete
+                cur_cancel = final_cancel
+                cur_hidden = st.scopes[sid].from_hidden
+                cur = .Some(pid)
+            } else {
+                if st.scopes[sid].is_root && !st.scopes[sid].complete && !final_cancel { st.incomplete = true }
+                cur = .None
+            }
+        }
+    }
+    if live_add > 0 {
+        let _ = plan.found.fetch_add(live_add, .Relaxed)
+        let _ = plan.found_bytes.fetch_add(live_bytes, .Relaxed)
+    }
+    for out_idx in to_spawn { rt.push_size_root(out_idx) }
+}
+
+priv fn attach_child_scope(rt: PoolRuntime, parent_id: u64, child_id: u64, hidden: bool) {
+    rt.state.with { mut st =>
+        if st.scopes[child_id].done {
+            let child_newest = st.scopes[child_id].newest
+            if st.scopes[child_id].cancelled { st.scopes[parent_id].cancelled = true }
+            else if !st.scopes[child_id].complete { st.scopes[parent_id].complete = false }
+            if !hidden { st.scopes[parent_id].newest = std.num.max(st.scopes[parent_id].newest, child_newest) }
+        } else {
+            st.scopes[child_id].parent = .Some(parent_id)
+            st.scopes[child_id].from_hidden = hidden
+            st.scopes[parent_id].pending += 1
+        }
+    }
+}
+
+priv fn mark_root_scope(rt: PoolRuntime, sid: u64) {
+    rt.state.with { mut st =>
+        if st.scopes[sid].done {
+            if !st.scopes[sid].complete && !st.scopes[sid].cancelled { st.incomplete = true }
+        } else {
+            st.scopes[sid].is_root = true
+        }
+    }
+}
+
+priv fn resolve_deferred_root(
+    rt: PoolRuntime, mut cache: bloodbank.shared.sys.GitCache,
+    out_idx: u64, def_out: DeferredOutput, age: u64,
+) -> Option<(str, bloodbank.shared.EntryId)> needs { std.os.Libc, bloodbank.shared.sys.GitInspect } {
+    let claimed = rt.state.with { mut st => st.seen.insert(def_out.child_id) }
+    if !claimed {
+        rt.state.with { mut st => st.outputs[out_idx].discard = true }
+        return .None
+    }
+    if def_out.repo {
+        let failed = false
+        let untracked_ok = bloodbank.shared.sys.GitInspect.untracked(mut cache, def_out.parent_path, def_out.name, true) catch {
+            std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => { failed = true; false },
+        }
+        if failed { rt.state.with { mut st => st.incomplete = true } }
+        if !untracked_ok {
+            rt.state.with { mut st => st.outputs[out_idx].discard = true }
+            return .None
+        }
+    }
+    let target = std.path.join(def_out.parent_path, def_out.name)
+    let entry: Option<bloodbank.shared.EntryId> = try {
+        let (parent, leaf) = bloodbank.shared.sys.open_parent_dir_nofollow(target)?
+        defer std.os.DirFd.close_quiet(move parent)
+        let st = parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
+        if bloodbank.shared.sys.file_id(st) != def_out.child_id || std.sys.stat_meta(st).kind != .Dir ||
+           !bloodbank.shared.sys.resident(st, def_out.child_id.dev) { .None }
+        else { .Some(bloodbank.shared.sys.identity(st)) }
+    } catch { std.os.Errno { .. } => .None }
+    let .Some(id) = entry else {
+        rt.state.with { mut st => st.outputs[out_idx].failed = true; st.outputs[out_idx].stop = true }
+        return .None
+    }
+    let root_prefix = if def_out.parent_path == "/" { "/" } else { "${def_out.parent_path}/" }
+    let cand = bloodbank.shared.Candidate {
+        root: move root_prefix, name: def_out.name.clone(), kind: .Build(rt.ctx.rules[def_out.rule_idx].kind),
+        bytes: 0, age_hours: age, in_repo: def_out.repo, entry: .Some(id),
+    }
+    rt.state.with { mut st =>
+        st.outputs[out_idx].entry = id
+        st.outputs[out_idx].candidate = .Some(move cand)
+    }
+    .Some((move target, id))
+}

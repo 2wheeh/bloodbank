@@ -1,9 +1,49 @@
 namespace bloodbank.features.scan
 
+// GitInspect.inspect only reads flags and env_dirs; skip deep-copying hardlink maps.
+priv fn fold_inspect_meta(mut dst: bloodbank.shared.sys.Measurement, src: bloodbank.shared.sys.Measurement) {
+    dst.nested = dst.nested || src.nested
+    dst.protected = dst.protected || src.protected
+    dst.fallback = dst.fallback || src.fallback
+    dst.negation = dst.negation || src.negation
+    for id in src.env_dirs.items_view() { let _ = dst.env_dirs.insert(id) }
+}
+
+// Pipelined worker-pool Git inspection for a worktree whose pruned subtrees have finished sizing.
+priv fn inspect_tree_task(
+    plan: Plan, rt: PoolRuntime, mut cache: bloodbank.shared.sys.GitCache, tree_idx: u64,
+) needs { ScanEnv } {
+    if plan.cancelled.load(.Relaxed) { return }
+    let (path, age, meta, est_bytes) = rt.state.with { ps =>
+        let tr = ps.trees[tree_idx]
+        let m = bloodbank.shared.sys.Measurement {}
+        fold_inspect_meta(mut m, tr.source_tree)
+        let est = tr.source_tree.bytes
+        for idx in tr.output_indices {
+            let slot = ps.outputs[idx]
+            if slot.cancelled || slot.failed || slot.protected || slot.discard || slot.pending_tasks != 0 {
+                m.protected = true
+            } else {
+                fold_inspect_meta(mut m, slot.m)
+                est = est.saturating_add(slot.m.bytes)
+            }
+        }
+        (tr.path.clone(), tr.age, move m, est)
+    }
+    let wt = bloodbank.shared.sys.GitInspect.inspect(mut cache, path, plan.cwd, meta, plan.cancelled)
+    let live_ok = !wt.submodule && age >= plan.older_hours && !plan.cancelled.load(.Relaxed)
+    let blocked = wt.status.tier() == .Blocked
+    rt.state.with { mut ps => ps.trees[tree_idx].inspected = .Some(move wt) }
+    if live_ok {
+        let _ = plan.found.fetch_add(1, .Relaxed)
+        if blocked { let _ = plan.found_blocked.fetch_add(1, .Relaxed) }
+        else { let _ = plan.found_bytes.fetch_add(est_bytes, .Relaxed) }
+    }
+}
+
 // Source entries were accumulated during discovery. Fold the disjoint
 // pruned subtrees into that snapshot before publishing any child links.
-fn Scanner.finish_tree_record(mut s: Scanner, plan: Plan, tree: TreeRecord, outputs: [OutputSlot])
-                              needs { std.os.Libc, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
+fn Scanner.finish_tree_record(mut s: Scanner, plan: Plan, tree: TreeRecord, outputs: [OutputSlot]) needs { ScanEnv } {
     let size = tree.source_tree.clone()
     for idx in tree.output_indices {
         let slot = outputs[idx]
