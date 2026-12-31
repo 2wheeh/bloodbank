@@ -123,7 +123,7 @@ priv fn ancestry(path: str) -> bprune.shared.WorktreeStatus needs { std.sys.Proc
 
 // Read only a small regular file through a verified chain of directories.
 // Both the checkout pointer and the registration must name each other.
-priv fn pointer(path: str, base: str, prefix: str) -> str needs { std.os.Libc, std.sys.Fs }
+fn pointer(path: str, base: str, prefix: str, registration: bool = false) -> str needs { std.os.Libc, std.sys.Fs }
                 fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
     let (dir, leaf) = open_parent_dir_nofollow(path)?
     defer std.os.DirFd.close_quiet(move dir)
@@ -140,46 +140,63 @@ priv fn pointer(path: str, base: str, prefix: str) -> str needs { std.os.Libc, s
     let end = text.len()
     while end > prefix.len() && (text.byte(end-1) == '\r' || text.byte(end-1) == '\n') { end -= 1 }
     let value = text[prefix.len()..end].clone()
-    if value.is_empty() || value.contains("\n") { fail Unsafe {} }
+    if value.is_empty() || value.contains("\n") || value.contains("\r") { fail Unsafe {} }
+    if registration && !value.ends_with("/.git") { fail Unsafe {} }
     let joined = std.path.join(base, value)
+    if registration {
+        let (parent, leaf) = open_parent_components(joined, true)?
+        defer std.os.DirFd.close_quiet(move parent)
+        let marker = parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_meta(marker).kind == .Symlink { fail Unsafe {} }
+    }
     let resolved = std.sys.Fs.resolve(joined)?
     if resolved != std.path.normalize(joined) { fail Unsafe {} }
     move resolved
 }
 
-// Only a checkout with a matching registration can introduce another
-// repository during the explicit walk. Broken pointers remain orphan rows.
+// An explicit walk can encounter orphans and submodules. Only a valid
+// reciprocal registration may introduce a repository for further discovery.
 pub fn linked_common(path: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
-    let target: Option<str> = try pointer("$path/.git", path, "gitdir: ")
-    let .Some(gitdir) = move target else { return .None }
-    let base: Option<str> = try pointer("$gitdir/commondir", gitdir, "")
-    let .Some(common) = move base else { return .None }
-    if (std.path.parent(gitdir) ?? "") != "$common/worktrees" { return .None }
-    let back: Option<str> = try pointer("$gitdir/gitdir", gitdir, "")
-    if back != .Some("$path/.git") { return .None }
-    .Some(move common)
+    try registered_common(path)
+}
+
+// Once a registration has been found, propagate unreadable or malformed
+// metadata to the scanner rather than treating it as a missing checkout.
+pub fn registered_common(path: str) -> str needs { std.os.Libc, std.sys.Fs }
+                         fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
+    let gitdir = pointer("$path/.git", path, "gitdir: ")?
+    let common = pointer("$gitdir/commondir", gitdir, "")?
+    if (std.path.parent(gitdir) ?? "") != "$common/worktrees" ||
+       pointer("$gitdir/gitdir", gitdir, "", true)? != "$path/.git" { fail Unsafe {} }
+    move common
 }
 
 pub fn linked_worktrees(common: str, cancel: std.sync.Atomic<bool>) -> Vec<str>
                         needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
     let registry = "$common/worktrees"
-    let dir = std.os.DirFd.open_dir_nofollow(registry) catch {
-        std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => return [],
+    let (parent, leaf) = open_parent_dir_nofollow(registry)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let entry = parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return [],
         _ => ?,
     }
+    let kind = std.sys.stat_meta(entry).kind
+    if kind == .Symlink { fail Unsafe {} }
+    if kind != .Dir { return [] }
+    let dir = parent.open_dir_at_nofollow(leaf)?
     defer std.os.DirFd.close_quiet(move dir)
-    if std.sys.stat_meta(dir.borrow().fstat()?).kind != .Dir { fail Unsafe {} }
+    let opened = dir.borrow().fstat()?
+    if std.sys.stat_meta(opened).kind != .Dir || file_id(opened) != file_id(entry) { fail Unsafe {} }
     let scratch = std.bytes.Bytes.new()
     let paths = Vec.new<str>()
     for name in names(dir, mut scratch, cancel)? {
         if cancel.load(.Relaxed) { break }
         let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_meta(st).kind == .Symlink { fail Unsafe {} }
         if std.sys.stat_meta(st).kind != .Dir { continue }
         let base = "$registry/$name"
-        let dotgit = pointer("$base/gitdir", base, "") catch {
-            std.os.Errno { code } if code == std.os.ENOENT => continue,
-            // resolve() can detect a replaced parent before the checkout probe.
-            std.sys.IoError { kind: .NotDir, .. } => continue,
+        let dotgit = pointer("$base/gitdir", base, "", true) catch {
+            std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => continue,
             _ => ?,
         }
         if (std.path.file_name(dotgit) ?? "") != ".git" { fail Unsafe {} }
@@ -323,7 +340,7 @@ priv fn classify(mut result: Inspection, mut cache: GitCache, path: str, cwd: st
     if size.nested { return .NestedRepo }
     if size.protected { return .Orphan }
     if pointer("$gitdir/commondir", gitdir, "")? != common ||
-       pointer("$gitdir/gitdir", gitdir, "")? != "$path/.git" ||
+       pointer("$gitdir/gitdir", gitdir, "", true)? != "$path/.git" ||
        std.sys.stat_meta(std.os.lstat("$gitdir/HEAD")?).kind != .File ||
        std.sys.stat_meta(std.os.lstat("$common/HEAD")?).kind != .File ||
        std.sys.stat_meta(std.os.lstat("$common/objects")?).kind != .Dir { fail Unsafe {} }

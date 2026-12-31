@@ -24,15 +24,32 @@ pub fn same_entry(path: str, id: bprune.shared.EntryId, expect_dir: bool) -> boo
 // Scanner paths are absolute and canonical. Walk one component at a time so
 // O_NOFOLLOW applies even to ancestors swapped since discovery.
 pub fn open_parent_dir_nofollow(path: str) -> (std.os.DirFd, str) needs { std.os.Libc } fails { std.os.Errno } {
+    open_parent_components(path, false)?
+}
+
+// Relative Git pointers can contain "..". Verify the actual chain before
+// normalization so a symlink cannot disappear through lexical simplification.
+fn open_parent_components(path: str, allow_dots: bool) -> (std.os.DirFd, str) needs { std.os.Libc } fails { std.os.Errno } {
     if !path.starts_with("/") || path.contains("\0") { fail std.os.Errno { code: std.os.EINVAL } }
     let parts = std.text.split_views(path, "/")
     let dir = std.os.DirFd.open_dir_nofollow("/")?
     errdefer std.os.DirFd.close_quiet(move dir)
     for i in 1..parts.len() {
         let part = parts[i]
-        if part.is_empty() || part == "." || part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        if part.is_empty() || part == "." || part == ".." {
+            if !allow_dots { fail std.os.Errno { code: std.os.EINVAL } }
+            if part != ".." { continue }
+        }
         if i + 1 == parts.len() { return (move dir, part.to_owned()) }
-        let next = dir.open_dir_at_nofollow(part)?
+        let next = dir.open_dir_at_nofollow(part) catch {
+            // Darwin may report ENOTDIR for O_NOFOLLOW on a symlink.
+            std.os.Errno { code } if code == std.os.ENOTDIR => {
+                let st = dir.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW)?
+                if std.sys.stat_meta(st).kind == .Symlink { fail std.os.Errno { code: std.os.ELOOP } }
+                fail std.os.Errno { code }
+            },
+            _ => ?,
+        }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
     }
     fail std.os.Errno { code: std.os.EINVAL }

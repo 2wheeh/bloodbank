@@ -72,9 +72,11 @@ fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { st
         let .Some(candidate) = jobs[i].candidate else { continue }
         if m.nested || !m.env_dirs.is_empty() { continue }
         if !bprune.shared.sys.same_entry(jobs[i].path, jobs[i].entry, true) { s.incomplete = true; continue }
+        // Each build must release its own links even if another build
+        // already accounted for all of their blocks in the displayed total.
+        if m.bytes < plan.min_build_bytes && m.total(Set.new()) < plan.min_build_bytes { continue }
         let item = candidate.clone()
         item.bytes = m.total(s.counted)
-        if item.bytes < plan.min_build_bytes { continue }
         let _ = plan.found.fetch_add(1, .Relaxed)
         let _ = plan.found_bytes.fetch_add(item.bytes, .Relaxed)
         if s.collect_repos && jobs[i].base_depth == 0 {

@@ -1,12 +1,45 @@
 namespace bprune.shared.sys
 
-// An explicit root can be anywhere inside a checkout.
-pub fn discover_common(path: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
-    let discovered: Option<git.Repo> = try git.discover(path)
-    let .Some(repo) = move discovered else { return .None }
-    let marker = std.os.lstat("${repo.root}/.git") catch { std.os.Errno { .. } => return .None }
-    if std.sys.stat_meta(marker).kind == .Symlink { return .None }
-    .Some(move repo.common_dir)
+// git.discover locates the enclosing checkout. Re-read its marker without
+// following symlinks before using any Git path to widen the scan.
+priv fn repo_marker(path: str) -> str needs { std.os.Libc, std.sys.Fs }
+                    fails { git.Error, std.sys.IoError, std.os.Errno } {
+    let repo = git.discover(path) catch {
+        git.Error.NotARepo => {
+            // Bare repositories store Git metadata directly at the root.
+            let head = std.os.lstat("$path/HEAD")?
+            let objects = std.os.lstat("$path/objects")?
+            if std.sys.stat_meta(head).kind != .File || std.sys.stat_meta(objects).kind != .Dir { fail git.Error.NotARepo }
+            return path.clone()
+        },
+        _ => ?,
+    }
+    "${repo.root}/.git"
+}
+
+pub fn discover_common(path: str, ignored: Set<std.sys.FileId> = Set.new()) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let found: Option<str> = try repo_marker(path)
+    let .Some(marker) = move found else { return .None }
+    let st = std.os.lstat(marker) catch { std.os.Errno { .. } => return .None }
+    if ignored.contains(file_id(st)) { return .None }
+    match std.sys.stat_meta(st).kind {
+        .File => {
+            let root = std.path.parent(marker) catch { NotFound {} => return .None }
+            linked_common(root)
+        },
+        .Dir => directory_common(marker),
+        _ => .None,
+    }
+}
+
+pub fn directory_common(dir: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let path = "$dir/commondir"
+    let st = std.os.lstat(path) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .Some(dir.clone()),
+        std.os.Errno { .. } => return .None,
+    }
+    if std.sys.stat_meta(st).kind != .File { return .None }
+    try pointer(path, dir, "")
 }
 
 // A scan owns its cache. Every destructive recheck starts with a fresh one.

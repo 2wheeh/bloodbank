@@ -50,7 +50,7 @@ When stdin or stdout is piped, bprune defaults to a TOON dry run. Only `--yes` d
 ./bprune --yes     --scope build --older 30d --json .
 ```
 
-- Flags: `--help`, `-V`/`--version`, `--llms`, `--scope all|worktrees|build`, `--older 12h|14d|2w|3M|1y`, `--format toon|json|jsonl`, `--json`, `--full-output`.
+- Flags: `--help`, `-V`/`--version`, `--llms`, `--no-worktrees`, `--ignore PATH`, `--scope all|worktrees|build`, `--older 12h|14d|2w|3M|1y`, `--format toon|json|jsonl`, `--json`, `--full-output`.
 - Exit codes: `0` ok (including skips; check `summary.incomplete` in previews) · `1` incomplete scan stopped pruning or deletion failed · `2` invalid input, I/O, or terminal error.
 
 ## Safety

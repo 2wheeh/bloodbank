@@ -59,10 +59,18 @@ struct Scanner {
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
-priv fn Scanner.note_common(mut s: Scanner, common: str, dev: u64) needs { std.os.Libc } {
+priv fn Scanner.note_common(mut s: Scanner, plan: Plan, common: str, dev: u64) needs { std.os.Libc, std.sys.Fs } {
+    if excluded(common, plan.ignore) { return }
     let st = std.os.lstat(common) catch { std.os.Errno { .. } => { s.incomplete = true; return } }
     if std.sys.stat_meta(st).kind != .Dir || !bprune.shared.sys.resident(st, dev) { return }
-    if s.seen_commons.insert(bprune.shared.sys.file_id(st)) { s.commons.push((common.clone(), dev)) }
+    let id = bprune.shared.sys.file_id(st)
+    if s.ignored.contains(id) || s.seen_commons.contains(id) { return }
+    if !plan.ignore.is_empty() {
+        let ancestors = ancestor_ids(common) catch { std.sys.IoError { .. } => { s.incomplete = true; return } }
+        if covered(ancestors, dev, Set.new(), s.ignored) { return }
+    }
+    let _ = s.seen_commons.insert(id)
+    s.commons.push((common.clone(), dev))
 }
 
 // Canonical spelling alone is insufficient on case-insensitive volumes.
@@ -173,9 +181,14 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
             if s.in_tree { s.tree.protected = true }
             continue
         }
-        if s.collect_repos && entry == ".git" {
-            if child.kind == .Dir { s.note_common(std.path.join(path, entry), dev) }
-            else if linked && bprune.shared.sys.linked_common(path) is .Some(common) { s.note_common(common, dev) }
+        if s.collect_repos && entry == ".git" && !s.ignored.contains(child.id) {
+            if child.kind == .Dir && !searching {
+                if bprune.shared.sys.directory_common(std.path.join(path, entry)) is .Some(common) {
+                    s.note_common(plan, common, dev)
+                }
+            } else if linked && bprune.shared.sys.linked_common(path) is .Some(common) {
+                s.note_common(plan, common, dev)
+            }
         }
         if s.in_tree {
             if marker && !(checkout && entry == ".git") { s.tree.nested = true }
@@ -266,12 +279,13 @@ priv fn registered_stat(path: str) -> std.sys.CStat needs { std.os.Libc } fails 
 
 priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev: u64)
                          needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect }
-                         fails { std.os.Errno, std.sys.IoError } {
+                         fails { std.os.Errno, std.sys.IoError, std.Malformed, bprune.shared.sys.Unsafe } {
     if excluded(path, plan.ignore) { return }
     let st = registered_stat(path) catch {
         std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => return,
         _ => ?,
     }
+    if std.sys.stat_meta(st).kind == .Symlink { fail bprune.shared.sys.Unsafe {} }
     if std.sys.stat_meta(st).kind != .Dir || !bprune.shared.sys.resident(st, dev) { return }
     let id = bprune.shared.sys.file_id(st)
     if s.seen.contains(id) || s.excluded_parents.contains(id) { return }
@@ -282,7 +296,13 @@ priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev
     if bprune.shared.sys.mount_root(fd)? { return }
     // A stale path may now hold an unrelated project. Only traverse a
     // checkout that points back to the repository that registered it.
-    let .Some(owner) = bprune.shared.sys.linked_common(path) else { return }
+    let marker = fd.fstatat(".git", std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return,
+        _ => ?,
+    }
+    if std.sys.stat_meta(marker).kind == .Dir { return }
+    if std.sys.stat_meta(marker).kind != .File { fail bprune.shared.sys.Unsafe {} }
+    let owner = bprune.shared.sys.registered_common(path)?
     if owner != common && bprune.shared.sys.file_id(std.os.lstat(owner)?) != bprune.shared.sys.file_id(std.os.lstat(common)?) { return }
     if s.visit(plan, mut fd, path, "", dev, true).is_none() { s.incomplete = true }
 }
@@ -303,7 +323,9 @@ priv fn Scanner.follow(mut s: Scanner, plan: Plan)
         }
         for path in paths {
             if plan.cancelled.load(.Relaxed) { return }
-            s.external(plan, common, path, dev) catch { std.os.Errno { .. } | std.sys.IoError { .. } => s.incomplete = true }
+            s.external(plan, common, path, dev) catch {
+                std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | bprune.shared.sys.Unsafe {} => s.incomplete = true,
+            }
         }
     }
 }
@@ -316,7 +338,7 @@ pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -
     let disk = initial_disk ?? bprune.shared.sys.DiskSpace.stats(plan.roots.get_cloned(0) ?? plan.cwd.clone())
     let s = Scanner {
         rules: bprune.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
-        gitignore: walk.Ignore.empty(), collect_repos: plan.follow_worktrees,
+        gitignore: walk.Ignore.empty(), collect_repos: plan.worktrees && plan.follow_worktrees,
     }
     if plan.builds || plan.worktrees {
         if !s.protect(plan.cwd, false) { return .{ disk, incomplete: true } }
@@ -338,9 +360,9 @@ pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -
                 std.sys.IoError { .. } => { s.incomplete = true; continue },
             }
             if covered(ancestors, dev, walked, s.ignored) { continue }
-            if plan.follow_worktrees {
+            if s.collect_repos {
                 for id in ancestors { let _ = s.root_ancestors.insert(id) }
-                if bprune.shared.sys.discover_common(root) is .Some(common) { s.note_common(common, dev) }
+                if bprune.shared.sys.discover_common(root, s.ignored) is .Some(common) { s.note_common(plan, common, dev) }
             }
             let _ = walked.insert(bprune.shared.sys.file_id(st))
             let fd = std.os.DirFd.open_dir_nofollow(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
@@ -348,7 +370,7 @@ pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -
             let opened = fd.borrow().fstat() catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             if bprune.shared.sys.file_id(opened) != bprune.shared.sys.file_id(st) || s.visit(plan, mut fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
         }
-        if plan.follow_worktrees { s.follow(plan) }
+        if s.collect_repos { s.follow(plan) }
     }
     s.flush(plan)
     bprune.shared.ScanReport { disk, items: s.ordered(), incomplete: s.incomplete || plan.cancelled.load(.Relaxed) }

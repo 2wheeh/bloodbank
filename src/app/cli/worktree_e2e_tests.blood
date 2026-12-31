@@ -572,6 +572,11 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         }
         assert invoke(repo, [".", wt.clone(), base.clone()])?.contains("items[3]")
         assert invoke(repo, ["--no-worktrees"])?.contains("items[0]")
+        assert invoke(repo, ["--ignore", ".git"])?.contains("items[0]")
+        assert invoke("$wt/packages", ["--ignore", "$wt/.git"])?.contains("items[0]")
+        if std.sys.Fs.exists("$repo/.GIT")? {
+            assert invoke(repo, ["--ignore", ".GIT"])?.contains("items[0]")
+        }
         assert invoke(repo, ["--no-worktrees", wt.clone()])?.contains("items[2]")
         assert invoke(repo, ["--scope=build"])?.contains("items[0]")
         assert invoke(repo, ["--scope=build", wt.clone()])?.contains("items[1]")
@@ -582,6 +587,8 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         assert live.worktrees && live.follow_worktrees && !batch.worktrees && !batch.follow_worktrees
         provide { bprune.shared.sys.LiveGitInspect } {
             assert bprune.features.scan.scan(live).items.len() == 3
+            let local_builds = bprune.features.scan.scan(.{ roots: [repo.clone()], cwd: root.clone(), worktrees: false, min_build_bytes: 0 })
+            assert !local_builds.incomplete && local_builds.items.is_empty()
         }
         options.no_worktrees = true
         let local = prepare(options, repo, true)?
@@ -615,6 +622,23 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         std.sys.write_text(base, "replaced parent")?
         let replaced = std.json.decode<Data>(invoke(repo, ["--json"])?)?
         assert !replaced.summary.incomplete && replaced.items.is_empty()
+
+        // When scanning just a subdirectory, its build is published before
+        // reverse discovery reaches its parent. Both views must agree.
+        std.sys.Fs.remove(base)?
+        std.os.rename("$root/moved", base)?
+        let project = "$wt/packages/web"
+        std.os.rename("$wt/target", "$project/node_modules")?
+        std.os.link("$project/node_modules/cache", "$project/node_modules/link")?
+        provide { bprune.shared.sys.LiveGitInspect, bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitRemove } {
+            let direct = bprune.features.scan.scan(.{ roots: [wt.clone()], cwd: root.clone(), min_build_bytes: 0 })
+            let plan = bprune.features.scan.Plan { roots: [project.clone()], cwd: root.clone(), min_build_bytes: 0 }
+            let scan = bprune.features.scan.scan(plan)
+            assert !scan.incomplete && scan.items.len() == 2 && scan.items[1].parent == .Some(0)
+            assert scan.items[0].bytes == direct.items[0].bytes && plan.found_bytes.load(.Relaxed) == scan.items[0].bytes
+            let result = bprune.features.prune.batch(scan, root)
+            assert result.cleared.len() == 1 && result.cleared[0].path == wt && !std.sys.Fs.exists(wt)?
+        }
     }
 }
 
@@ -634,6 +658,9 @@ test "parent scans collect multiple repos without following registrations from e
         }
         repository("$root/one/nested", [])?
         let _ = bprune.shared.sys.fixture_git("$root/one/nested/repo", ["worktree", "add", "-qb", "third", "$root/third"])?
+        std.sys.write_text("$group/.gitignore", "vendor/\n")?
+        repository("$group/vendor", [])?
+        let _ = bprune.shared.sys.fixture_git("$group/vendor/repo", ["worktree", "add", "-qb", "hidden", "$root/hidden"])?
         let data = std.json.decode<Data>(invoke(group, ["--json"])?)?
         assert !data.summary.incomplete && data.items.len() == 2
         for item in data.items { assert item.path == "$root/one" || item.path == "$root/two" }
@@ -641,6 +668,16 @@ test "parent scans collect multiple repos without following registrations from e
         std.sys.Fs.make_dir_all("$root/only")?
         let _ = bprune.shared.sys.fixture_git("$group/two/repo", ["worktree", "add", "-qb", "fourth", "$root/only/fourth"])?
         assert invoke("$root/only", [])?.contains("items[2]")
+
+        // A bare root has HEAD and objects directly under the root.
+        repository("$root/seed", [])?
+        let bare = "$root/bare.git"
+        std.os.rename("$root/seed/repo/.git", bare)?
+        let _ = bprune.shared.sys.fixture_git(bare, ["config", "core.bare", "true"])?
+        let _ = bprune.shared.sys.fixture_git(bare, ["worktree", "add", "-qb", "bare-linked", "$root/bare-linked"])?
+        assert bprune.shared.sys.discover_common(bare) == .Some(bare.clone())
+        let inventory = std.json.decode<Data>(invoke(bare, ["--json"])?)?
+        assert !inventory.summary.incomplete && inventory.items.len() == 1 && inventory.items[0].path == "$root/bare-linked"
     }
 }
 
@@ -658,6 +695,45 @@ test "relative gitdir registrations resolve from their admin folder and unsafe p
         let wt = "$root/trees/project/relative"
         let admin = "$repo/.git/worktrees/relative"
         let pointer = "$admin/gitdir"
+        // A forged checkout cannot import another repository's registrations.
+        let fake = "$root/fake"
+        std.sys.Fs.make_dir_all(fake)?
+        std.os.symlink(admin, "$root/admin-link")?
+        for target in [admin.clone(), "$root/admin-link"] {
+            std.sys.write_text("$fake/.git", "gitdir: $target\n")?
+            assert bprune.shared.sys.discover_common(fake).is_none()
+            let forged = std.json.decode<Data>(invoke(root, [fake.clone(), "--json"])?)?
+            for item in forged.items { assert item.path != wt }
+        }
+        // Even a reciprocal registration must reject a symlink to the admin directory.
+        std.sys.write_text("$wt/.git", "gitdir: $root/admin-link\n")?
+        assert bprune.shared.sys.discover_common(wt).is_none()
+        assert std.json.decode<Data>(invoke(repo, ["--json"])?)?.summary.incomplete
+        std.sys.write_text("$wt/.git", "gitdir: $admin\n")?
+        std.sys.Fs.remove("$fake/.git")?
+        let _ = bprune.shared.sys.fixture_git(fake, ["init", "-q"])?
+        std.sys.write_text("$root/redirect", "$repo/.git\n")?
+        std.os.symlink("$root/redirect", "$fake/.git/commondir")?
+        assert bprune.shared.sys.discover_common(fake).is_none()
+        assert invoke(fake, [])?.contains("items[0]")
+        for path in ["$repo/.git/worktrees", admin.clone(), "$root/trees", "$wt/.git"] {
+            std.os.rename(path, "$root/saved")?
+            std.os.symlink("$root/saved", path)?
+            let unsafe = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+            assert unsafe.summary.incomplete
+            std.sys.Fs.remove(path)?
+            std.os.rename("$root/saved", path)?
+        }
+        let checkout = std.os.DirFd.open_dir_nofollow(wt)?
+        defer std.os.DirFd.close_quiet(move checkout)
+        let marker = checkout.open_at_bytes(".git", std.os.o_nofollow(), 0)?
+        defer std.os.close_quiet(move marker)
+        std.os.fchmod(marker.borrow().raw_fd(), 0)?
+        let denied = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        std.os.fchmod(marker.borrow().raw_fd(), 0o644)?
+        assert denied.summary.incomplete
+        std.sys.write_text("$wt/.git", "malformed checkout")?
+        assert std.json.decode<Data>(invoke(repo, ["--json"])?)?.summary.incomplete
         let relative = std.path.relative_in(.Posix, admin, "$wt/.git")
         std.sys.write_text(pointer, "$relative\n")?
         std.sys.write_text("$wt/.git", "gitdir: ${std.path.relative_in(.Posix, wt, admin)}\n")?
@@ -666,7 +742,7 @@ test "relative gitdir registrations resolve from their admin folder and unsafe p
         assert !data.summary.incomplete && data.items.len() == 1 && data.items[0].path == wt
         std.sys.Fs.make_dir_all("$repo/target")?
         std.sys.write_text("$repo/target/file", "keep")?
-        for bad in ["$wt/source", "$relative\nextra", "$relative\0", std.text.repeat("x", 8193)] {
+        for bad in ["$wt/source", "$wt/source/file", "$wt/.git/", "$relative\nextra", "$relative\0", std.text.repeat("x", 8193)] {
             std.sys.write_text(pointer, bad)?
             assert invoke(repo, ["--yes"], 1)?.contains("incomplete_scan")
         }
@@ -715,32 +791,20 @@ test "production threshold hides small standalone builds but keeps their bytes a
         assert preview.items[0].path == large && preview.items[0].size_bytes >= 1_000_000
         assert preview.items[1].state == "merged" && preview.items[1].size_bytes == total
         assert preview.summary.reclaimable_bytes == total + preview.items[0].size_bytes
+        // The second build owns the same large file. Both links must be
+        // removed even though only one contributes the file's blocks.
+        let shared = "$repo/other/node_modules"
+        std.sys.Fs.make_dir_all(shared)?
+        std.sys.write_text("$repo/other/package.json", "{}")?
+        std.os.link("$large/cache", "$shared/cache")?
+        let linked = std.json.decode<Data>(invoke(repo, ["--json"], 0, true)?)?
+        assert !linked.summary.incomplete && linked.items.len() == 3
+        assert linked.summary.reclaimable_bytes == preview.summary.reclaimable_bytes + bprune.shared.sys.allocated(std.os.lstat(shared)?)
         let pruned = std.json.decode<Pruned>(invoke(repo, ["--yes", "--json"], 0, true)?)?
-        assert pruned.summary.cleared_count == 2 && pruned.summary.cleared_bytes == preview.summary.reclaimable_bytes
+        assert pruned.summary.cleared_count == 3 && pruned.summary.cleared_bytes == linked.summary.reclaimable_bytes
+        assert !std.sys.Fs.exists(shared)?
         assert std.sys.Fs.read_text("$repo/target/small")? == "keep"
         assert !std.sys.Fs.exists(large)? && !std.sys.Fs.exists(wt)?
         assert !std.sys.Fs.exists("$repo/.git/worktrees/tiny")?
-    }
-}
-
-test "a build scanned through a checkout subdirectory belongs to its reverse-discovered parent" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
-              bprune.shared.sys.LiveGitInspect, bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitRemove } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = std.sys.Fs.resolve(tmp.path())?
-        repository(root, ["subdir"])?
-        let wt = "$root/trees/project/subdir"
-        let project = "$wt/packages/web"
-        std.sys.Fs.make_dir_all("$project/node_modules")?
-        std.sys.write_text("$project/node_modules/cache", "build")?
-        std.os.link("$project/node_modules/cache", "$project/node_modules/link")?
-        let direct = bprune.features.scan.scan(.{ roots: [wt.clone()], cwd: root.clone(), min_build_bytes: 0 })
-        let plan = bprune.features.scan.Plan { roots: [project.clone()], cwd: root.clone(), min_build_bytes: 0 }
-        let scan = bprune.features.scan.scan(plan)
-        assert !scan.incomplete && scan.items.len() == 2 && scan.items[1].parent == .Some(0)
-        assert scan.items[0].bytes == direct.items[0].bytes && plan.found_bytes.load(.Relaxed) == scan.items[0].bytes
-        let result = bprune.features.prune.batch(scan, root)
-        assert result.cleared.len() == 1 && result.cleared[0].path == wt && !std.sys.Fs.exists(wt)?
     }
 }
