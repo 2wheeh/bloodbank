@@ -58,11 +58,11 @@ priv fn Sprite.shell(mut p: Sprite) {
     }
 }
 
-priv fn Sprite.liquid(mut p: Sprite, s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals) {
-    if s.capacity == 0 || t.requested == 0 { return }
-    let scale = 53.0 / s.capacity.to_f64()
-    let goal = std.num.clamp(std.f64.round(79.0 - scale * std.num.min(t.requested, s.capacity).to_f64()).to_u64(), 24u64, 79u64)
-    let level = 79.0 - scale * std.num.min(t.reclaimed, s.capacity).to_f64()
+priv fn Sprite.liquid(mut p: Sprite, s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals) -> Option<u64> {
+    if s.capacity == 0 || t.requested == 0 { return .None }
+    let scale = 54.0 / s.capacity.to_f64()
+    let goal = std.num.clamp(std.f64.round(80.0 - scale * std.num.min(t.requested, s.capacity).to_f64()).to_u64(), 24u64, 80u64)
+    let level = 80.0 - scale * std.num.min(t.reclaimed, s.capacity).to_f64()
     let remaining = t.requested.saturating_sub(t.reclaimed).to_f64()
     let strength = if !s.no_anim && t.rate > 0.0 { s.energy * std.num.min(1.0, remaining / (0.4 * t.rate)) } else { 0.0 }
     let angle = s.wave_phase * 6.283185307
@@ -91,18 +91,10 @@ priv fn Sprite.liquid(mut p: Sprite, s: bloodbank.features.prune.State, t: blood
             }
         }
     }
-    if t.active > 0 {
-        let dash = std.num.max(1u64, (p.w*3+55)/110)
-        let gap = std.num.max(1u64, (p.w*2+55)/110)
-        let x = p.x(28)
-        while x < p.x(100) {
-            p.fill(x, p.y(goal), dash, 1, 0xff96a3)
-            x += dash + gap
-        }
-    }
+    if t.active > 0 { .Some(goal) } else { .None }
 }
 
-priv fn Sprite.details(mut p: Sprite, busy: bool, drip: f64) {
+priv fn Sprite.details(mut p: Sprite, busy: bool, drip: f64, goal: Option<u64>) {
     p.rect(37, 26, 2, 44, 0xedfbff)
     p.rect(41, 28, 2, 28, 0xffaeb6)
     p.rect(41, 59, 2, 5, 0xff889c)
@@ -113,6 +105,14 @@ priv fn Sprite.details(mut p: Sprite, busy: bool, drip: f64) {
         let len = if i%2 == 0 { std.num.max(2u64, right-p.x(81)) } else { std.num.max(1u64, right-p.x(84)) }
         let y = p.y(29) + i*(p.y(73)-p.y(29))/(ticks-1)
         p.fill(right-len, y, len, 1, 0xfcdce3)
+    }
+    if goal is .Some(g) {
+        let dash = std.num.max(1u64, (p.w*2+55)/110)
+        let x = p.x(28)
+        while x < p.x(100) {
+            p.fill(x, p.y(g), dash, 1, 0xff8795)
+            x += dash * 2
+        }
     }
     p.label()
     p.ports(busy, drip)
@@ -267,8 +267,8 @@ priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Total
     let h = a.h.to_u64() * step
     let p = Sprite { w, h, step, pixels: Vec.filled(w*h, 0u32) }
     p.shell()
-    p.liquid(s, t)
-    p.details(t.active > 0 && !s.no_anim, s.drip_phase)
+    let goal = p.liquid(s, t)
+    p.details(t.active > 0 && !s.no_anim, s.drip_phase, goal)
     p.blit(a, mut g, mono)
 }
 

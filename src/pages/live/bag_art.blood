@@ -120,7 +120,7 @@ pub fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.pr
     let bh = std.num.max(1u64, std.num.min(a.h.to_u64(),
         (bw * px_cw * 114 + px_ch * 110 - 1) / (px_ch * 110)))
     let bx = a.x + ((a.w.to_u64() - bw) / 2).to_u16()
-    let by = a.y + ((a.h.to_u64() - bh) / 2).to_u16()
+    let by = a.y + (a.h.to_u64() - bh).to_u16()
     let box_w = bw * px_cw
     let box_h = bh * px_ch
     while (box_w > 800 || box_h > 840) && box_w / 2 >= 220 && box_h / 2 >= 228 {
@@ -178,7 +178,7 @@ pub fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
     let vs = std.num.max(1u64, std.num.min(key.box_w / 110, key.box_h / 114))
     let iv = vs.to_i64()
     let ox = (key.box_w - 110 * vs).to_i64() / 2
-    let oy = (key.box_h - 114 * vs).to_i64() / 2
+    let oy = ((key.box_h - 114 * vs) * 3 / 4).to_i64()
     let c = bloodbank.shared.ui.RgbaCanvas.new(key.box_w, key.box_h)
 
     // 1. Top rail, hanger collar, and hanger hook.
@@ -266,29 +266,29 @@ pub fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
         }
     }
 
-    // 6. Dashed goal line when actively draining (stays visible under --no-anim).
-    if key.active && key.show_contents {
-        let gx = 28i64
-        while gx < 100 {
-            let gw = std.num.min(3i64, 100 - gx)
-            brect(mut c, ox, oy, iv, gx, key.goal_y.to_i64(), gw, 1, 0xff96a3)
-            gx += 5
-        }
-    }
-
-    // 7. Glass reflections.
+    // 6. Glass reflections.
     brect(mut c, ox, oy, iv, 37, 26, 2, 44, 0xedfbff)
     brect(mut c, ox, oy, iv, 41, 28, 2, 28, 0xffaeb6)
     brect(mut c, ox, oy, iv, 41, 59, 2, 5, 0xff889c)
     brect(mut c, ox, oy, iv, 90, 26, 1, 48, 0xf9abb3)
 
-    // 8. Twelve inner measurement ticks.
+    // 7. Twelve inner measurement ticks.
     for i in 0i64..12 {
         let ty = 29 + i * 4
         if i % 2 == 0 {
             brect(mut c, ox, oy, iv, 81, ty, 6, 1, 0xfcdce3)
         } else {
             brect(mut c, ox, oy, iv, 84, ty, 3, 1, 0xfcdce3)
+        }
+    }
+
+    // 8. Dashed goal line when actively draining (stays visible under --no-anim).
+    if key.active && key.show_contents {
+        let gx = 28i64
+        while gx < 100 {
+            let gw = std.num.min(3i64, 100 - gx)
+            brect(mut c, ox, oy, iv, gx, key.goal_y.to_i64(), gw, 1, 0xff8795)
+            gx += 6
         }
     }
 

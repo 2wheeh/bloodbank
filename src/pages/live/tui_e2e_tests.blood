@@ -32,11 +32,17 @@ test "live screen keeps one cursor column, routes scope before focus and filters
         assert a.row(rows.to_u64()-5).contains("1 active") && a.row(rows.to_u64()-5).contains("3.1 GB/s")
         let rule_y = rows.to_u64()-4-l.foot_h.to_u64()
         for col in [x, x+l.width.to_u64()+2] {
-            assert terminal.cell_text(a.rt.grid, col, rule_y) == "┄"
+            assert terminal.cell_text(a.rt.grid, col, rule_y) == "─"
+            assert terminal.cell_text(a.rt.grid, col+1, rule_y) == " "
             assert terminal.cell_text(a.rt.grid, col-1, rule_y) == " "
         }
         assert !a.contains("LIVE") && a.contains("[All]")
-        assert a.row(3).contains(if cols == 80 { "COLLECTION - 71.2 GB ─┐" } else { "-- 71.2 GB ─┐" })
+        assert a.row(3).contains(if cols == 80 { "COLLECTION ┄ 71.2 GB ─┐" } else { "┄┄ 71.2 GB ─┐" })
+        let stat_y = rows.to_u64()-5
+        if cols >= 112 {
+            assert terminal.cell_text(a.rt.grid, x + l.inner(l.width).to_u64() - 1, stat_y) == " "
+            assert terminal.cell_text(a.rt.grid, x + l.inner(l.width).to_u64() - 2, stat_y) == "d"
+        }
         assert terminal.cell_style(a.rt.grid, x-1, first+2).bg == terminal.hex_color(0x0d151e)
         assert terminal.cell_style(a.rt.grid, x, first+2).bg == terminal.hex_color(0x16383d)
         assert a.contains("+56.2 GB") && a.contains(">>>") && a.row(first).contains("done")
@@ -180,7 +186,7 @@ test "narrow ASCII frames preserve safety badges and sanitize paths and pasted s
     s.items[0].bytes = std.u64.MAX
     s.disk.total = 0
     frame(mut a, mut s)
-    assert a.contains("bill\\nend\\e[2J [dirty]") && a.row(3).contains("COLLECTION - 18.4 EB -+")
+    assert a.contains("bill\\nend\\e[2J [dirty]") && a.row(3).contains("COLLECTION > 18.4 EB -+")
     s.items[4].name = std.text.repeat("bill", 30)
     s.capacity = 0
     a.resize(42, 14)
@@ -221,12 +227,12 @@ test "live deletion frames follow worker totals, including partial failures and 
         s.apply_progress(1, 500_000_000)
         frame(mut a, mut s)
         assert a.contains("+1.5 GB") && s.totals().requested == 5_000_000_000
-        if cols >= 80 { assert !sprite(a).trim().is_empty() && a.contains("-- 5.0 GB") }
+        if cols >= 80 { assert !sprite(a).trim().is_empty() && a.contains("┄ 5.0 GB") }
         s.apply(.Failed { id: 1, code: "EACCES", message: "Permission denied", cleared_bytes: 600_000_000 })
         frame(mut a, mut s)
         assert s.totals().requested == 3_600_000_000 && s.totals().failed == 1
         assert a.contains("1 failed")
-        if cols >= 80 { assert a.contains("err") && a.contains("-- 3.6 GB") }
+        if cols >= 80 { assert a.contains("err") && a.contains("┄ 3.6 GB") }
         input(mut a, mut s, b"/target\r")
         assert a.contains("/target")
         s.apply_done(0, 3_000_000_000)
@@ -714,6 +720,7 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
 }
 
 test "large-screen ECG and emergency stop scale cleanly and compact scans avoid overlap" {
+    assert layout(112, 29, false).count <= layout(112, 30, false).count
     let l180 = layout(180, 50, false)
     assert scan_trace_size(l180) == (68u16, 10u16)
     let sg180 = stop_geom_for(l180, false)
