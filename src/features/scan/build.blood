@@ -137,12 +137,10 @@ fn Scanner.run_seeds(mut s: Scanner, plan: Plan, move seeds: Vec<ScanTask>) need
         seen: std.mem.replace(mut s.seen, Set.new()),
         seen_commons: std.mem.replace(mut s.seen_commons, Set.new()),
     }
-    let cache_in = std.mem.replace(mut s.cache, bloodbank.shared.sys.GitCache {})
-    let (done_state, done_cache) = run_wave(move seeds, plan, ctx, move init, move cache_in)
+    let done_state = run_wave(move seeds, plan, ctx, move init)
     let PoolState { seen, seen_commons, commons, outputs, trees, incomplete, .. } = move done_state
     s.seen = move seen
     s.seen_commons = move seen_commons
-    s.cache = move done_cache
     if incomplete { s.incomplete = true }
     for (common, dev) in commons { s.commons.push((common.clone(), dev)) }
     let standalone = Vec.new<u64>()
