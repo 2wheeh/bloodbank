@@ -37,6 +37,7 @@ priv fn key_msg(s: bloodbank.features.prune.State, code: u32, repeat: bool,
         's' => .Some(.Sort),
         'a' => .Some(.Age),
         '/' => .Some(.Search),
+        'r' => if s.can_rescan() { .Some(.Rescan) } else { .None },
         _ => .None,
     }
 }
@@ -56,15 +57,22 @@ pub fn route(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank
         if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) || code == 3 { return true }
         if mods != 0 && mods != terminal.MOD_SHIFT { return false }
         if code == 'q' && (small || !s.editing) { return true }
-        if s.scanning { return false }
-        if small && code != terminal.KEY_ESCAPE { return false }
-        if code == terminal.KEY_TAB {
+        if s.scanning {
+            if !small && kind != terminal.KEY_REPEAT && code == terminal.KEY_ENTER && s.stop_ready() {
+                msg = .Some(.StopScan)
+            } else { return false }
+        } else if small && code != terminal.KEY_ESCAPE { return false }
+        else if code == terminal.KEY_TAB {
             if kind != terminal.KEY_REPEAT { msg = .Some(.Scope(mods == terminal.MOD_SHIFT)) }
         } else {
             msg = key_msg(s, code, kind == terminal.KEY_REPEAT, l)
         }
-    } else if s.scanning && ev is .Mouse | .Paste {
-        return false
+    } else if s.scanning {
+        if ev is .Mouse { kind, button, col, row, .. } {
+            if !small && !rt.layout_dirty && kind == terminal.MOUSE_PRESS && button == 0 && s.stop_ready() && stop_hit(l, col, row) {
+                msg = .Some(.StopScan)
+            } else { return false }
+        } else { return false }
     } else if ev is .Paste(span) {
         if s.editing && !small {
             let raw = std.text.from_utf8_slice(rt.rx.view_span(span)) catch { std.Malformed { .. } => return false }
@@ -99,6 +107,6 @@ pub fn render(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodban
     let t = s.totals()
     let _ = rt.render_with_canvas(now,
         { mut v => draw(s, t, l, mut v) },
-        { d, laid, mut g => after_paint(s, t, mono, d, laid, mut g) },
+        { d, laid, mut g => after_paint(s, t, l, mono, d, laid, mut g) },
     )
 }

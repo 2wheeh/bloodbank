@@ -372,3 +372,132 @@ test "ASCII path rows and wrapping keep literal backslashes and escape tokens di
     assert a.row(19).contains("~/$prefix") && a.row(20).contains("\\u{00e9}$suffix")
     assert fit(single_line("abé0123456789éyz", true), 13, true) == "ab...yz"
 }
+
+test "emergency stop overlay renders across glyph modes and sizes, guards Space, and gates rescan" {
+    let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    s.begin_scan(.Pulse, "/home/dev/code")
+    s.sync_scan(7, 2_500_000_000, 2)
+    frame(mut a, mut s)
+    assert !s.stop_visible() && !a.contains("EMERGENCY") && !a.contains("READY")
+    advance(mut a, mut s, 500)
+    assert s.stop_visible() && s.stop_ready()
+    assert a.contains("EMERGENCY") && a.contains("[Enter]") && a.contains("2.5 GB") && a.contains("READY")
+    assert a.contains("0 done") && a.contains("2 blocked")
+
+    // Verify lift, bobbing, breathing, and pressed slam frames across sizes and glyph modes.
+    for (cols, rows) in [(140u16, 40u16), (112, 32), (80, 24), (60, 18), (42, 14)] {
+        a.resize(cols, rows)
+        for glyphs in [terminal.Glyphs.Octant, .Block, .Ascii] {
+            a.rt.grid.glyphs = glyphs
+            s.stop_lift_ms = 60
+            frame(mut a, mut s)
+            s.stop_lift_ms = 300
+            frame(mut a, mut s)
+            let ov = tui.ROOT_ID.child("stop_ov").child("stop")
+            if tui.canvas_area(a.rt.view.decl, a.rt.laid, ov) is .Some(area) {
+                for y in area.y.to_u64()..area.bottom() {
+                    for x in area.x.to_u64()..area.right() {
+                        let txt = terminal.cell_text(a.rt.grid, x, y)
+                        for ch in txt.chars() {
+                            if glyphs == .Octant { continue }
+                            if glyphs == .Block { assert ch < 0x1cd00 || ch > 0x1cde5 }
+                            if glyphs == .Ascii { assert ch < 128 }
+                        }
+                    }
+                }
+            }
+            if glyphs == .Ascii { assert std.text.is_ascii(a.text()) }
+        }
+    }
+
+    // Check v4 callout palette (white size + amber READY/▾) and Block-only graphic cells.
+    a.resize(112, 32)
+    a.rt.grid.glyphs = .Octant
+    s.scan_ms = 0
+    s.stop_lift_ms = 300
+    frame(mut a, mut s)
+    let sg = stop_geom(layout(112, 32, false))
+    assert a.row((sg.y + 1).to_u64()).contains("2.5 GB")
+    assert a.row((sg.y + 2).to_u64()).contains("READY")
+    assert a.row((sg.y + 3).to_u64()).contains("▾")
+    let num_col = (sg.x + 16).to_u64()
+    assert terminal.cell_style(a.rt.grid, num_col, (sg.y + 1).to_u64()).fg == terminal.hex_color(0xfff7ec)
+    assert terminal.cell_style(a.rt.grid, num_col, (sg.y + 2).to_u64()).fg == terminal.hex_color(0xffc367)
+    assert terminal.cell_style(a.rt.grid, (sg.x + 18).to_u64(), (sg.y + 3).to_u64()).fg == terminal.hex_color(0xffc367)
+    a.rt.grid.glyphs = .Block
+    frame(mut a, mut s)
+    for y in sg.hw_y.to_u64()..(sg.hw_y + 2).to_u64() {
+        for x in (sg.x + 14).to_u64()..(sg.x + 24).to_u64() {
+            for ch in terminal.cell_text(a.rt.grid, x, y).chars() {
+                assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f)
+            }
+        }
+    }
+
+    // Space and clicking the empty top-left notch are ignored; clicking the button triggers StopScan.
+    a.rt.grid.glyphs = .Octant
+    frame(mut a, mut s)
+    assert !stop_hit(layout(112, 32, false), (sg.x + 2).to_u32(), (sg.y + 1).to_u32())
+    input(mut a, mut s, b" \t\x1b[<0;55;22M")
+    assert !s.stop_pressed && s.scope == .All
+    input(mut a, mut s, b"\x1b[<0;71;27M")
+    assert s.stop_pressed && !s.stop_requested
+    frame(mut a, mut s)
+    assert !a.contains("READY")
+    advance(mut a, mut s, 160)
+    assert s.stop_requested
+
+    // Partial footer coexists with done/blocked, differs from Incomplete, and gates [r] Rescan.
+    let entry = bloodbank.shared.EntryId { dev: 1, ino: 1, mtime_sec: 0, mtime_nsec: 0 }
+    s.loaded(.{ items: [
+        .{ root: "/a/", name: "target", kind: .Build(.CargoTarget), bytes: 3_000_000_000, age_hours: 24, entry: .Some(entry) },
+        .{ root: "/b/", name: "wt", kind: .Worktree, status: .Locked, bytes: 1_000_000_000, age_hours: 24, entry: .Some(entry) },
+        .{ root: "/c/", name: "wt2", kind: .Worktree, status: .Dirty, bytes: 2_000_000_000, age_hours: 24, entry: .Some(entry) },
+    ], partial: true })
+    frame(mut a, mut s)
+    assert a.contains("0 done") && a.contains("Partial") && a.contains("1 blocked") && a.contains("[r] Rescan")
+    assert !a.contains("Incomplete")
+    input(mut a, mut s, b"/")
+    assert !a.contains("[r] Rescan")
+    input(mut a, mut s, b"r")
+    assert !s.scanning
+    input(mut a, mut s, b"\x1b")
+    a.tick(200_000_000)
+    input(mut a, mut s, b"")
+    assert a.contains("[r] Rescan")
+    input(mut a, mut s, b"j ")
+    assert s.asking.is_some() && !a.contains("[r] Rescan")
+    input(mut a, mut s, b"\x1b")
+    a.tick(200_000_000)
+    input(mut a, mut s, b"")
+    input(mut a, mut s, b"k ")
+    assert s.totals().active == 1 && !a.contains("[r] Rescan")
+    input(mut a, mut s, b"r")
+    assert !s.scanning
+    let ch = std.sync.Channel.new<bloodbank.features.prune.DeleteCmd>(1)
+    defer std.sync.Channel.release(move ch)
+    s.dispatch(ch)
+    s.apply_done(0, 3_000_000_000)
+    frame(mut a, mut s)
+    assert s.totals().active == 0 && a.contains("1 done") && a.contains("Partial") && a.contains("[r] Rescan")
+    input(mut a, mut s, b"r")
+    assert s.scanning && s.rescan_requested && s.scan_anim == .Lens
+
+    // Mono narrow size renders cleanly without invisible ASCII.
+    let mono = tui.TestApp.new_mono<bloodbank.features.prune.Msg>(42, 14)
+    s.sync_scan(3, 500_000_000, 1)
+    s.scan_elapsed_ms = 600
+    s.stop_revealed = true
+    frame(mut mono, mut s)
+    assert mono.contains("READY") || mono.contains("RDY")
+    assert mono.contains("[Enter]")
+
+    // Incomplete + Partial coexist; complete scan omits both.
+    s.loaded(.{ items: [], partial: true, incomplete: true })
+    frame(mut a, mut s)
+    assert a.contains("Incomplete") && a.contains("Partial") && a.contains("[r] Rescan")
+    s.loaded(.{ items: [], partial: false, incomplete: false })
+    frame(mut a, mut s)
+    assert !a.contains("Partial") && !a.contains("[r] Rescan")
+}

@@ -92,6 +92,7 @@ pub struct DiskStats { free: u64, total: u64 }
 
 pub struct ScanReport {
     incomplete: bool = false,
+    partial: bool = false,
     items: Vec<Candidate> = [],
     disk: DiskStats = .{ free: 0, total: 0 },
 }

@@ -37,9 +37,9 @@ test "quitting during a scan clears OSC progress on the terminal" {
         defer std.sync.Channel.release(move events)
         let disk = std.sync.Channel.new<bloodbank.shared.DiskStats>(1)
         defer std.sync.Channel.release(move disk)
-        let stop = std.sync.Channel.new<bool>(1)
-        defer std.sync.Channel.release(move stop)
-        let mail = Mailbox { reports, commands, events, disk, stop }
+        let control = std.sync.Channel.new<ScanControl>(1)
+        defer std.sync.Channel.release(move control)
+        let mail = Mailbox { reports, commands, events, disk, control }
         let state = bloodbank.features.prune.State { items: [], jobs: [], no_anim: true }
         state.begin_scan(.Pulse, "/tmp")
         let rt = tui.Runtime.new<bloodbank.features.prune.Msg>(42, 10, .Dark, terminal.caps_from_env(), .{ title: "bloodbank" })
@@ -130,4 +130,54 @@ test "t3code embedded terminal defaults to block glyphs without affecting extern
         resolve_caps(.{})
     }
     assert ext_wezterm.glyphs == .Octant && !ext_wezterm.glyph_override
+}
+
+test "scan cancellation yields partial without stopping delete workers or blocking rescan" {
+    provide {
+        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks,
+        bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect,
+        bloodbank.shared.sys.LiveGitRemove, bloodbank.features.prune.LiveFsDrainer,
+        terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/target")?
+        std.sys.write_text("$root/Cargo.toml", "")?
+        std.sys.write_text("$root/target/artifact", "data")?
+        let entry = bloodbank.shared.sys.identity(std.os.lstat("$root/target")?)
+
+        let plan = bloodbank.features.scan.Plan { roots: [root.clone()], cwd: root.clone(), min_build_bytes: 0 }
+        plan.cancelled.store(true, .Relaxed)
+        let partial = bloodbank.features.scan.scan(plan)
+        assert partial.partial && !partial.incomplete && partial.items.is_empty()
+
+        // Workers use a dedicated shutdown flag so scan cancellation leaves active pruning alive.
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let waker = wake.waker()
+        let commands = std.sync.Channel.new<bloodbank.features.prune.DeleteCmd>(1)
+        defer std.sync.Channel.release(move commands)
+        let events = std.sync.Channel.new<bloodbank.features.prune.WorkerEvent>(1)
+        defer std.sync.Channel.release(move events)
+        let shutdown = std.sync.Atomic.new(false)
+        let cmd = bloodbank.features.prune.DeleteCmd {
+            id: 0, path: "$root/target", entry, worktree: false, in_repo: false, bytes: 0,
+        }
+        assert commands.try_send(move cmd).is_ok()
+        commands.close()
+        scope {
+            let pool = fork { bloodbank.features.prune.workers(commands, events, shutdown, waker) }
+            std.tasks.Task.join_ok(move pool)
+        }
+        let .Ok(ev) = events.try_recv() else { assert false; return }
+        assert ev is .Done { id: 0, .. } && !std.sys.Fs.exists("$root/target")?
+
+        // Resetting scan cancellation allows a clean rescan.
+        std.sys.Fs.make_dir_all("$root/target")?
+        std.sys.write_text("$root/target/fresh", "ok")?
+        plan.cancelled.store(false, .Relaxed)
+        let full = bloodbank.features.scan.scan(plan)
+        assert !full.partial && !full.incomplete && full.items.len() == 1
+    }
 }

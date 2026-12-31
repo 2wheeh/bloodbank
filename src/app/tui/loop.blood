@@ -1,5 +1,6 @@
 namespace bloodbank.app
 
+priv const STOP_FRAME_NS: u64 = 32_000_000
 priv const FRAME_NS: u64 = 65_000_000
 priv const COUNTER_NS: u64 = 200_000_000
 
@@ -9,24 +10,36 @@ priv fn pick_scan_anim() -> bloodbank.shared.ScanAnim needs { std.sys.Random } {
 }
 
 @derive(Copy)
+priv enum ScanControl { Rescan }
+
+@derive(Copy)
 priv struct Mailbox {
     reports: view std.sync.Channel<bloodbank.shared.ScanReport>,
     commands: view std.sync.Channel<bloodbank.features.prune.DeleteCmd>,
     events: view std.sync.Channel<bloodbank.features.prune.WorkerEvent>,
     disk: view std.sync.Channel<bloodbank.shared.DiskStats>,
-    stop: view std.sync.Channel<bool>,
+    control: view std.sync.Channel<ScanControl>,
 }
 
 priv fn discover(plan: bloodbank.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
     std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace, terminal.TermWakeSys,
 } {
-    let disk = bloodbank.shared.sys.DiskSpace.stats(plan.roots[0])
-    if mail.disk.try_send(disk).is_ok() { let _ = waker.wake() }
-    let report = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan, .Some(disk)) }
-    if mail.reports.try_send(move report).is_ok() { let _ = waker.wake() }
-    while mail.stop.recv_timeout(1_000_000_000) is .Err(.Timeout) {
-        let sample = bloodbank.shared.sys.DiskSpace.stats(plan.roots[0])
-        if sample.total > 0 && mail.disk.try_send(sample).is_ok() { let _ = waker.wake() }
+    loop {
+        let disk = bloodbank.shared.sys.DiskSpace.stats(plan.roots[0])
+        if mail.disk.try_send(disk).is_ok() { let _ = waker.wake() }
+        let report = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan, .Some(disk)) }
+        if mail.reports.send(move report).is_err() { return }
+        let _ = waker.wake()
+        loop {
+            match mail.control.recv_timeout(1_000_000_000) {
+                .Ok(.Rescan) => break,
+                .Err(.Timeout) => {
+                    let sample = bloodbank.shared.sys.DiskSpace.stats(plan.roots[0])
+                    if sample.total > 0 && mail.disk.try_send(sample).is_ok() { let _ = waker.wake() }
+                },
+                .Err(.Closed) => return,
+            }
+        }
     }
 }
 
@@ -97,9 +110,9 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
     defer std.sync.Channel.release(move events)
     let disk = std.sync.Channel.new<bloodbank.shared.DiskStats>(1)
     defer std.sync.Channel.release(move disk)
-    let stop = std.sync.Channel.new<bool>(1)
-    defer std.sync.Channel.release(move stop)
-    let mail = Mailbox { reports, commands, events, disk, stop }
+    let control = std.sync.Channel.new<ScanControl>(1)
+    defer std.sync.Channel.release(move control)
+    let mail = Mailbox { reports, commands, events, disk, control }
     let cfg = tui.RunConfig { title: "bloodbank" }
     let caps = resolve_caps(options)
     let host = tui.open_host(cfg)
@@ -140,16 +153,19 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pru
     state.disk = .{ free: 0, total: 0 }
     state.begin_scan(pick_scan_anim(), request.roots[0])
     let waker = wake.waker()
+    let shutdown = std.sync.Atomic.new(false)
     scope {
         let scanner = fork { discover(request, mail, waker) }
         let pool = fork {
-            bloodbank.features.prune.workers(mail.commands, mail.events, request.cancelled, waker)
+            bloodbank.features.prune.workers(mail.commands, mail.events, shutdown, waker)
         }
         let result = drive(mut host, mut rt, mut state, wake, mail, request)
         request.cancelled.store(true, .Relaxed)
+        shutdown.store(true, .Relaxed)
+        mail.reports.close()
         mail.commands.close()
         mail.events.close()
-        mail.stop.close()
+        mail.control.close()
         std.tasks.Task.join_ok(move pool)
         std.tasks.Task.join_ok(move scanner)
         result
@@ -165,16 +181,30 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
     let events = Vec.with_capacity<terminal.Event>(64)
     let last = host.now()
     let last_progress: terminal.ProgressState = .Hidden
+    let scan_cancelled_sent = false
     while host.is_tty() {
-        if state.scanning && mail.reports.try_recv() is .Ok(report) {
+        if state.rescan_requested {
+            state.rescan_requested = false
+            scan_cancelled_sent = false
+            request.found.store(0, .Relaxed)
+            request.found_bytes.store(0, .Relaxed)
+            request.found_blocked.store(0, .Relaxed)
+            request.cancelled.store(false, .Release)
+            let _ = mail.control.try_send(.Rescan)
+        }
+        if state.scanning && state.stop_requested && !scan_cancelled_sent {
+            request.cancelled.store(true, .Release)
+            scan_cancelled_sent = true
+        }
+        if state.scanning && (!state.stop_pressed || state.stop_requested) && mail.reports.try_recv() is .Ok(report) {
             state.loaded(move report)
+            scan_cancelled_sent = false
             rt.mark_dirty()
         } else if state.scanning {
             let found = request.found.load(.Relaxed)
             let bytes = request.found_bytes.load(.Relaxed)
-            if found != state.scan_found || bytes != state.scan_bytes {
-                state.scan_found = found
-                state.scan_bytes = bytes
+            let blocked = request.found_blocked.load(.Relaxed)
+            if state.sync_scan(found, bytes, blocked) {
                 rt.mark_dirty()
             }
         }
@@ -204,7 +234,8 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             if !rt.flush(mut host) { return 2 }
         }
         let counters_only = state.scanning && state.no_anim
-        let next = if counters_only { last.saturating_add(COUNTER_NS) }
+        let next = if state.stop_animating() { last.saturating_add(STOP_FRAME_NS) }
+            else if counters_only { last.saturating_add(COUNTER_NS) }
             else if state.scanning || state.totals().active > 0 { last.saturating_add(FRAME_NS) }
             else { 0u64 }
         let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now().saturating_add(1_000_000) } else { next })
@@ -219,8 +250,9 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
         if next != 0 && (now >= next || !events.is_empty()) {
             let ms = now.saturating_sub(last) / 1_000_000
             if ms > 0 {
-                if !counters_only {
-                    state.update(.Tick(ms))
+                let was_visible = state.stop_visible()
+                state.update(.Tick(ms))
+                if !counters_only || state.stop_visible() != was_visible || state.stop_requested {
                     progressed = true
                 }
                 last = last.saturating_add(ms.saturating_mul(1_000_000))

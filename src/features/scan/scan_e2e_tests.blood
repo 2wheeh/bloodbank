@@ -128,3 +128,49 @@ test "ignored container probe stops after two levels while finding shallow point
         assert report.items[0].name == "shallow" && report.items[0].status == .Orphan
     }
 }
+
+test "progressive build batches grow 8 to 64 and mid-scan cancel keeps measured items as partial" {
+    assert next_batch_limit(8) == 16 && next_batch_limit(16) == 32
+    assert next_batch_limit(32) == 64 && next_batch_limit(64) == 64
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        for i in 0u64..10 {
+            let dir = "$root/p$i"
+            std.sys.Fs.make_dir_all("$dir/target")?
+            std.sys.write_text("$dir/Cargo.toml", "")?
+            std.sys.write_text("$dir/target/bin", std.text.repeat("x", (i + 1) * 512))?
+        }
+        let plan = Plan { roots: [root.clone()], min_build_bytes: 0, cwd: root.clone() }
+        let s = Scanner {
+            rules: bloodbank.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
+            gitignore: walk.Ignore.empty(), collect_repos: false,
+        }
+        assert s.batch_limit == 8
+        let st = std.os.lstat(root)?
+        let dev = std.sys.stat_dev(st)
+        for i in 0u64..8 {
+            let dir = "$root/p$i"
+            let fd = std.os.DirFd.open_dir_nofollow(dir)?
+            defer std.os.DirFd.close_quiet(move fd)
+            assert s.visit(plan, mut fd, dir, "", dev, false) is .Done(_)
+        }
+        assert s.items.len() == 8 && s.batch_limit == 16
+        assert plan.found.load(.Relaxed) == 8 && !s.incomplete
+        plan.cancelled.store(true, .Relaxed)
+        let rest = "$root/p8"
+        let rfd = std.os.DirFd.open_dir_nofollow(rest)?
+        defer std.os.DirFd.close_quiet(move rfd)
+        assert s.visit(plan, mut rfd, rest, "", dev, false) is .Cancelled
+        s.flush(plan)
+        let ordered = s.ordered()
+        assert ordered.len() == 8 && !s.incomplete && plan.cancelled.load(.Relaxed)
+        let total = 0u64
+        for i in 0..ordered.len() {
+            total += ordered[i].bytes
+            if i > 0 { assert ordered[i - 1].bytes >= ordered[i].bytes }
+        }
+        assert plan.found_bytes.load(.Relaxed) == total
+    }
+}

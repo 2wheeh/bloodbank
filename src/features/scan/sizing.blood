@@ -9,7 +9,7 @@ struct Output {
     candidate: Option<bloodbank.shared.Candidate> = .None,
 }
 
-enum ResultSize { Sized(bloodbank.shared.sys.Measurement), Protected, Failed }
+enum ResultSize { Sized(bloodbank.shared.sys.Measurement), Protected, Cancelled, Failed }
 
 fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child: bloodbank.shared.sys.Child,
                  rule: Option<u64>, repo: bool, age: u64, base_depth: u64) -> bool needs { std.os.Libc, bloodbank.shared.sys.GitInspect } {
@@ -48,8 +48,10 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
 priv fn size_output(job: Output, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> ResultSize
                     needs { std.os.Libc, walk.DarwinBulkSys } {
     let size = bloodbank.shared.sys.measure(job.path, job.entry, ignored, cancel, job.base_depth) catch {
-        bloodbank.shared.sys.Stop.Protected | bloodbank.shared.sys.Stop.Cancelled => return .Protected,
-        std.os.Errno { .. } | std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => return .Failed,
+        bloodbank.shared.sys.Stop.Cancelled => return .Cancelled,
+        bloodbank.shared.sys.Stop.Protected => return .Protected,
+        std.os.Errno { code } => return if code == std.os.ECANCELED && cancel.load(.Relaxed) { .Cancelled } else { .Failed },
+        std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => return .Failed,
     }
     .Sized(move size)
 }
@@ -90,7 +92,7 @@ fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { st
 }
 
 fn Scanner.flush(mut s: Scanner, plan: Plan) needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
-    if s.jobs.is_empty() { return }
+    if s.jobs.is_empty() || plan.cancelled.load(.Relaxed) { s.jobs.clear(); return }
     let results = s.sizes(plan)
     s.publish(plan, results)
 }

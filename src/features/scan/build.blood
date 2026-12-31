@@ -10,6 +10,7 @@ pub struct Plan {
     min_build_bytes: u64 = 1_000_000,
     found: std.sync.Atomic<u64> = std.sync.Atomic.new(0),
     found_bytes: std.sync.Atomic<u64> = std.sync.Atomic.new(0),
+    found_blocked: std.sync.Atomic<u64> = std.sync.Atomic.new(0),
     cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false),
     older_hours: u64 = 0,
 }
@@ -49,6 +50,7 @@ struct Scanner {
     excluded_parents: Set<std.sys.FileId> = Set.new(),
     ignored: Set<std.sys.FileId> = Set.new(),
     incomplete: bool = false,
+    batch_limit: u64 = 8,
     items: Vec<bloodbank.shared.Candidate> = [],
     gitignore: walk.Ignore,
     cache: bloodbank.shared.sys.GitCache = .{},
@@ -119,25 +121,31 @@ priv fn covered(ancestors: [std.sys.FileId], dev: u64, walked: Set<std.sys.FileI
 @derive(Copy)
 priv enum WalkMode { Source, Search(u64), Checkout }
 
-priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, rel: str,
-                      dev: u64, in_git: bool, mode: WalkMode = .Source, depth: u64 = 0) -> Option<i64>
+@derive(Copy)
+enum Visit { Done(i64), Failed, Cancelled }
+
+fn next_batch_limit(current: u64) -> u64 { std.num.min(64u64, current.saturating_mul(2)) }
+
+fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, rel: str,
+                      dev: u64, in_git: bool, mode: WalkMode = .Source, depth: u64 = 0) -> Visit
                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
-    let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-    if !bloodbank.shared.sys.resident(opened, dev) { return .None }
+    let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return .Failed }
+    if !bloodbank.shared.sys.resident(opened, dev) { return .Failed }
     if !rel.is_empty() {
-        let mounted = bloodbank.shared.sys.mount_root(dir) catch { std.os.Errno { .. } => return .None }
-        if mounted { return .None }
+        let mounted = bloodbank.shared.sys.mount_root(dir) catch { std.os.Errno { .. } => return .Failed }
+        if mounted { return .Failed }
     }
     let linked = false
     if mode is .Search(level) {
         linked = try {
             std.sys.stat_meta(dir.fstatat(".git", std.os.AT_SYMLINK_NOFOLLOW)?).kind == .File
-        } catch { std.os.Errno { code } if code == std.os.ENOENT => false, std.os.Errno { .. } => return .None }
-        if !linked && level >= 2 { return .Some(std.i64.MIN) }
+        } catch { std.os.Errno { code } if code == std.os.ENOENT => false, std.os.Errno { .. } => return .Failed }
+        if !linked && level >= 2 { return .Done(std.i64.MIN) }
     }
     let listing: bloodbank.shared.sys.Listing = if mode is .Search(_) && !linked { .Search } else { .Source }
     let entries = bloodbank.shared.sys.listing(dir, dev, mut s.scratch, plan.cancelled, listing) catch {
-        std.os.Errno { .. } | std.Malformed { .. } => return .None,
+        std.os.Errno { code } => return if code == std.os.ECANCELED && plan.cancelled.load(.Relaxed) { .Cancelled } else { .Failed },
+        std.Malformed { .. } => return .Failed,
     }
     if mode is .Source {
         for child in entries {
@@ -171,7 +179,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     let dirs = Vec.new<u64>()
     if s.in_tree && (entries.is_empty() || tree_depth >= 127) { s.tree.fallback = true }
     for i in 0..entries.len() {
-        if plan.cancelled.load(.Relaxed) { return .None }
+        if plan.cancelled.load(.Relaxed) { return .Cancelled }
         let child = entries[i]
         let entry = child.name
         let marker = std.text.eq_ignore_ascii_case(entry, ".git")
@@ -205,7 +213,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
                 files.insert(entry.clone(), child.mtime)
                 if entry == ".gitignore" {
                     let data: Option<std.bytes.Bytes> = try bloodbank.shared.sys.read_ignore(dir)
-                    let .Some(raw) = move data else { return .None }
+                    let .Some(raw) = move data else { return .Failed }
                     if s.in_tree && bloodbank.shared.sys.has_negation(raw.view_of()) { s.tree.negation = true }
                     s.gitignore.add_bytes_tiered(rel, .UnderRoot, raw.view_of(), .Gitignore)
                 }
@@ -220,7 +228,10 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     }
     let outputs = Vec.new<(u64, Option<u64>)>()
     for index in dirs {
-        if plan.cancelled.load(.Relaxed) { return .None }
+        if plan.cancelled.load(.Relaxed) {
+            if !complete { s.incomplete = true }
+            return .Cancelled
+        }
         let child = entries[index]
         let name = child.name
         let prune = name == ".swiftpm" || std.text.eq_ignore_ascii_case(name, ".git")
@@ -242,31 +253,53 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         }
         let fd = dir.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => { complete = false; continue } }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move fd))
-        let actual = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-        if bloodbank.shared.sys.file_id(actual) != child.id { return .None }
+        let actual = dir.borrow().fstat() catch {
+            std.os.Errno { .. } => { if !complete { s.incomplete = true }; return .Failed },
+        }
+        if bloodbank.shared.sys.file_id(actual) != child.id {
+            if !complete { s.incomplete = true }
+            return .Failed
+        }
         if s.in_tree { s.tree.add(child) }
         let child_path = std.path.join(path, name)
         let next: WalkMode = if next_mode is .Search(level) { .Search(level+1) }
             else if hidden { .Search(0) } else { next_mode }
         let result = s.visit(plan, mut dir, child_path, sub, dev, repo, next, tree_depth+1)
-        let up = dir.open_dir_at_nofollow("..") catch { std.os.Errno { .. } => return .None }
+        let up = dir.open_dir_at_nofollow("..") catch {
+            std.os.Errno { .. } => { if !complete { s.incomplete = true }; return .Failed },
+        }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
-        let recovered = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-        if bloodbank.shared.sys.file_id(recovered) != bloodbank.shared.sys.file_id(opened) { return .None }
-        let .Some(stamp) = result else { complete = false; continue }
-        if !hidden { newest = std.num.max(newest, stamp) }
+        let recovered = dir.borrow().fstat() catch {
+            std.os.Errno { .. } => { if !complete { s.incomplete = true }; return .Failed },
+        }
+        if bloodbank.shared.sys.file_id(recovered) != bloodbank.shared.sys.file_id(opened) {
+            if !complete { s.incomplete = true }
+            return .Failed
+        }
+        match result {
+            .Done(stamp) => if !hidden { newest = std.num.max(newest, stamp) },
+            .Failed => { complete = false; continue },
+            .Cancelled => {
+                if !complete { s.incomplete = true }
+                return .Cancelled
+            },
+        }
     }
-    if !complete { return .None }
+    if !complete { return .Failed }
     let age = if newest == std.i64.MIN || newest >= s.now { 0u64 } else { s.now.saturating_sub(newest).to_u64() / 3600 }
     for (index, anchor) in outputs {
-        if plan.cancelled.load(.Relaxed) || !s.queue(plan, dir, path, entries[index], anchor, repo, age, tree_depth+1) { return .None }
+        if plan.cancelled.load(.Relaxed) { return .Cancelled }
+        if !s.queue(plan, dir, path, entries[index], anchor, repo, age, tree_depth+1) { return .Failed }
     }
     if s.in_tree {
-        let final_st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-        if !bloodbank.shared.sys.matches_entry(final_st, bloodbank.shared.sys.identity(opened), true) { return .None }
+        let final_st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .Failed }
+        if !bloodbank.shared.sys.matches_entry(final_st, bloodbank.shared.sys.identity(opened), true) { return .Failed }
         if checkout { s.finish_tree(plan, path, opened, age) }
-    } else if s.jobs.len() >= 64 { s.flush(plan) }
-    .Some(newest)
+    } else if s.jobs.len() >= s.batch_limit {
+        s.flush(plan)
+        s.batch_limit = next_batch_limit(s.batch_limit)
+    }
+    if plan.cancelled.load(.Relaxed) { .Cancelled } else { .Done(newest) }
 }
 
 // A deleted checkout can leave its registration behind. Only missing
@@ -304,7 +337,10 @@ priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev
     if std.sys.stat_meta(marker).kind != .File { fail bloodbank.shared.sys.Unsafe {} }
     let owner = bloodbank.shared.sys.registered_common(path)?
     if owner != common && bloodbank.shared.sys.file_id(std.os.lstat(owner)?) != bloodbank.shared.sys.file_id(std.os.lstat(common)?) { return }
-    if s.visit(plan, mut fd, path, "", dev, true).is_none() { s.incomplete = true }
+    match s.visit(plan, mut fd, path, "", dev, true) {
+        .Done(_) | .Cancelled => (),
+        .Failed => s.incomplete = true,
+    }
 }
 
 priv fn Scanner.follow(mut s: Scanner, plan: Plan)
@@ -317,6 +353,7 @@ priv fn Scanner.follow(mut s: Scanner, plan: Plan)
         if plan.cancelled.load(.Relaxed) { return }
         let paths = bloodbank.shared.sys.linked_worktrees(common, plan.cancelled) catch {
             std.os.Errno { .. } | std.Malformed { .. } | std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => {
+                if plan.cancelled.load(.Relaxed) { return }
                 s.incomplete = true
                 continue
             },
@@ -324,7 +361,10 @@ priv fn Scanner.follow(mut s: Scanner, plan: Plan)
         for path in paths {
             if plan.cancelled.load(.Relaxed) { return }
             s.external(plan, common, path, dev) catch {
-                std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | bloodbank.shared.sys.Unsafe {} => s.incomplete = true,
+                std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | bloodbank.shared.sys.Unsafe {} => {
+                    if plan.cancelled.load(.Relaxed) { return }
+                    s.incomplete = true
+                },
             }
         }
     }
@@ -335,6 +375,7 @@ pub fn scan(plan: Plan, initial_disk: Option<bloodbank.shared.DiskStats> = .None
 } {
     plan.found.store(0, .Relaxed)
     plan.found_bytes.store(0, .Relaxed)
+    plan.found_blocked.store(0, .Relaxed)
     let disk = initial_disk ?? bloodbank.shared.sys.DiskSpace.stats(plan.roots.get_cloned(0) ?? plan.cwd.clone())
     let s = Scanner {
         rules: bloodbank.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
@@ -368,10 +409,19 @@ pub fn scan(plan: Plan, initial_disk: Option<bloodbank.shared.DiskStats> = .None
             let fd = std.os.DirFd.open_dir_nofollow(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             defer std.os.DirFd.close_quiet(move fd)
             let opened = fd.borrow().fstat() catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
-            if bloodbank.shared.sys.file_id(opened) != bloodbank.shared.sys.file_id(st) || s.visit(plan, mut fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
+            if bloodbank.shared.sys.file_id(opened) != bloodbank.shared.sys.file_id(st) {
+                s.incomplete = true
+            } else {
+                match s.visit(plan, mut fd, root, "", dev, in_repo(root)) {
+                    .Done(_) => (),
+                    .Failed => s.incomplete = true,
+                    .Cancelled => break,
+                }
+            }
         }
-        if s.collect_repos { s.follow(plan) }
+        if s.collect_repos && !plan.cancelled.load(.Relaxed) { s.follow(plan) }
     }
     s.flush(plan)
-    bloodbank.shared.ScanReport { disk, items: s.ordered(), incomplete: s.incomplete || plan.cancelled.load(.Relaxed) }
+    let stopped = plan.cancelled.load(.Relaxed)
+    bloodbank.shared.ScanReport { disk, items: s.ordered(), incomplete: s.incomplete, partial: stopped }
 }

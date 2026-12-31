@@ -173,7 +173,7 @@ priv fn Sprite.ports(mut p: Sprite, busy: bool, drip: f64) {
     }
 }
 
-priv fn distance(a: u32, b: u32) -> u32 {
+fn distance(a: u32, b: u32) -> u32 {
     let r = (a >> 16).to_i32() - (b >> 16).to_i32()
     let g = ((a >> 8) & 255).to_i32() - ((b >> 8) & 255).to_i32()
     let blue = (a & 255).to_i32() - (b & 255).to_i32()
@@ -182,7 +182,7 @@ priv fn distance(a: u32, b: u32) -> u32 {
 
 // One terminal cell can only have two colors. Pick the source pair with
 // least squared RGB error, keeping the common one- and two-ink cases exact.
-priv fn quantize(dots: [u32; 8]) -> (u8, u32, u32) {
+fn quantize(dots: [u32; 8]) -> (u8, u32, u32) {
     let colors: [u32; 8] = [0; 8]
     let n = 0u64
     let mask = 0u8

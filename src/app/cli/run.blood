@@ -50,7 +50,7 @@ priv fn preview(o: Options, report: bloodbank.shared.ScanReport) -> Data {
     }
     Data {
         mode: "dry-run", disk: .{ free_bytes: report.disk.free, total_bytes: report.disk.total },
-        summary: .{ candidates: items.len(), reclaimable_bytes: bytes, incomplete: report.incomplete },
+        summary: .{ candidates: items.len(), reclaimable_bytes: bytes, incomplete: report.incomplete || report.partial },
         items: move items, next: move next,
     }
 }
@@ -237,7 +237,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000) -> u8 needs 
     if !interactive {
         let report = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan) }
         if o.yes {
-            if report.incomplete { return problem(o, "incomplete_scan", "Scan incomplete. Nothing was deleted.", 1) }
+            if report.incomplete || report.partial { return problem(o, "incomplete_scan", "Scan incomplete. Nothing was deleted.", 1) }
             let result = provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
                 bloodbank.features.prune.batch(report, plan.roots[0])
             }

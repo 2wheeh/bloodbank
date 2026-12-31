@@ -92,9 +92,10 @@ priv fn top(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Total
     }
 }
 
-priv fn rule(l: Layout, width: u16, mut v: tui.View<bloodbank.features.prune.Msg>) {
+priv fn rule(l: Layout, width: u16, mut v: tui.View<bloodbank.features.prune.Msg>, reserve: u64 = 0) {
     let dash = if l.ascii { "-" } else { "┄" }
-    v.text(std.text.repeat(dash, l.inner(width).to_u64()), foreground: bloodbank.shared.ui.LINE, height: .Fixed(1))
+    let cols = l.inner(width).to_u64().saturating_sub(reserve)
+    v.text(std.text.repeat(dash, cols), foreground: bloodbank.shared.ui.LINE, height: .Fixed(1))
 }
 
 priv fn columns(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
@@ -179,11 +180,97 @@ priv fn source(s: bloodbank.features.prune.State, l: Layout, index: u64, mut v: 
 }
 
 priv fn footer(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
-    rule(l, l.width, mut v)
+    let sg = stop_geom(l)
+    let reserve = if s.scanning && s.stop_visible() { sg.footer_reserve } else { 0u8 }
+    let rule_reserve = if s.scanning && s.stop_visible() && sg.tier != .Pill { reserve.to_u64() } else { 0u64 }
+    rule(l, l.width, mut v, rule_reserve)
     let inner = l.inner(l.width).to_u64()
     if disclosure(s, l) is .Some(path) {
         v.row(width: .Fill, height: .Fixed(l.foot_h), align: .Center) { mut v =>
             path.reveal(s.path_scroll, l, mut v)
+        }
+        return
+    }
+    if s.scanning {
+        let room = inner.saturating_sub(reserve.to_u64())
+        v.row(width: .Fill, height: .Fixed(l.foot_h), padding: .{ right: reserve }, gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
+            let done = "0 done"
+            let blocked = "${s.scan_blocked} blocked"
+            if room >= done.len() + blocked.len() + 1 {
+                v.text(done, foreground: bloodbank.shared.ui.CYAN)
+                v.text(blocked, foreground: bloodbank.shared.ui.QUIET)
+            } else {
+                v.text(fit("$done ${s.scan_blocked}b", room, l.ascii), foreground: bloodbank.shared.ui.CYAN)
+            }
+        }
+        return
+    }
+    if s.partial && !s.editing {
+        let sep = if l.ascii { " / " } else { " · " }
+        let done = if s.incomplete { "Incomplete" } else { "${t.done} done" }
+        let partial_lbl = "Partial"
+        let age = if s.older_hours > 0 { "${bloodbank.shared.age(s.older_hours)}+" } else { "" }
+        let blocked = 0u64
+        for id in s.visible {
+            if s.items[id].tier() == .Blocked { blocked += 1 }
+        }
+        let blocked_lbl = "$blocked blocked"
+        let rescan = s.can_rescan()
+        let rescan_w = if rescan { 10u64 } else { 0u64 }
+        let has_extra = !age.is_empty() || t.failed > 0 || !s.query.is_empty()
+        let one_line_w = done.str_width() + sep.str_width() + partial_lbl.str_width() + sep.str_width() + blocked_lbl.str_width() + rescan_w + if rescan { 1u64 } else { 0u64 }
+        if !has_extra && one_line_w <= inner {
+            v.row(width: .Fill, height: .Fixed(l.foot_h), gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
+                v.rich { mut v =>
+                    v.span(done, foreground: bloodbank.shared.ui.CYAN)
+                    v.span(sep, foreground: bloodbank.shared.ui.QUIET)
+                    v.span(partial_lbl, foreground: bloodbank.shared.ui.PARTIAL)
+                    v.span(sep, foreground: bloodbank.shared.ui.QUIET)
+                    v.span(blocked_lbl, foreground: bloodbank.shared.ui.QUIET)
+                }
+                if rescan {
+                    v.rich { mut v =>
+                        v.span("[r]", foreground: bloodbank.shared.ui.CYAN)
+                        v.span(" Rescan", foreground: bloodbank.shared.ui.HINT)
+                    }
+                    v.on_click(.Rescan)
+                }
+            }
+        } else {
+            v.col(width: .Fill, height: .Fixed(l.foot_h), justify: .Center) { mut v =>
+                v.row(width: .Fill, height: .Fixed(1), gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
+                    v.rich { mut v =>
+                        v.span(done, foreground: bloodbank.shared.ui.CYAN)
+                        v.span(sep, foreground: bloodbank.shared.ui.QUIET)
+                        v.span(partial_lbl, foreground: bloodbank.shared.ui.PARTIAL)
+                    }
+                    if rescan {
+                        v.rich { mut v =>
+                            v.span("[r]", foreground: bloodbank.shared.ui.CYAN)
+                            v.span(" Rescan", foreground: bloodbank.shared.ui.HINT)
+                        }
+                        v.on_click(.Rescan)
+                    }
+                }
+                v.row(width: .Fill, height: .Fixed(1), gap: 1, align: .Center, justify: .SpaceBetween) { mut v =>
+                    v.text(blocked_lbl, foreground: bloodbank.shared.ui.QUIET)
+                    if !age.is_empty() {
+                        v.text(age, foreground: bloodbank.shared.ui.CYAN)
+                        v.on_click(.Age)
+                    }
+                    if t.failed > 0 && s.query.is_empty() {
+                        let room = inner.saturating_sub(2 + blocked_lbl.len() + age.len())
+                        let error = single_line("${t.failed} failed  ${s.last_error}", l.ascii)
+                        v.text_untrusted(fit(error, room, l.ascii), width: .Fill, align: .End, foreground: bloodbank.shared.ui.QUIET)
+                    } else if !s.query.is_empty() {
+                        let fixed = 1 + blocked_lbl.len() + if age.is_empty() { 0u64 } else { 1 + age.len() }
+                        let room = inner.saturating_sub(fixed)
+                        let query = single_line("/${s.query}", l.ascii)
+                        v.text_untrusted(fit(query, room, l.ascii), width: .Fill, align: .End, foreground: bloodbank.shared.ui.CYAN)
+                        v.on_click(.ClearQuery)
+                    }
+                }
+            }
         }
         return
     }
@@ -231,6 +318,7 @@ priv fn scanning(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<b
     let bytes = bloodbank.shared.size(s.scan_bytes)
     let room = width.to_u64().saturating_sub(12 + count.len() + bytes.len())
     let root = fit(single_line(shortened(s.scan_root, s.home), l.ascii), room, l.ascii)
+    let lift_pad = if l.count >= 13 { 5u16 } else if l.count >= 10 { 2u16 } else { 0u16 }
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
         if l.count >= 7 {
             v.canvas("scan", width: .Fixed(std.num.min(42u16, width)), height: .Fixed(6))
@@ -242,6 +330,7 @@ priv fn scanning(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<b
             v.span(" found$sep", foreground: bloodbank.shared.ui.QUIET)
             v.span(bytes, foreground: bloodbank.shared.ui.PAPER)
         }
+        if lift_pad > 0 { v.text("", height: .Fixed(lift_pad)) }
     }
 }
 
@@ -376,10 +465,21 @@ fn draw(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l
             }
         }
         keys(s, l, mut v)
+        if s.scanning && s.stop_visible() {
+            let sg = stop_geom(l)
+            v.overlay("stop_ov",
+                background: bloodbank.shared.ui.BG,
+                width: .Fixed(sg.w), height: .Fixed(sg.h),
+                anchor: .Absolute, offset_x: sg.x.to_i16(), offset_y: sg.y.to_i16(),
+                backdrop: false, trap_focus: false,
+            ) { mut v =>
+                v.canvas("stop", width: .Fill, height: .Fill)
+            }
+        }
     }
 }
 
-fn after_paint(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, mono: bool,
+fn after_paint(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, mono: bool,
                d: tui.engine.Decl, laid: tui.engine.Laid, mut g: terminal.Grid) {
     if s.scanning {
         tui.paint_canvas(d, laid, tui.ROOT_ID.child("scan"), mut g) { area, mut grid =>
@@ -391,5 +491,10 @@ fn after_paint(s: bloodbank.features.prune.State, t: bloodbank.features.prune.To
     }
     tui.paint_canvas(d, laid, tui.ROOT_ID.child("drop"), mut g) { area, mut grid =>
         drop(area, mut grid, mono)
+    }
+    if s.scanning && s.stop_visible() {
+        tui.paint_canvas(d, laid, tui.ROOT_ID.child("stop_ov").child("stop"), mut g) { area, mut grid =>
+            stop_switch(s, l, area, mut grid, mono)
+        }
     }
 }

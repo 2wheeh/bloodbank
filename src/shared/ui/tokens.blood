@@ -21,5 +21,6 @@ pub const BLOCKED: ui.tokens.PackedColor = ink(0xa3b3c0)
 pub const CONFIRM_TEXT: ui.tokens.PackedColor = ink(0xff94a2)
 pub const DONE: ui.tokens.PackedColor = ink(0x60a89e)
 pub const HINT: ui.tokens.PackedColor = ink(0xbdcbd7)
+pub const PARTIAL: ui.tokens.PackedColor = ink(0xbecdd8)
 
 pub fn ink(hex: u32) -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(hex) }

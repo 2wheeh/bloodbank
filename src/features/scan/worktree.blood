@@ -18,7 +18,9 @@ fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CS
     s.in_tree = false
     for result in results {
         if result is .Sized(m) { size.include(m) }
-        else {
+        else if result is .Cancelled {
+            size.protected = true
+        } else {
             size.protected = true
             if result is .Failed { s.incomplete = true }
         }
@@ -65,6 +67,8 @@ fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CS
         // Child builds have already published their allocations.
         let _ = plan.found_bytes.fetch_add(bytes.saturating_sub(children), .Relaxed)
         for link in size.links.keys_view() { let _ = s.counted.insert(link) }
+    } else {
+        let _ = plan.found_blocked.fetch_add(1, .Relaxed)
     }
     s.items.push(.{
         root: move root, name: move name, kind: .Worktree, entry: .Some(entry),

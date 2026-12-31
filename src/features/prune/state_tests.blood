@@ -54,3 +54,64 @@ test "live requests never queue a blocked or unconfirmed worktree" {
         else { s.pending.len() == 1 && s.pending[0].force }
     }
 }
+
+test "emergency stop gates on 500ms and findings, slams for 160ms, and rescan only runs when partial and idle" {
+    let s = State { items: [], jobs: [] }
+    s.begin_scan(.Pulse, "/tmp/work")
+    s.tick(499)
+    assert !s.stop_visible() && !s.stop_ready()
+    s.tick(1)
+    assert !s.stop_visible()
+    assert s.sync_scan(1, 2_000_000, 0)
+    assert s.stop_visible() && s.stop_ready() && s.stop_revealed && s.stop_lift_ms == 0
+    s.tick(300)
+    assert s.stop_lift_ms == 300
+    s.update(.StopScan)
+    assert s.stop_pressed && !s.stop_ready() && !s.stop_requested
+    s.tick(159)
+    assert !s.stop_requested
+    s.tick(1)
+    assert s.stop_requested
+
+    // --no-anim skips both lift and slam delays.
+    s.no_anim = true
+    s.begin_scan(.Lens, "/tmp/work")
+    assert s.sync_scan(2, 5_000_000, 1)
+    s.tick(500)
+    assert s.stop_visible() && s.stop_lift_ms == 300 && s.scan_ms == 0
+    s.update(.StopScan)
+    assert s.stop_pressed && s.stop_requested
+
+    // Complete scans cannot rescan; partial scans require idle workers and no modal.
+    s.loaded(.{ items: [build("a/target", 2, 10, .CargoTarget)], partial: false })
+    assert !s.can_rescan()
+    s.update(.Rescan)
+    assert !s.scanning && !s.rescan_requested
+
+    let items: Vec<bloodbank.shared.Candidate> = [
+        build("a/target", 2, 10, .CargoTarget),
+        tree("b", 1, 10, .Dirty),
+    ]
+    s.dry_run = true
+    s.loaded(.{ items: move items, partial: true })
+    assert s.partial && !s.incomplete && s.can_rescan()
+    s.update(.Search)
+    assert !s.can_rescan()
+    s.update(.Rescan)
+    assert !s.scanning
+    s.update(.Escape)
+    assert s.can_rescan()
+    s.update(.Move(1))
+    s.update(.Space)
+    assert s.asking.is_some() && !s.can_rescan()
+    s.update(.Escape)
+    s.update(.Move(-1))
+    s.update(.Space)
+    assert s.totals().active == 1 && !s.can_rescan()
+    s.update(.Rescan)
+    assert !s.scanning
+    s.tick(6000)
+    assert s.totals().active == 0 && s.can_rescan()
+    s.update(.Rescan)
+    assert s.scanning && s.rescan_requested && !s.partial && s.scan_anim == .Pulse
+}
