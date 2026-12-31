@@ -31,3 +31,36 @@ test "multi-chunk sizing and discovery agree with no-follow stat on identities a
         }
     }
 }
+
+test "walk_tree agrees across zero, bounded, and ample DirFd stack budgets on deep trees" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let out = "$root/node_modules"
+        std.sys.Fs.make_dir_all("$out/a/b/c/d/e")?
+        std.sys.Fs.make_dir_all("$out/x/y/z")?
+        std.sys.write_text("$out/a/b/c/d/e/leaf.js", "hello world")?
+        std.os.link("$out/a/b/c/d/e/leaf.js", "$out/x/y/z/shared.js")?
+        std.sys.write_text("$out/x/y/.env.local", "SECRET=1")?
+        let entry = identity(std.os.lstat(out)?)
+        let cancel = std.sync.Atomic.new(false)
+        let ignored = Set.new<std.sys.FileId>()
+        let results = Vec.new<Measurement>()
+        for budget in [0u64, 2u64, 24u64] {
+            let dir = open_output(out)?
+            defer std.os.DirFd.close_quiet(move dir)
+            let m = Measurement { bytes: allocated(dir.borrow().fstat()?) }
+            m.walk_tree(mut dir, entry, ignored, cancel, .Size, 0, budget)?
+            results.push(move m)
+        }
+        let m0 = results[0]
+        let m2 = results[1]
+        let m24 = results[2]
+        assert m0.bytes == m2.bytes && m0.bytes == m24.bytes
+        assert m0.total(Set.new()) == m2.total(Set.new()) && m0.total(Set.new()) == m24.total(Set.new())
+        assert m0.env_dirs.len() == m2.env_dirs.len() && m0.env_dirs.len() == m24.env_dirs.len()
+        assert m0.env_dirs.contains(file_id(std.os.lstat(out)?))
+        assert m0.env_dirs.contains(file_id(std.os.lstat("$out/x/y")?))
+    }
+}
