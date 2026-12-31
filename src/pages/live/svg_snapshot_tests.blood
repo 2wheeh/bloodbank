@@ -125,3 +125,30 @@ test "tui svg snapshot scan-112x32-stop" {
         assert_svg_snapshot("scan-112x32-stop", a.rt.grid)?
     }
 }
+
+test "tui svg snapshot demo-180x50-octant-active" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+        let s = bloodbank.features.prune.demo(.{})
+        frame(mut a, mut s)
+        advance(mut a, mut s, 250)
+        let l = layout(180, 50, false)
+        assert l.panel == 44 && l.bag_height == 22 && s.totals().active == 1 && s.energy == 1.0
+        assert_svg_snapshot("demo-180x50-octant-active", a.rt.grid)?
+    }
+}
+
+test "tui svg snapshot scan-180x50-stop" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        s.begin_scan("/home/dev/code")
+        s.sync_scan(7, 2_500_000_000, 2)
+        frame(mut a, mut s)
+        advance(mut a, mut s, 500)
+        advance(mut a, mut s, 500)
+        let l = layout(180, 50, false)
+        assert l.panel == 44 && l.bag_height == 22 && s.stop_visible() && s.stop_lift_ms == 300
+        assert_svg_snapshot("scan-180x50-stop", a.rt.grid)?
+    }
+}
