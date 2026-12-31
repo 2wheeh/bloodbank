@@ -47,6 +47,26 @@ Lock {
       path: "pkg/git/config"
     }
     LockedDep {
+      name: "incur"
+      url: "https://github.com/wevm/incur"
+      version: "0.14.0"
+      ref: "refs/tags/incur@0.14.0"
+      commit: "5fcb16039ea8f19a487cf3b0be5248ecb2a82dce"
+      hash: "blake3:4bd4976db45bf9f3615e3fc733d80acab955c7d1086aabbe84e4959096a8874a"
+      path: "langs/blood/incur"
+      deps: ["regex"]
+      caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    }
+    LockedDep {
+      name: "regex"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:4e403bb44039226f861fe18384b2f20dc3f049853fe9547b1a1c4ae54596886c"
+      path: "pkg/regex"
+    }
+    LockedDep {
       name: "terminal"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

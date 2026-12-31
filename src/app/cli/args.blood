@@ -1,81 +1,86 @@
 namespace bloodbank.app
 
-pub const HELP: str = r#"Usage: bloodbank [options] [PATH...]
+@derive(Copy, Eq, incur.Schema)
+pub enum ScopeOpt { All, Worktrees, Build }
 
-Inspect and prune linked Git worktrees and local build artifacts.
-  PATH...                       Scan these directories (default current directory)
-  --                            Treat all remaining arguments as paths
-  --ignore PATH (repeatable)    Exclude a path, relative to each root or absolute
-  --scope all|worktrees|build   Filter inventory or select the initial tab
-  --older DURATION              Minimum source age (12h, 14d, 2w, 3M, 1y)
-  --no-worktrees                Skip discovery outside the supplied paths
-  --dry-run                     Print a preview with suggested next commands
-  --yes                         Delete eligible builds and merged worktrees only
-  --format toon|json|jsonl      Select batch output (default toon)
-  --json                        Shorthand for --format json
-  --full-output                 Wrap results in {ok, data, meta}
-  --demo                        Simulate cleanup in a TTY with sample data
-  --no-anim                     Disable animation
-  --ascii                       Use ASCII glyphs
-  --llms                        Print the Markdown command manifest
-  -V, --version                 Print the bloodbank version
-  -h, --help                    Show help
+pub fn ScopeOpt.to_scope(s: ScopeOpt) -> bloodbank.shared.Scope {
+    match s {
+        .All => .All,
+        .Worktrees => .Worktrees,
+        .Build => .Build,
+    }
+}
 
-Each scan stays on its root's filesystem. Roots and worktrees cannot be symlinks.
-For each enclosing or discovered repo, bloodbank reads <common_dir>/worktrees
-to find linked checkouts. Batch --scope build stays within the supplied paths.
-To check a standalone folder for orphan worktrees, run ./bloodbank ~/.t3/worktrees
-Standalone builds under 1 MB are omitted. Worktree sizes include all builds.
-Build groups cover Node (node_modules), Cargo (target), Next.js (.next),
-Turbo (.turbo), Swift (.build) and Gradle (build and .gradle).
-In a live terminal, Space deletes a build or clean merged worktree.
-For caution rows, press Space then y or Enter to force removal. Blocked
-rows cannot be deleted. Tab changes scope, / searches, a filters age
-and q quits. Piping stdin or stdout defaults to dry-run.
-Use --flag=value or --flag value.
-"#
+pub fn ScopeOpt.as_str(s: ScopeOpt) -> str {
+    match s {
+        .All => "all",
+        .Worktrees => "worktrees",
+        .Build => "build",
+    }
+}
 
-pub const MANIFEST: str = r#"# bloodbank
+/// Inspect and prune linked Git worktrees and local build artifacts in a live TUI.
+@derive(incur.Commands)
+pub struct TuiCmd {
+    /// Directories to scan (default: current directory)
+    @incur.Commands(arg: true) pub paths: Option<Vec<str>> = .None
+    /// Initial scope tab (all, worktrees, build)
+    pub scope: ScopeOpt = ScopeOpt.All
+    /// Minimum source age filter (e.g. 12h, 14d, 2w, 3M, 1y)
+    pub older: Option<str> = .None
+    /// Exclude a path, relative to each root or absolute (repeatable)
+    pub ignore: Vec<str> = []
+    /// Discover linked Git worktrees outside the supplied paths (use --no-worktrees to disable)
+    pub worktrees: bool = true
+    /// Simulate cleanup in a TTY with sample data
+    pub demo: bool = false
+    /// Enable TUI animations (use --no-anim to disable)
+    pub anim: bool = true
+    /// Use ASCII glyphs
+    pub ascii: bool = false
+}
 
-Usage: bloodbank [options] [PATH...]
+/// Preview linked Git worktrees and local build artifacts without deleting anything.
+@derive(incur.Commands)
+pub struct ScanCmd {
+    /// Directories to scan (default: current directory)
+    @incur.Commands(arg: true) pub paths: Option<Vec<str>> = .None
+    /// Filter inventory by target type (all, worktrees, build)
+    pub scope: ScopeOpt = ScopeOpt.All
+    /// Minimum source age (e.g. 12h, 14d, 2w, 3M, 1y)
+    pub older: Option<str> = .None
+    /// Exclude a path, relative to each root or absolute (repeatable)
+    pub ignore: Vec<str> = []
+    /// Discover linked Git worktrees outside the supplied paths (use --no-worktrees to disable)
+    pub worktrees: bool = true
+}
 
-## Preview
-- `bloodbank --dry-run [PATH...]` lists linked Git worktrees and build artifacts. Paths default to the current directory. Use `--` before paths beginning with a dash.
-- Each root stays on its own filesystem. Roots and worktrees cannot be symlinks. Repeat `--ignore PATH` for absolute or root-relative exclusions.
-- For each enclosing or discovered repo, bloodbank reads `<common_dir>/worktrees/*/gitdir` to find linked checkouts on the same filesystem. `--no-worktrees` disables this lookup. Worktrees inside the supplied paths are still scanned. Use `./bloodbank ~/.t3/worktrees` to check a standalone folder for orphans.
-- `--scope all|build|worktrees` filters batch results or selects the initial live tab. Batch build scope skips worktree discovery. Standalone builds under 1 MB are omitted. Worktrees of every size include their child builds, even those below 1 MB.
-- `--older N[h|d|w|M|y]` filters by last non-ignored source change. Use a positive integer. Months count as 30 days and years as 365.
-- Six build groups cover seven manifest-anchored directories. Node uses node_modules, Next.js uses .next, Turbo uses .turbo, Cargo uses target, Swift uses .build and Gradle uses build and .gradle. Reclaimable bytes count each eligible allocation once.
-- With stdin and stdout connected to a TTY, the default opens a live inventory. Space deletes a Tier 1 item. On a caution row, Space followed by y or Enter forces removal, including local edits and ignored files. Esc cancels the prompt. Use q or Ctrl+C to cancel remaining work. Otherwise bloodbank prints a dry run and exits. `--demo` needs a TTY and only simulates cleanup. `--no-anim` disables motion and `--ascii` selects ASCII.
+/// Delete eligible Tier 1 build artifacts and clean merged linked Git worktrees.
+@derive(incur.Commands)
+pub struct PruneCmd {
+    /// Directories to prune (default: current directory)
+    @incur.Commands(arg: true) pub paths: Option<Vec<str>> = .None
+    /// Filter targets by type (all, worktrees, build)
+    pub scope: ScopeOpt = ScopeOpt.All
+    /// Minimum source age (e.g. 12h, 14d, 2w, 3M, 1y)
+    pub older: Option<str> = .None
+    /// Exclude a path, relative to each root or absolute (repeatable)
+    pub ignore: Vec<str> = []
+    /// Discover linked Git worktrees outside the supplied paths (use --no-worktrees to disable)
+    pub worktrees: bool = true
+}
 
-## Prune
-- `bloodbank --yes [PATH...]` deletes only eligible Tier 1 builds and clean merged linked worktrees. Git must confirm that HEAD is an ancestor of the default branch. The CLI never forces removal. The same path, discovery, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
-- Main repositories and tracked build outputs are protected. A build can be pruned separately when its parent worktree is skipped. Use `--scope worktrees` to operate on whole checkouts only.
-- Caution skips use dirty, unmerged (including detached HEAD), ignored (including .env) or clean (default branch). Hard blocks use cwd, locked, rebasing (Git operation in progress), nested or orphan. A stale result means the worktree changed or Git refused removal.
-- An incomplete scan stops the batch before deletion. Symlinks are never followed during deletion. An item that changes identity or cannot be removed fails independently.
-- Prune results include disk_before, disk_after, elapsed_ms, summary, cleared, skipped, failed and next. JSONL emits one summary followed by individual records. Cleared bytes count allocated blocks and may differ from the change in free space.
-
-## Batch output
-- `--dry-run`, `--format toon|json|jsonl`, `--json` (JSON shorthand) or `--full-output` selects batch mode. TOON is the default.
-- Preview results include mode, disk, summary, items and suggested commands in next. JSONL emits summary, item and next records. `summary.incomplete` indicates that some paths could not be inspected.
-- `--full-output` adds {ok, data, meta} with version, mode and format per result or JSONL record.
-- `-V` or `--version` prints the bloodbank version and exits without scanning.
-- Exit 0 means success, including `--help`, `-h`, `--version` and `--llms`. Exit 1 means an incomplete scan prevented pruning or a deletion failed. Exit 2 means invalid input or terminal failure. Batch errors include code and message.
-"#
-
-@derive(Copy, Eq)
-pub enum Format { Toon, Json, Jsonl }
+@derive(incur.Commands)
+pub enum Subcommand {
+    /// Preview linked Git worktrees and local build artifacts
+    Scan(ScanCmd)
+    /// Delete eligible Tier 1 builds and clean merged linked worktrees
+    @incur.Commands(destructive: true)
+    Prune(PruneCmd)
+}
 
 pub struct Options {
-    batch: bool = false,
     demo: bool = false,
-    help: bool = false,
-    version: bool = false,
-    dry_run: bool = false,
-    yes: bool = false,
-    format: Format = .Toon,
-    full_output: bool = false,
-    llms: bool = false,
     roots: Vec<str> = [],
     no_worktrees: bool = false,
     scope: bloodbank.shared.Scope = .All,
@@ -100,67 +105,47 @@ pub fn duration_hours(value: str) -> u64 fails { Error } {
     n * unit
 }
 
-pub fn parse(args: [str]) -> Options fails { Error } {
-    let o = Options {}
-    let paths_only = false
-    let i = 0u64
-    while i < args.len {
-        let arg = args[i]
-        i += 1
-        if !paths_only && arg == "--" { paths_only = true; continue }
-        if paths_only || !arg.starts_with("-") {
-            if arg.is_empty() { fail .Invalid("expected a non-empty path") }
-            o.roots.push(arg.clone())
-            continue
-        }
-        let eq = arg.find("=") ?? arg.len()
-        let flag = arg[0..eq]
-        let inline_value = eq < arg.len()
-        let takes_value = flag is "--ignore" | "--scope" | "--older" | "--format"
-        if inline_value && !takes_value { fail .Invalid("'$flag' does not accept a value") }
-        if flag is "--format" | "--json" | "--yes" | "--full-output" { o.batch = true }
-        match flag {
-            "--help" | "-h" => o.help = true,
-            "--version" | "-V" => o.version = true,
-            "--demo" => o.demo = true,
-            "--dry-run" => o.dry_run = true,
-            "--yes" => o.yes = true,
-            "--json" => o.format = .Json,
-            "--full-output" => o.full_output = true,
-            "--llms" => o.llms = true,
-            "--no-worktrees" => o.no_worktrees = true,
-            "--no-anim" => o.no_anim = true,
-            "--ascii" => o.ascii = true,
-            _ if takes_value => {
-                let value = if inline_value {
-                    arg[eq+1..arg.len()].clone()
-                } else {
-                    if i == args.len || args[i].starts_with("-") { fail .Invalid("$flag requires a value") }
-                    i += 1
-                    args[i-1].clone()
-                }
-                if value.is_empty() { fail .Invalid("$flag requires a value") }
-                match flag {
-                    "--ignore" => o.ignore.push(move value),
-                    "--older" => o.older_hours = duration_hours(value)?,
-                    "--format" => o.format = match value {
-                        "toon" => .Toon,
-                        "json" => .Json,
-                        "jsonl" => .Jsonl,
-                        _ => fail .Invalid("--format expects toon, json or jsonl"),
-                    },
-                    _ => o.scope = match value {
-                        "all" => .All,
-                        "worktrees" => .Worktrees,
-                        "build" => .Build,
-                        _ => fail .Invalid("--scope expects all, worktrees or build"),
-                    },
-                }
-            },
-            _ => fail .Invalid("unknown argument '$flag'"),
-        }
+priv fn build_options(
+    paths: [str],
+    scope: ScopeOpt,
+    older: Option<str>,
+    ignore: [str],
+    no_worktrees: bool,
+    demo: bool,
+    no_anim: bool,
+    ascii: bool,
+) -> Options fails { Error } {
+    let older_hours = if older is .Some(raw) { duration_hours(raw)? } else { 0u64 }
+    let roots: Vec<str> = []
+    for path in paths {
+        if path.is_empty() { fail .Invalid("expected a non-empty path") }
+        roots.push(path.clone())
     }
-    if o.yes && o.dry_run { fail .Invalid("--yes conflicts with --dry-run") }
-    if o.demo && o.batch { fail .Invalid("--demo cannot be combined with batch output or --yes") }
-    o
+    let exclusions: Vec<str> = []
+    for skip in ignore {
+        if skip.is_empty() { fail .Invalid("--ignore requires a non-empty path") }
+        exclusions.push(skip.clone())
+    }
+    Options {
+        demo,
+        roots: move roots,
+        no_worktrees,
+        scope: scope.to_scope(),
+        older_hours,
+        ignore: move exclusions,
+        no_anim,
+        ascii,
+    }
+}
+
+pub fn TuiCmd.to_options(cmd: TuiCmd) -> Options fails { Error } {
+    build_options(cmd.paths ?? [], cmd.scope, cmd.older, cmd.ignore, !cmd.worktrees, cmd.demo, !cmd.anim, cmd.ascii)?
+}
+
+pub fn ScanCmd.to_options(cmd: ScanCmd) -> Options fails { Error } {
+    build_options(cmd.paths ?? [], cmd.scope, cmd.older, cmd.ignore, !cmd.worktrees, false, false, false)?
+}
+
+pub fn PruneCmd.to_options(cmd: PruneCmd) -> Options fails { Error } {
+    build_options(cmd.paths ?? [], cmd.scope, cmd.older, cmd.ignore, !cmd.worktrees, false, false, false)?
 }

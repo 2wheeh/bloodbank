@@ -158,7 +158,7 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
         }
     } else {
         bloodbank.features.prune.demo(.{
-            scope: options.scope, dry_run: options.dry_run,
+            scope: options.scope,
             older_hours: options.older_hours, no_anim: options.no_anim,
         })
     }
@@ -172,7 +172,7 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
     }
     let result = if options.demo {
         drive(mut host, mut rt, mut state, wake, mail, .{ roots: [], cwd: "" }, allow_kitty)
-    } else if !options.dry_run && move plan is .Some(request) {
+    } else if move plan is .Some(request) {
         provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
             live(mut host, mut rt, mut state, wake, mail, request, allow_kitty)
         }

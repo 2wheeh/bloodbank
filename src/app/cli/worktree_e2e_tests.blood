@@ -72,13 +72,13 @@ test "merged worktree owns all three builds and yes unregisters it exactly once"
         let app = tui.TestApp.new<bloodbank.features.prune.Msg>(120, 32)
         bloodbank.pages.live.render(mut app.rt, mut state, app.now_ns)
         assert app.contains("└─ target") && app.contains("└─ packages/web/node_modules")
-        let preview = std.json.decode<Data>(invoke("$root/repo", ["--dry-run", "--json"])?)?
+        let preview = std.json.decode<Data>(invoke("$root/repo", ["scan", "--json"])?)?
         assert preview.items.len() == 4 && preview.summary.reclaimable_bytes == bytes
         assert preview.items[0].state == "merged" && preview.items[0].kind == "worktree"
-        assert invoke(root, ["--scope=worktrees"])?.contains("items[1]")
-        assert invoke(root, ["--scope=build"])?.contains("items[3]")
-        assert invoke(root, ["--ignore=trees/project"])?.contains("items[0]")
-        let result = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"])?)?
+        assert invoke(root, ["scan", "--scope=worktrees"])?.contains("items[1]")
+        assert invoke(root, ["scan", "--scope=build"])?.contains("items[3]")
+        assert invoke(root, ["scan", "--ignore=trees/project"])?.contains("items: []")
+        let result = std.json.decode<Pruned>(invoke(root, ["prune", "--json"])?)?
         assert result.cleared.len() == 1 && result.cleared[0].path == wt && result.summary.cleared_bytes == bytes
         assert !std.sys.Fs.exists(wt)? && std.sys.Fs.exists("$root/repo/.git")?
         assert !bloodbank.shared.sys.fixture_git("$root/repo", ["worktree", "list", "--porcelain"])?.contains(wt)
@@ -100,8 +100,8 @@ test "caution worktrees survive yes and require explicit live confirmation on th
         let _ = bloodbank.shared.sys.fixture_git("$base/unmerged", ["commit", "--allow-empty", "-qm", "ahead"])?
         std.sys.Fs.make_dir_all("$base/ignored/target/private")?
         std.sys.write_text("$base/ignored/target/private/.ENV.local", "keep")?
-        assert invoke(root, ["--scope=build", "--yes"])?.contains("cleared[0]")
-        let result = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"])?)?
+        assert invoke(root, ["prune", "--scope=build"])?.contains("cleared: []")
+        let result = std.json.decode<Pruned>(invoke(root, ["prune", "--json"])?)?
         assert result.skipped.len() == 3 && result.cleared.is_empty()
         for skip in result.skipped {
             assert skip.path == "$base/${skip.reason}" && std.sys.Fs.exists(skip.path)?
@@ -162,7 +162,7 @@ test "hard blocks override dirty status and cannot be approved in either live mo
         let cwd = if std.sys.Fs.exists("$base/CWD")? { "$base/CWD/packages/web" } else { "$base/cwd/packages/web" }
         let report = inventory(root, cwd)
         assert !report.incomplete && report.items.len() == 7
-        let result = std.json.decode<Pruned>(invoke(cwd, [root.clone(), "--yes", "--json"])?)?
+        let result = std.json.decode<Pruned>(invoke(cwd, ["prune", root.clone(), "--json"])?)?
         assert result.skipped.len() == 5 && result.cleared.len() == 1 && result.failed.is_empty()
         assert result.cleared[0].path == "$base/healthy" && !std.sys.Fs.exists("$base/healthy")?
         assert std.sys.Fs.read_text("$base/orphan/target/cache")? == "artifact"
@@ -291,11 +291,11 @@ test "default branch, detached HEAD and non-build secrets require confirmation a
         for c in scan.items {
             if c.kind is .Worktree { assert c.badge() == c.name && c.tier() == .Confirm }
         }
-        let result = std.json.decode<Pruned>(invoke(root, ["--scope=worktrees", "--yes", "--json"])?)?
+        let result = std.json.decode<Pruned>(invoke(root, ["prune", "--scope=worktrees", "--json"])?)?
         assert result.skipped.len() == 3 && result.cleared.is_empty()
         for skip in result.skipped { assert skip.path == "$base/${skip.reason}" }
         assert std.sys.Fs.exists("$base/clean/target/output")?
-        let build = std.json.decode<Pruned>(invoke(root, ["--scope=build", "--yes", "--json"])?)?
+        let build = std.json.decode<Pruned>(invoke(root, ["prune", "--scope=build", "--json"])?)?
         assert build.cleared.len() == 1 && build.cleared[0].path == "$base/clean/target"
         assert !std.sys.Fs.exists("$base/clean/target")? && std.sys.Fs.exists("$base/clean/.git")?
         assert std.sys.Fs.read_text("$base/ignored/private/target/secrets.json")? == "unknown"
@@ -303,7 +303,7 @@ test "default branch, detached HEAD and non-build secrets require confirmation a
         let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "$base/main", "main"])?
         let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "-b", "master", "$base/master"])?
         for branch in ["main", "master"] {
-            let data = std.json.decode<Pruned>(invoke(repo, ["$base/$branch", "--no-worktrees", "--yes", "--json"])?)?
+            let data = std.json.decode<Pruned>(invoke(repo, ["prune", "$base/$branch", "--no-worktrees", "--json"])?)?
             assert data.skipped.len() == 1 && data.skipped[0].reason == "clean"
         }
     }
@@ -567,21 +567,21 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         std.sys.Fs.make_dir_all("$wt/target")?
         std.sys.write_text("$wt/target/cache", "small")?
         for path in [repo.clone(), "$repo/packages/web", wt.clone(), "$wt/packages", base.clone()] {
-            let data = std.json.decode<Data>(invoke(root, [path.clone(), "--json"])?)?
+            let data = std.json.decode<Data>(invoke(root, ["scan", path.clone(), "--json"])?)?
             assert !data.summary.incomplete && data.items.len() == 3
         }
-        assert invoke(repo, [".", wt.clone(), base.clone()])?.contains("items[3]")
-        assert invoke(repo, ["--no-worktrees"])?.contains("items[0]")
-        assert invoke(repo, ["--ignore", ".git"])?.contains("items[0]")
-        assert invoke("$wt/packages", ["--ignore", "$wt/.git"])?.contains("items[0]")
+        assert invoke(repo, ["scan", ".", wt.clone(), base.clone()])?.contains("items[3]")
+        assert invoke(repo, ["scan", "--no-worktrees"])?.contains("items: []")
+        assert invoke(repo, ["scan", "--ignore", ".git"])?.contains("items: []")
+        assert invoke("$wt/packages", ["scan", "--ignore", "$wt/.git"])?.contains("items: []")
         if std.sys.Fs.exists("$repo/.GIT")? {
-            assert invoke(repo, ["--ignore", ".GIT"])?.contains("items[0]")
+            assert invoke(repo, ["scan", "--ignore", ".GIT"])?.contains("items: []")
         }
-        assert invoke(repo, ["--no-worktrees", wt.clone()])?.contains("items[2]")
-        assert invoke(repo, ["--scope=build"])?.contains("items[0]")
-        assert invoke(repo, ["--scope=build", wt.clone()])?.contains("items[1]")
-        assert invoke(repo, ["--scope=worktrees"])?.contains("items[2]")
-        let options = parse(["--scope=build"])?
+        assert invoke(repo, ["scan", "--no-worktrees", wt.clone()])?.contains("items[2]")
+        assert invoke(repo, ["scan", "--scope=build"])?.contains("items: []")
+        assert invoke(repo, ["scan", "--scope=build", wt.clone()])?.contains("items[1]")
+        assert invoke(repo, ["scan", "--scope=worktrees"])?.contains("items[2]")
+        let options = Options { scope: .Build }
         let live = prepare(options, repo, true, 0)?
         let batch = prepare(options, repo, false, 0)?
         assert live.worktrees && live.follow_worktrees && !batch.worktrees && !batch.follow_worktrees
@@ -593,10 +593,10 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         options.no_worktrees = true
         let local = prepare(options, repo, true)?
         assert local.worktrees && !local.follow_worktrees
-        assert invoke(repo, ["--ignore", wt.clone()])?.contains("items[1]")
-        assert invoke(repo, ["--ignore", "$wt/packages"])?.contains("items[1]")
+        assert invoke(repo, ["scan", "--ignore", wt.clone()])?.contains("items[1]")
+        assert invoke(repo, ["scan", "--ignore", "$wt/packages"])?.contains("items[1]")
         if std.sys.Fs.exists("$root/TREES")? {
-            assert invoke(repo, ["--ignore", "$root/TREES"])?.contains("items[0]")
+            assert invoke(repo, ["scan", "--ignore", "$root/TREES"])?.contains("items: []")
         }
         // No Git subprocess is needed to find and inspect ordinary registrations.
         provide { std.sys.Process.Test, bloodbank.shared.sys.LiveGitInspect } {
@@ -605,7 +605,7 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
             for item in scan.items { assert item.status == .Merged }
         }
         std.os.rename("$base/second", "$root/gone")?
-        let stale = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        let stale = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
         assert !stale.summary.incomplete && stale.items.len() == 2
         // Reusing a stale path for an unrelated repository cannot expand
         // the original repository's pruning scope.
@@ -614,13 +614,13 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         let _ = bloodbank.shared.sys.fixture_git(other, ["init", "-q"])?
         std.sys.write_text("$other/Cargo.toml", "unrelated")?
         std.sys.write_text("$other/target/cache", "keep")?
-        let reused = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        let reused = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
         assert !reused.summary.incomplete && reused.items.len() == 2
         std.os.rename(base, "$root/moved")?
-        let missing = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        let missing = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
         assert !missing.summary.incomplete && missing.items.is_empty()
         std.sys.write_text(base, "replaced parent")?
-        let replaced = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        let replaced = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
         assert !replaced.summary.incomplete && replaced.items.is_empty()
 
         // When scanning just a subdirectory, its build is published before
@@ -661,13 +661,13 @@ test "parent scans collect multiple repos without following registrations from e
         std.sys.write_text("$group/.gitignore", "vendor/\n")?
         repository("$group/vendor", [])?
         let _ = bloodbank.shared.sys.fixture_git("$group/vendor/repo", ["worktree", "add", "-qb", "hidden", "$root/hidden"])?
-        let data = std.json.decode<Data>(invoke(group, ["--json"])?)?
+        let data = std.json.decode<Data>(invoke(group, ["scan", "--json"])?)?
         assert !data.summary.incomplete && data.items.len() == 2
         for item in data.items { assert item.path == "$root/one" || item.path == "$root/two" }
-        assert invoke("$root/one/nested/repo", [])?.contains("items[1]")
+        assert invoke("$root/one/nested/repo", ["scan"])?.contains("items[1]")
         std.sys.Fs.make_dir_all("$root/only")?
         let _ = bloodbank.shared.sys.fixture_git("$group/two/repo", ["worktree", "add", "-qb", "fourth", "$root/only/fourth"])?
-        assert invoke("$root/only", [])?.contains("items[2]")
+        assert invoke("$root/only", ["scan"])?.contains("items[2]")
 
         // A bare root has HEAD and objects directly under the root.
         repository("$root/seed", [])?
@@ -676,7 +676,7 @@ test "parent scans collect multiple repos without following registrations from e
         let _ = bloodbank.shared.sys.fixture_git(bare, ["config", "core.bare", "true"])?
         let _ = bloodbank.shared.sys.fixture_git(bare, ["worktree", "add", "-qb", "bare-linked", "$root/bare-linked"])?
         assert bloodbank.shared.sys.discover_common(bare) == .Some(bare.clone())
-        let inventory = std.json.decode<Data>(invoke(bare, ["--json"])?)?
+        let inventory = std.json.decode<Data>(invoke(bare, ["scan", "--json"])?)?
         assert !inventory.summary.incomplete && inventory.items.len() == 1 && inventory.items[0].path == "$root/bare-linked"
     }
 }
@@ -702,24 +702,24 @@ test "relative gitdir registrations resolve from their admin folder and unsafe p
         for target in [admin.clone(), "$root/admin-link"] {
             std.sys.write_text("$fake/.git", "gitdir: $target\n")?
             assert bloodbank.shared.sys.discover_common(fake).is_none()
-            let forged = std.json.decode<Data>(invoke(root, [fake.clone(), "--json"])?)?
+            let forged = std.json.decode<Data>(invoke(root, ["scan", fake.clone(), "--json"])?)?
             for item in forged.items { assert item.path != wt }
         }
         // Even a reciprocal registration must reject a symlink to the admin directory.
         std.sys.write_text("$wt/.git", "gitdir: $root/admin-link\n")?
         assert bloodbank.shared.sys.discover_common(wt).is_none()
-        assert std.json.decode<Data>(invoke(repo, ["--json"])?)?.summary.incomplete
+        assert std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?.summary.incomplete
         std.sys.write_text("$wt/.git", "gitdir: $admin\n")?
         std.sys.Fs.remove("$fake/.git")?
         let _ = bloodbank.shared.sys.fixture_git(fake, ["init", "-q"])?
         std.sys.write_text("$root/redirect", "$repo/.git\n")?
         std.os.symlink("$root/redirect", "$fake/.git/commondir")?
         assert bloodbank.shared.sys.discover_common(fake).is_none()
-        assert invoke(fake, [])?.contains("items[0]")
+        assert invoke(fake, ["scan"])?.contains("items: []")
         for path in ["$repo/.git/worktrees", admin.clone(), "$root/trees", "$wt/.git"] {
             std.os.rename(path, "$root/saved")?
             std.os.symlink("$root/saved", path)?
-            let unsafe = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+            let unsafe = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
             assert unsafe.summary.incomplete
             std.sys.Fs.remove(path)?
             std.os.rename("$root/saved", path)?
@@ -729,29 +729,29 @@ test "relative gitdir registrations resolve from their admin folder and unsafe p
         let marker = checkout.open_at_bytes(".git", std.os.o_nofollow(), 0)?
         defer std.os.close_quiet(move marker)
         std.os.fchmod(marker.borrow().raw_fd(), 0)?
-        let denied = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        let denied = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
         std.os.fchmod(marker.borrow().raw_fd(), 0o644)?
         assert denied.summary.incomplete
         std.sys.write_text("$wt/.git", "malformed checkout")?
-        assert std.json.decode<Data>(invoke(repo, ["--json"])?)?.summary.incomplete
+        assert std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?.summary.incomplete
         let relative = std.path.relative_in(.Posix, admin, "$wt/.git")
         std.sys.write_text(pointer, "$relative\n")?
         std.sys.write_text("$wt/.git", "gitdir: ${std.path.relative_in(.Posix, wt, admin)}\n")?
         let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "extensions.relativeWorktrees", "true"])?
-        let data = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        let data = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
         assert !data.summary.incomplete && data.items.len() == 1 && data.items[0].path == wt
         std.sys.Fs.make_dir_all("$repo/target")?
         std.sys.write_text("$repo/target/file", "keep")?
         for bad in ["$wt/source", "$wt/source/file", "$wt/.git/", "$relative\nextra", "$relative\0", std.text.repeat("x", 8193)] {
             std.sys.write_text(pointer, bad)?
-            assert invoke(repo, ["--yes"], 1)?.contains("incomplete_scan")
+            assert invoke(repo, ["prune"], 1)?.contains("INCOMPLETE_SCAN")
         }
         std.sys.Fs.remove(pointer)?
         std.os.symlink("$repo/source", pointer)?
-        assert invoke(repo, ["--yes"], 1)?.contains("incomplete_scan")
+        assert invoke(repo, ["prune"], 1)?.contains("INCOMPLETE_SCAN")
         assert std.sys.Fs.exists("$repo/target/file")?
         std.sys.Fs.remove(pointer)?
-        let missing = std.json.decode<Data>(invoke(repo, ["--json"])?)?
+        let missing = std.json.decode<Data>(invoke(repo, ["scan", "--json"])?)?
         assert !missing.summary.incomplete && missing.items.len() == 1 && missing.items[0].kind == "target"
     }
 }
@@ -771,7 +771,7 @@ test "production threshold hides small standalone builds but keeps their bytes a
         let large = "$repo/packages/web/node_modules"
         std.sys.Fs.make_dir_all("$repo/target")?
         std.sys.write_text("$repo/target/small", "keep")?
-        let initial = std.json.decode<Data>(invoke(repo, ["--json"], 0, true)?)?
+        let initial = std.json.decode<Data>(invoke(repo, ["scan", "--json"], 0, true)?)?
         assert !initial.summary.incomplete && initial.items.len() == 1
         assert initial.items[0].path == wt && initial.items[0].size_bytes < 1_000_000
         std.sys.Fs.make_dir_all("$wt/target")?
@@ -786,7 +786,7 @@ test "production threshold hides small standalone builds but keeps their bytes a
         assert plan.found.load(.Relaxed) == 1 && plan.found_bytes.load(.Relaxed) == total
         std.sys.Fs.make_dir_all(large)?
         std.sys.write_text("$large/cache", std.text.repeat("cache", 210_000))?
-        let preview = std.json.decode<Data>(invoke(repo, ["--dry-run", "--json"], 0, true)?)?
+        let preview = std.json.decode<Data>(invoke(repo, ["scan", "--json"], 0, true)?)?
         assert !preview.summary.incomplete && preview.items.len() == 2
         assert preview.items[0].path == large && preview.items[0].size_bytes >= 1_000_000
         assert preview.items[1].state == "merged" && preview.items[1].size_bytes == total
@@ -797,10 +797,10 @@ test "production threshold hides small standalone builds but keeps their bytes a
         std.sys.Fs.make_dir_all(shared)?
         std.sys.write_text("$repo/other/package.json", "{}")?
         std.os.link("$large/cache", "$shared/cache")?
-        let linked = std.json.decode<Data>(invoke(repo, ["--json"], 0, true)?)?
+        let linked = std.json.decode<Data>(invoke(repo, ["scan", "--json"], 0, true)?)?
         assert !linked.summary.incomplete && linked.items.len() == 3
         assert linked.summary.reclaimable_bytes == preview.summary.reclaimable_bytes + bloodbank.shared.sys.allocated(std.os.lstat(shared)?)
-        let pruned = std.json.decode<Pruned>(invoke(repo, ["--yes", "--json"], 0, true)?)?
+        let pruned = std.json.decode<Pruned>(invoke(repo, ["prune", "--json"], 0, true)?)?
         assert pruned.summary.cleared_count == 3 && pruned.summary.cleared_bytes == linked.summary.reclaimable_bytes
         assert !std.sys.Fs.exists(shared)?
         assert std.sys.Fs.read_text("$repo/target/small")? == "keep"
