@@ -324,26 +324,55 @@ priv fn footer(s: bloodbank.features.prune.State, t: bloodbank.features.prune.To
 
 priv fn scanning(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let width = l.inner(l.width)
+    let sg = stop_geom_for(l, s.kitty_graphics)
+    let (trace_w, trace_h) = scan_trace_size(l)
+    let th = trace_h.to_u64()
+    let area_top = 5u64 + l.top_pad.to_u64()
+    let area_h = l.count
+    let sg_y = sg.y.to_u64()
+    let show_ecg = area_h >= th + 1 && (sg.tier == .Pill || area_top + th + 1 <= sg_y)
+    let ecg_gap = if show_ecg && area_h >= th + 2 { 1u64 } else { 0u64 }
+    let content_h = if show_ecg { th + ecg_gap + 1u64 } else { 1u64 }
+    let optical_pad = if area_h >= 32 { 10u64 }
+        else if area_h >= 18 { 8u64 }
+        else if area_h >= 16 { 6u64 }
+        else if area_h >= 13 { 5u64 }
+        else if area_h >= 10 { 2u64 }
+        else { 0u64 }
+    let stop_pad = if sg.tier != .Pill {
+        let max_status_y = sg_y.saturating_sub(2)
+        let min_status_y = area_top + content_h - 1
+        let max_pad = area_h.saturating_sub(content_h)
+        if max_status_y < min_status_y {
+            max_pad
+        } else {
+            let slack = max_status_y - min_status_y
+            max_pad.saturating_sub(2 * slack + 1)
+        }
+    } else { 0u64 }
+    let lift_pad = std.num.min(std.num.max(optical_pad, stop_pad), area_h.saturating_sub(content_h))
+    let status_y = area_top + area_h.saturating_sub(content_h + lift_pad) / 2 + content_h - 1
+    let status_reserve = if sg.tier != .Pill && status_y >= sg_y { sg.footer_reserve } else { 0u8 }
+    let status_w = width.to_u64().saturating_sub(status_reserve.to_u64())
     let sep = if l.ascii { " / " } else { " · " }
     let count = "${s.scan_found}"
     let bytes = bloodbank.shared.size(s.scan_bytes)
-    let room = width.to_u64().saturating_sub(12 + count.len() + bytes.len())
+    let room = status_w.saturating_sub(12 + count.len() + bytes.len())
     let root = fit(single_line(shortened(s.scan_root, s.home), l.ascii), room, l.ascii)
-    let content_h = (if l.count >= 8 { 8u16 } else if l.count >= 7 { 7u16 } else { 1u16 })
-    let desired_pad = if l.count >= 18 { 8u16 } else if l.count >= 16 { 6u16 } else if l.count >= 13 { 5u16 } else if l.count >= 10 { 2u16 } else { 0u16 }
-    let lift_pad = std.num.min(desired_pad, l.count.saturating_sub(content_h.to_u64()).to_u16())
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
-        if l.count >= 7 {
-            v.canvas("scan", width: .Fixed(std.num.min(42u16, width)), height: .Fixed(6))
-            if l.count >= 8 { v.text("", height: .Fixed(1)) }
+        if show_ecg {
+            v.canvas("scan", width: .Fixed(std.num.min(trace_w, width)), height: .Fixed(trace_h))
+            if ecg_gap > 0 { v.text("", height: .Fixed(1)) }
         }
-        v.rich(width: .Fill, height: .Fixed(1), align: .Center, foreground: bloodbank.shared.ui.QUIET) { mut v =>
-            v.span("$root$sep")
-            v.span(count, foreground: bloodbank.shared.ui.CYAN)
-            v.span(" found$sep", foreground: bloodbank.shared.ui.QUIET)
-            v.span(bytes, foreground: bloodbank.shared.ui.PAPER)
+        v.row(width: .Fill, height: .Fixed(1), padding: .{ right: status_reserve }) { mut v =>
+            v.rich(width: .Fill, height: .Fixed(1), align: .Center, foreground: bloodbank.shared.ui.QUIET) { mut v =>
+                v.span("$root$sep")
+                v.span(count, foreground: bloodbank.shared.ui.CYAN)
+                v.span(" found$sep", foreground: bloodbank.shared.ui.QUIET)
+                v.span(bytes, foreground: bloodbank.shared.ui.PAPER)
+            }
         }
-        if lift_pad > 0 { v.text("", height: .Fixed(lift_pad)) }
+        if lift_pad > 0 { v.text("", height: .Fixed(lift_pad.to_u16())) }
     }
 }
 

@@ -22,6 +22,7 @@ pub struct BagKittyKey {
     pub show_shade: bool,
     pub goal_y: u8,
     pub surface_y: u8,
+    pub active: bool,
     pub busy: bool,
     pub strength_q: u8,
     pub wave_step: u8,
@@ -122,7 +123,7 @@ pub fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.pr
     let by = a.y + ((a.h.to_u64() - bh) / 2).to_u16()
     let box_w = bw * px_cw
     let box_h = bh * px_ch
-    while (box_w > 580 || box_h > 600) && box_w / 2 >= 220 && box_h / 2 >= 228 {
+    while (box_w > 800 || box_h > 840) && box_w / 2 >= 220 && box_h / 2 >= 228 {
         box_w /= 2
         box_h /= 2
     }
@@ -137,7 +138,8 @@ pub fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.pr
         std.f64.round(80.0 - 54.0 * std.num.min(t.reclaimed, s.capacity).to_f64() / cap_f).to_u64(),
         24u64, 80u64,
     ).to_u8()
-    let busy = t.active > 0 && !s.no_anim
+    let active = t.active > 0
+    let busy = active && !s.no_anim
     let strength = if busy && t.rate > 0.0 {
         let rem = t.requested.saturating_sub(t.reclaimed).to_f64()
         s.energy * std.num.min(1.0, rem / (0.4 * t.rate))
@@ -164,6 +166,7 @@ pub fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.pr
         show_shade,
         goal_y,
         surface_y,
+        active,
         busy,
         strength_q,
         wave_step,
@@ -263,8 +266,8 @@ pub fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
         }
     }
 
-    // 6. Dashed goal line when actively draining.
-    if key.busy {
+    // 6. Dashed goal line when actively draining (stays visible under --no-anim).
+    if key.active && key.show_contents {
         let gx = 28i64
         while gx < 100 {
             let gw = std.num.min(3i64, 100 - gx)

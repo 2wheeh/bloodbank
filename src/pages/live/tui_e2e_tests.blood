@@ -251,7 +251,8 @@ test "scan animates one trace across resizes, streams counts and locks actions u
         assert terminal.cell_text(a.rt.grid, layout(cols, rows, false).width.to_u64(), 3) == "┐"
         assert a.contains("+0.0 GB") && !sprite(a).trim().is_empty()
         let first = sprite(a, "scan")
-        assert !first.trim().is_empty() && first.str_width() == 42*6
+        let (tw, th) = scan_trace_size(layout(cols, rows, false))
+        assert !first.trim().is_empty() && first.str_width() == tw.to_u64() * th.to_u64()
         a.rt.grid.glyphs = .Block
         frame(mut a, mut s)
         let block_scan = sprite(a, "scan")
@@ -682,4 +683,72 @@ test "kitty graphics stop, drop, and bag clear backing cells, render distinct fr
     let sg_compact = stop_geom_for(layout(60, 18, false), true)
     let compact = render_stop_rgba(s, sg_compact, 16, 34)
     assert compact.w != low.w || compact.h != low.h
+
+    // Verify large-screen Kitty emergency stop tiers (140x40 and 180x50) and proportional text scaling.
+    let sg_140 = stop_geom_for(layout(140, 40, false), true)
+    assert sg_140.w == 26 && sg_140.h == 11
+    let sg_180 = stop_geom_for(layout(180, 50, false), true)
+    assert sg_180.tier == .Large && sg_180.w == 31 && sg_180.h == 13
+    assert !stop_hit_for(layout(180, 50, false), true, (sg_180.x + 2).to_u32(), (sg_180.y + 1).to_u32())
+    assert stop_hit_for(layout(180, 50, false), true, (sg_180.x + sg_180.callout_x + 4).to_u32(), sg_180.y.to_u32())
+    let s_big = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+    s_big.begin_scan("/home/dev/code")
+    s_big.sync_scan(99, 999_900_000_000, 0)
+    s_big.scan_elapsed_ms = 600
+    s_big.stop_revealed = true
+    s_big.stop_lift_ms = 300
+    for (cw, ch) in [(20u32, 40u32), (18, 36), (16, 34), (16, 32)] {
+        let img_180 = render_stop_rgba(s_big, sg_180, cw, ch)
+        let img_140 = render_stop_rgba(s_big, sg_140, cw, ch)
+        assert img_180.w > img_140.w && !same_pixels(img_180, render_stop_rgba(s, sg_180, cw, ch))
+    }
+
+    // Kitty bag keeps the dashed goal line under --no-anim while staying distinct from idle.
+    let d_still = bloodbank.features.prune.demo(.{ no_anim: true })
+    d_still.kitty_graphics = true
+    let .Some(bk_noanim) = bag_kitty_key(d_still, d_still.totals(), bag_112, 20, 40) else { assert false }
+    assert bk_noanim.active && !bk_noanim.busy
+    let mut_noanim = bk_noanim
+    mut_noanim.active = false
+    assert !same_pixels(render_bag_rgba(bk_noanim), render_bag_rgba(mut_noanim))
+}
+
+test "large-screen ECG and emergency stop scale cleanly and compact scans avoid overlap" {
+    let l180 = layout(180, 50, false)
+    assert scan_trace_size(l180) == (68u16, 10u16)
+    let sg180 = stop_geom_for(l180, false)
+    assert sg180.tier == .Large && sg180.w == 40 && sg180.h == 16
+    assert !stop_hit_for(l180, false, (sg180.x + 2).to_u32(), (sg180.y + 1).to_u32())
+    assert stop_hit_for(l180, false, (sg180.x + sg180.callout_x + 4).to_u32(), sg180.y.to_u32())
+
+    let a180 = tui.TestApp.new<bloodbank.features.prune.Msg>(180, 50)
+    let s180 = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    s180.begin_scan("/home/dev/code")
+    s180.sync_scan(7, 2_500_000_000, 2)
+    advance(mut a180, mut s180, 500)
+    advance(mut a180, mut s180, 500)
+    for glyphs in [terminal.Glyphs.Octant, .Block, .Ascii] {
+        a180.rt.grid.glyphs = glyphs
+        frame(mut a180, mut s180)
+        assert a180.contains("EMERGENCY") && a180.contains("[Enter]") && a180.contains("READY")
+        if glyphs == .Ascii { assert std.text.is_ascii(a180.text()) }
+    }
+    a180.rt.grid.glyphs = .Octant
+    frame(mut a180, mut s180)
+    let bx = (sg180.x + sg180.w - 1).to_u64()
+    for row in sg180.y.to_u64()..sg180.hw_y.to_u64() {
+        assert terminal.cell_text(a180.rt.grid, bx, row) == "│"
+    }
+
+    for kitty in [false, true] {
+        for (cols, rows) in [(60u16, 18u16), (60, 19), (79, 24)] {
+            let a = tui.TestApp.new<bloodbank.features.prune.Msg>(cols, rows)
+            let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: kitty }
+            s.begin_scan("/home/dev/projects/very-long-workspace-name/packages/core")
+            s.sync_scan(12, 2_500_000_000, 1)
+            advance(mut a, mut s, 500)
+            advance(mut a, mut s, 500)
+            assert a.contains("2.5 GB") && a.contains("12 found")
+        }
+    }
 }
