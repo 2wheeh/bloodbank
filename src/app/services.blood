@@ -1,0 +1,8 @@
+namespace bloodbank.app
+
+pub layer TuiHost = {
+    std.tasks.PoolTasks, walk.DarwinBulkSys, terminal.HostSys, terminal.TermWakeCtlSys,
+    terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, bloodbank.shared.sys.LiveDiskSpace,
+}
+
+pub layer AppHost = { incur.Host, TuiHost }

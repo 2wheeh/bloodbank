@@ -1,0 +1,134 @@
+namespace bloodbank.app
+
+@derive(Copy, std.Json, incur.Schema)
+struct Disk { pub free_bytes: u64, pub total_bytes: u64 }
+
+@derive(Copy, std.Json, incur.Schema)
+struct Summary { pub candidates: u64, pub reclaimable_bytes: u64, pub incomplete: bool }
+
+@derive(std.Json, incur.Schema)
+struct Item { pub path: str, pub kind: str, pub state: str, pub size_bytes: u64, pub age_hours: u64 }
+
+@derive(std.Json, incur.Schema)
+struct Data { pub disk: Disk, pub summary: Summary, pub items: Vec<Item> }
+
+@derive(Copy, std.Json, incur.Schema)
+struct PruneSummary {
+    pub cleared_count: u64, pub cleared_bytes: u64, pub skipped_count: u64, pub failed_count: u64,
+}
+
+@derive(std.Json, incur.Schema)
+struct ClearedItem { pub path: str, pub cleared_bytes: u64 }
+
+@derive(std.Json, incur.Schema)
+struct SkippedItem { pub path: str, pub reason: str }
+
+@derive(std.Json, incur.Schema)
+struct FailedItem { pub path: str, pub code: str, pub message: str, pub cleared_bytes: u64 }
+
+@derive(std.Json, incur.Schema)
+struct Pruned {
+    pub disk_before: Disk, pub disk_after: Disk, pub elapsed_ms: u64, pub summary: PruneSummary,
+    pub cleared: Vec<ClearedItem>, pub skipped: Vec<SkippedItem>, pub failed: Vec<FailedItem>,
+}
+
+priv fn disk_dto(stats: bloodbank.shared.DiskStats) -> Disk {
+    .{ free_bytes: stats.free, total_bytes: stats.total }
+}
+
+fn bloodbank.shared.ScanReport.to_preview_data(report: bloodbank.shared.ScanReport) -> Data {
+    let items = Vec.new<Item>()
+    let bytes = bloodbank.features.prune.reclaimable(report.items, false)
+    for c in report.items {
+        let state = if c.kind is .Worktree { c.badge() } else { "ready" }
+        let kind = if c.kind is .Worktree { "worktree" } else { c.name.clone() }
+        items.push(.{ path: "${c.root}${c.name}", kind, state, size_bytes: c.bytes, age_hours: c.age_hours })
+    }
+    Data {
+        disk: disk_dto(report.disk),
+        summary: .{ candidates: items.len(), reclaimable_bytes: bytes, incomplete: report.incomplete || report.partial },
+        items: move items,
+    }
+}
+
+fn bloodbank.features.prune.PruneReport.to_prune_data(move report: bloodbank.features.prune.PruneReport) -> Pruned {
+    let bytes = 0u64
+    let cleared = Vec.new<ClearedItem>()
+    for item in report.cleared {
+        bytes = bytes.saturating_add(item.cleared_bytes)
+        cleared.push(.{ path: item.path.clone(), cleared_bytes: item.cleared_bytes })
+    }
+    let skipped = Vec.new<SkippedItem>()
+    for item in report.skipped {
+        skipped.push(.{ path: item.path.clone(), reason: item.reason.clone() })
+    }
+    let failed = Vec.new<FailedItem>()
+    for item in report.failed {
+        bytes = bytes.saturating_add(item.cleared_bytes)
+        failed.push(.{ path: item.path.clone(), code: item.code.clone(), message: item.message.clone(), cleared_bytes: item.cleared_bytes })
+    }
+    let summary = PruneSummary {
+        cleared_count: cleared.len(), cleared_bytes: bytes,
+        skipped_count: skipped.len(), failed_count: failed.len(),
+    }
+    Pruned {
+        disk_before: disk_dto(report.disk_before), disk_after: disk_dto(report.disk_after),
+        elapsed_ms: report.elapsed_ms, summary: move summary,
+        cleared: move cleared, skipped: move skipped, failed: move failed,
+    }
+}
+
+fn subcommand_line(sub: str, o: Options, extra: str = "") -> str {
+    let command = sub.clone()
+    for skip in o.ignore { command.push(" --ignore=${std.os.shell_quote(skip)}") }
+    if o.no_worktrees { command.push(" --no-worktrees") }
+    let scope = match o.scope { .All => "all", .Build => "build", .Worktrees => "worktrees" }
+    command.push(" --scope $scope")
+    if o.older_hours > 0 { command.push(" --older ${o.older_hours}h") }
+    if !extra.is_empty() { command.push(" $extra") }
+    for root in o.roots {
+        if root.starts_with("-") { command.push(" --"); break }
+    }
+    for root in o.roots { command.push(" ${std.os.shell_quote(root)}") }
+    command
+}
+
+fn preview_cta(o: Options, format: incur.Format) -> incur.CtaBlock {
+    let commands = Vec.new<incur.Cta>()
+    if o.older_hours == 0 {
+        commands.push(incur.Cta.new(subcommand_line("scan", o, "--older 30d"), .Some("Preview candidates inactive for 30 days")))
+    }
+    if format != .Json {
+        commands.push(incur.Cta.new(subcommand_line("scan", o, "--json"), .Some("Inspect candidates as JSON")))
+    } else {
+        commands.push(incur.Cta.new(subcommand_line("prune", o), .Some("Delete eligible Tier 1 targets")))
+    }
+    incur.CtaBlock { commands }
+}
+
+fn invalid_args(message: str) -> incur.Outcome {
+    .Failure(incur.Error { code: "INVALID_ARGS", message: message.clone(), exit_code: .Some(2) })
+}
+
+fn invalid_root(message: str) -> incur.Outcome {
+    .Failure(incur.Error { code: "INVALID_ROOT", message: message.clone(), exit_code: .Some(2) })
+}
+
+fn tty_required(o: Options, demo: bool) -> incur.Outcome {
+    let message = if demo {
+        "--demo requires an interactive terminal"
+    } else {
+        "Interactive TUI requires a terminal. Use `bloodbank scan` to preview or `bloodbank prune` to delete."
+    }
+    let cta: Option<incur.CtaBlock> = if demo {
+        .None
+    } else {
+        .Some(incur.CtaBlock {
+            commands: [
+                incur.Cta.new(subcommand_line("scan", o), .Some("Preview worktrees and build outputs")),
+                incur.Cta.new(subcommand_line("prune", o), .Some("Delete eligible Tier 1 targets")),
+            ],
+        })
+    }
+    .Failure(incur.Error { code: "TTY_REQUIRED", message, exit_code: .Some(2), cta })
+}

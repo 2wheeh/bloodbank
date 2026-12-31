@@ -1,0 +1,102 @@
+namespace bloodbank.shared.sys
+
+// Replace the environment entirely. In particular an inherited GIT_DIR,
+// GIT_WORK_TREE or GIT_INDEX_FILE must never redirect inspection or removal.
+fn git_command(path: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.argv_command([
+        "/usr/bin/env", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "/usr/bin/git",
+        "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "-C", path.clone(),
+    ])
+    cmd.env = .Some(["LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
+    cmd.stdout = .Capture
+    cmd.timeout_ns = 6_000_000_000
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    cmd
+}
+
+priv fn inspect_command(path: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { Unsafe } {
+    let out = std.sys.run_bytes(git_command(path, args), 0) catch { std.sys.IoError { .. } => fail Unsafe {} }
+    if out.timed_out || out.truncated || out.spawn.is_some() || !out.stderr.is_empty() { fail Unsafe {} }
+    let stdout = std.text.from_utf8_slice(out.stdout) catch { std.Malformed { .. } => fail Unsafe {} }
+    .{ status: out.status, stdout: move stdout, stderr: "" }
+}
+
+fn query(path: str, args: [str], optional: bool = false) -> str needs { std.sys.Process } fails { Unsafe } {
+    let out = inspect_command(path, args)?
+    if optional && out.status == .Code(1) { return "" }
+    if out.status != .Code(0) { fail Unsafe {} }
+    move out.stdout
+}
+
+// Global and system configuration are disabled in git_command. Read the
+// effective local configuration including conditional includes and the
+// per-worktree config. Only exit 1 means no unsafe key matched.
+priv fn fallback_config(path: str) -> bool needs { std.sys.Process } {
+    let pattern = "^(filter[.].*[.](clean|smudge|process)|diff[.].*[.]textconv|core[.]sshcommand)$"
+    let local = inspect_command(path, ["config", "--local", "--includes", "--name-only",
+                                       "--get-regexp", "$pattern|^extensions[.]worktreeconfig$"]) catch {
+        Unsafe {} => return false,
+    }
+    if local.status == .Code(1) { return local.stdout.is_empty() }
+    if local.status != .Code(0) { return false }
+    // Git rejects --worktree unless the extension is enabled. When it is
+    // configured, check the combined local and per-worktree settings.
+    for key in local.stdout.lines() {
+        if key != "extensions.worktreeconfig" { return false }
+    }
+    let effective = inspect_command(path, ["config", "--includes", "--name-only", "--get-regexp", pattern]) catch {
+        Unsafe {} => return false,
+    }
+    effective.status == .Code(1) && effective.stdout.is_empty()
+}
+
+struct Status {
+    dirty: bool = false,
+    ignored: Vec<str> = [],
+}
+
+fn porcelain(path: str) -> Status needs { std.sys.Process } fails { Unsafe } {
+    if !fallback_config(path) { fail Unsafe {} }
+    let raw = query(path, ["status", "--porcelain=v1", "-z", "--ignored=matching",
+                 "--ignore-submodules=none", "--untracked-files=normal"])?
+    let status = Status {}
+    for record in std.text.split_views(raw, "\0") {
+        if record.is_empty() { continue }
+        if !record.starts_with("!! ") { return .{ dirty: true } }
+        status.ignored.push(record[3..record.len()].clone())
+    }
+    move status
+}
+
+fn hidden_edits(path: str) -> bool needs { std.sys.Process } fails { Unsafe } {
+    let index = query(path, ["ls-files", "-v", "-z"])?
+    for record in std.text.split_views(index, "\0") {
+        let bytes: [u8] = record
+        if bytes.len > 0 && (std.text.is_ascii_lower(bytes[0]) || bytes[0] == 'S') { return true }
+    }
+    false
+}
+
+fn ancestry(path: str) -> bloodbank.shared.WorktreeStatus needs { std.sys.Process } fails { Unsafe } {
+    let branch = query(path, ["branch", "--show-current"])?.trim()
+    if branch.is_empty() { return .Unmerged }
+    if branch is "main" | "master" { return .Clean }
+    let remote = query(path, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], true)?.trim()
+    let prefix = "refs/remotes/origin/"
+    if !remote.is_empty() && !remote.starts_with(prefix) { fail Unsafe {} }
+    for ref in [remote.clone(), "refs/heads/main", "refs/heads/master"] {
+        if ref.is_empty() { continue }
+        let exists = inspect_command(path, ["show-ref", "--verify", "--quiet", ref.clone()])?
+        if exists.status == .Code(1) { continue }
+        if exists.status != .Code(0) { fail Unsafe {} }
+        if ref == "$prefix$branch" || ref == "refs/heads/$branch" { return .Clean }
+        let result = inspect_command(path, ["merge-base", "--is-ancestor", "HEAD", ref.clone()])?
+        return match result.status {
+            .Code(0) => .Merged,
+            .Code(1) => .Unmerged,
+            _ => fail Unsafe {},
+        }
+    }
+    .Unmerged
+}

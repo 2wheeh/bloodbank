@@ -100,3 +100,16 @@ priv fn portable(dir: std.os.DirFd, dev: u64, mut scratch: std.bytes.Bytes, canc
     }
     result
 }
+
+// list_dir silently omits non-UTF-8 names. Both discovery and deletion
+// require a complete snapshot before processing any entry in this directory.
+pub fn names(dir: std.os.DirFd, mut scratch: std.bytes.Bytes, cancel: std.sync.Atomic<bool>)
+             -> Vec<str> needs { std.os.Libc } fails { std.os.Errno, std.Malformed } {
+    let result = Vec.new<str>()
+    let cursor = std.os.DirCursor.new()
+    while cursor.next(dir, mut scratch, 32768)? is .Some(ent) {
+        if cancel.load(.Relaxed) { fail std.os.Errno { code: std.os.ECANCELED } }
+        result.push(std.text.from_utf8_slice(scratch.view_range(ent.name_off, ent.name_off + ent.name_len))?)
+    }
+    result
+}

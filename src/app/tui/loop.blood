@@ -51,8 +51,7 @@ priv fn finish(move host: terminal.Host, status: u8) -> u8 needs {
 }
 
 fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 needs {
-    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio,
+    TuiHost, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio,
 } {
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -96,7 +95,7 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
     let result = if options.demo {
         drive(mut host, mut rt, mut state, wake, mail, .{ roots: [], cwd: "" }, allow_kitty)
     } else if move plan is .Some(request) {
-        provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+        provide { bloodbank.features.prune.LivePrune } {
             live(mut host, mut rt, mut state, wake, mail, request, allow_kitty)
         }
     } else { 2u8 }
@@ -106,9 +105,7 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
 priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.prune.Msg>,
              mut state: bloodbank.features.prune.State, wake: terminal.WakeChannel,
              mail: Mailbox, request: bloodbank.features.scan.Plan, allow_kitty: bool = false) -> u8 needs {
-    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bloodbank.features.prune.FsDrainer,
-    bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove,
+    TuiHost, bloodbank.features.prune.LivePrune, std.sys.Fs, std.sys.Process, std.sys.Clock,
 } {
     state.disk = .{ free: 0, total: 0 }
     state.begin_scan(request.roots[0])

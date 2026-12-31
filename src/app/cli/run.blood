@@ -2,112 +2,6 @@ namespace bloodbank.app
 
 priv const VERSION: str = "0.1.0"
 
-@derive(Copy, std.Json, incur.Schema)
-priv struct Disk { pub free_bytes: u64, pub total_bytes: u64 }
-
-@derive(Copy, std.Json, incur.Schema)
-priv struct Summary { pub candidates: u64, pub reclaimable_bytes: u64, pub incomplete: bool }
-
-@derive(std.Json, incur.Schema)
-priv struct Item { pub path: str, pub kind: str, pub state: str, pub size_bytes: u64, pub age_hours: u64 }
-
-@derive(std.Json, incur.Schema)
-priv struct Data { pub disk: Disk, pub summary: Summary, pub items: Vec<Item> }
-
-@derive(Copy, std.Json, incur.Schema)
-priv struct PruneSummary {
-    pub cleared_count: u64, pub cleared_bytes: u64, pub skipped_count: u64, pub failed_count: u64,
-}
-
-@derive(std.Json, incur.Schema)
-priv struct ClearedItem { pub path: str, pub cleared_bytes: u64 }
-
-@derive(std.Json, incur.Schema)
-priv struct SkippedItem { pub path: str, pub reason: str }
-
-@derive(std.Json, incur.Schema)
-priv struct FailedItem { pub path: str, pub code: str, pub message: str, pub cleared_bytes: u64 }
-
-@derive(std.Json, incur.Schema)
-priv struct Pruned {
-    pub disk_before: Disk, pub disk_after: Disk, pub elapsed_ms: u64, pub summary: PruneSummary,
-    pub cleared: Vec<ClearedItem>, pub skipped: Vec<SkippedItem>, pub failed: Vec<FailedItem>,
-}
-
-priv fn subcommand_line(sub: str, o: Options, extra: str = "") -> str {
-    let command = sub.clone()
-    for skip in o.ignore { command.push(" --ignore=${std.os.shell_quote(skip)}") }
-    if o.no_worktrees { command.push(" --no-worktrees") }
-    let scope = match o.scope { .All => "all", .Build => "build", .Worktrees => "worktrees" }
-    command.push(" --scope $scope")
-    if o.older_hours > 0 { command.push(" --older ${o.older_hours}h") }
-    if !extra.is_empty() { command.push(" $extra") }
-    for root in o.roots {
-        if root.starts_with("-") { command.push(" --"); break }
-    }
-    for root in o.roots { command.push(" ${std.os.shell_quote(root)}") }
-    command
-}
-
-priv fn disk(stats: bloodbank.shared.DiskStats) -> Disk {
-    .{ free_bytes: stats.free, total_bytes: stats.total }
-}
-
-priv fn preview(report: bloodbank.shared.ScanReport) -> Data {
-    let items = Vec.new<Item>()
-    let bytes = bloodbank.features.prune.reclaimable(report.items, false)
-    for c in report.items {
-        let state = if c.kind is .Worktree { c.badge() } else { "ready" }
-        let kind = if c.kind is .Worktree { "worktree" } else { c.name.clone() }
-        items.push(.{ path: "${c.root}${c.name}", kind, state, size_bytes: c.bytes, age_hours: c.age_hours })
-    }
-    Data {
-        disk: disk(report.disk),
-        summary: .{ candidates: items.len(), reclaimable_bytes: bytes, incomplete: report.incomplete || report.partial },
-        items: move items,
-    }
-}
-
-priv fn preview_cta(o: Options, format: incur.Format) -> incur.CtaBlock {
-    let commands = Vec.new<incur.Cta>()
-    if o.older_hours == 0 {
-        commands.push(incur.Cta.new(subcommand_line("scan", o, "--older 30d"), .Some("Preview candidates inactive for 30 days")))
-    }
-    if format != .Json {
-        commands.push(incur.Cta.new(subcommand_line("scan", o, "--json"), .Some("Inspect candidates as JSON")))
-    } else {
-        commands.push(incur.Cta.new(subcommand_line("prune", o), .Some("Delete eligible Tier 1 targets")))
-    }
-    incur.CtaBlock { commands }
-}
-
-priv fn prune_data(move report: bloodbank.features.prune.PruneReport) -> Pruned {
-    let bytes = 0u64
-    let cleared = Vec.new<ClearedItem>()
-    for item in report.cleared {
-        bytes = bytes.saturating_add(item.cleared_bytes)
-        cleared.push(.{ path: item.path.clone(), cleared_bytes: item.cleared_bytes })
-    }
-    let skipped = Vec.new<SkippedItem>()
-    for item in report.skipped {
-        skipped.push(.{ path: item.path.clone(), reason: item.reason.clone() })
-    }
-    let failed = Vec.new<FailedItem>()
-    for item in report.failed {
-        bytes = bytes.saturating_add(item.cleared_bytes)
-        failed.push(.{ path: item.path.clone(), code: item.code.clone(), message: item.message.clone(), cleared_bytes: item.cleared_bytes })
-    }
-    let summary = PruneSummary {
-        cleared_count: cleared.len(), cleared_bytes: bytes,
-        skipped_count: skipped.len(), failed_count: failed.len(),
-    }
-    Pruned {
-        disk_before: disk(report.disk_before), disk_after: disk(report.disk_after),
-        elapsed_ms: report.elapsed_ms, summary: move summary,
-        cleared: move cleared, skipped: move skipped, failed: move failed,
-    }
-}
-
 priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
     let leaf = std.path.trim_dir_in(.Posix, path)
     while leaf.ends_with("/.") {
@@ -223,37 +117,8 @@ priv fn build_cli() -> incur.Cli fails { std.NotFound } {
     cli
 }
 
-priv fn invalid_args(message: str) -> incur.Outcome {
-    .Failure(incur.Error { code: "INVALID_ARGS", message: message.clone(), exit_code: .Some(2) })
-}
-
-priv fn invalid_root(message: str) -> incur.Outcome {
-    .Failure(incur.Error { code: "INVALID_ROOT", message: message.clone(), exit_code: .Some(2) })
-}
-
-priv fn tty_required(o: Options, demo: bool) -> incur.Outcome {
-    let message = if demo {
-        "--demo requires an interactive terminal"
-    } else {
-        "Interactive TUI requires a terminal. Use `bloodbank scan` to preview or `bloodbank prune` to delete."
-    }
-    let cta: Option<incur.CtaBlock> = if demo {
-        .None
-    } else {
-        .Some(incur.CtaBlock {
-            commands: [
-                incur.Cta.new(subcommand_line("scan", o), .Some("Preview worktrees and build outputs")),
-                incur.Cta.new(subcommand_line("prune", o), .Some("Delete eligible Tier 1 targets")),
-            ],
-        })
-    }
-    .Failure(incur.Error { code: "TTY_REQUIRED", message, exit_code: .Some(2), cta })
-}
-
-fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = false, program: Option<str> = .None) -> u8 needs {
-    incur.Host, std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, bloodbank.shared.sys.DiskSpace,
-} {
+fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = false, program: Option<str> = .None)
+           -> u8 needs { AppHost } {
     let cli = build_cli() catch {
         std.NotFound {} => {
             incur.cli.write_line("bloodbank: internal CLI configuration error")
@@ -261,7 +126,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
         },
     }
     let exit_override: Option<u8> = .None
-    let code = provide { bloodbank.shared.sys.LiveGitInspect, bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitRemove } {
+    let code = provide { bloodbank.features.prune.LivePrune } {
         cli.serve_with(incur.cli.Invocation { argv: args.to_vec(), program: program.clone(), tty }, { mut c => {
             if c.route.is_empty() {
                 let cmd = incur.Commands.read<TuiCmd>(c, "")
@@ -284,7 +149,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
                     }
                     let plan = prepare(o, cwd, false, min_build_bytes) catch { Error.Invalid(message) => return invalid_root(message) }
                     let report = bloodbank.features.scan.scan(plan)
-                    c.ok(preview(report)).with_cta(preview_cta(o, c.format))
+                    c.ok(report.to_preview_data()).with_cta(preview_cta(o, c.format))
                 },
                 .Prune(cmd) => {
                     let o = cmd.to_options() catch {
@@ -299,7 +164,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
                     let status = result.status()
                     if status != 0 { exit_override = .Some(status) }
                     let has_skipped = !result.skipped.is_empty()
-                    let outcome = c.ok(prune_data(move result))
+                    let outcome = c.ok(result.to_prune_data())
                     if status != 0 || has_skipped {
                         outcome.with_cta(incur.CtaBlock {
                             commands: [incur.Cta.new(subcommand_line("scan", o), .Some("Inspect remaining outputs"))],
@@ -314,10 +179,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
     exit_override ?? code
 }
 
-pub fn start() -> u8 needs {
-    incur.Host, std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, bloodbank.shared.sys.DiskSpace,
-} {
+pub fn start() -> u8 needs { AppHost } {
     let args: Vec<str> = []
     while std.sys.Env.arg_bytes(args.len()) is .Some(arg) { args.push(std.text.from_utf8_lossy(arg.view_of())) }
     let program: Option<str> = if std.sys.Env.arg0_bytes() is .Some(path) { .Some(std.text.from_utf8_lossy(path.view_of())) } else { .None }
