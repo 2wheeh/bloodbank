@@ -16,7 +16,7 @@ test "kitty base64 encoder matches RFC 4648 test vectors" {
     assert b64(b"foobar") == "Zm9vYmFy"
 }
 
-test "RGBA Porter-Duff blend, disjoint fill_cut, and bottom-right aspect padding" {
+test "RGBA Porter-Duff blend and disjoint fill_cut preserve transparency" {
     let c = RgbaCanvas.new(6, 6)
     c.fill_rect(0, 0, 6, 6, 0xec143c, 255)
     c.blend_px(2, 2, 0x45657d, 0x99)
@@ -32,17 +32,6 @@ test "RGBA Porter-Duff blend, disjoint fill_cut, and bottom-right aspect padding
     assert cut.pixels[3] == 0
     assert cut.pixels[4 + 3] == 0x99
     assert cut.pixels[(2 * 6 + 2) * 4 + 3] == 0x99
-
-    let pad = RgbaCanvas.pad_to_aspect(RgbaCanvas { w: 4, h: 2, pixels: Vec.filled(4 * 2 * 4, 255u8) }, 1, 1)
-    assert pad.w == 4 && pad.h == 4
-    assert pad.pixels[3] == 0
-    assert pad.pixels[(1 * 4) * 4 + 3] == 0
-    assert pad.pixels[(2 * 4) * 4 + 3] == 255
-    assert pad.pixels[(3 * 4 + 3) * 4 + 3] == 255
-
-    let up = RgbaCanvas.upscale(RgbaCanvas { w: 1, h: 1, pixels: [10u8, 20, 30, 255] }, 2)
-    assert up.w == 2 && up.h == 2 && up.pixels.len() == 16
-    assert up.pixels[12] == 10 && up.pixels[13] == 20 && up.pixels[14] == 30 && up.pixels[15] == 255
 }
 
 test "kitty_write_place frames single and chunked transfers and replaces previous id atomically" {

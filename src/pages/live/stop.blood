@@ -21,18 +21,18 @@ fn stop_geom_for(l: Layout, kitty: bool) -> StopGeom {
     let panel_bottom = 3u16 + l.body - 1u16
     if kitty {
         if l.width >= 56 && l.body >= 22 {
-            let reserve = (26u16 - l.pad_x.to_u16()).to_u8()
+            let reserve = (22u16 - l.pad_x.to_u16()).to_u8()
             return StopGeom {
-                tier: .Full, x: 1u16 + l.width - 26u16, y: panel_bottom + 1u16 - 10u16,
-                w: 26, h: 10, hw_y: panel_bottom - 6u16, callout_x: 14, callout_w: 12,
+                tier: .Full, x: 1u16 + l.width - 22u16, y: panel_bottom + 1u16 - 10u16,
+                w: 22, h: 10, hw_y: panel_bottom - 6u16, callout_x: 12, callout_w: 10,
                 can_bob: true, footer_reserve: reserve,
             }
         }
         if l.width >= 44 && l.body >= 17 {
-            let reserve = (22u16 - l.pad_x.to_u16()).to_u8()
+            let reserve = (20u16 - l.pad_x.to_u16()).to_u8()
             return StopGeom {
-                tier: .Medium, x: 1u16 + l.width - 22u16, y: panel_bottom + 1u16 - 8u16,
-                w: 22, h: 8, hw_y: panel_bottom - 5u16, callout_x: 12, callout_w: 10,
+                tier: .Medium, x: 1u16 + l.width - 20u16, y: panel_bottom + 1u16 - 8u16,
+                w: 20, h: 8, hw_y: panel_bottom - 5u16, callout_x: 11, callout_w: 9,
                 can_bob: true, footer_reserve: reserve,
             }
         }

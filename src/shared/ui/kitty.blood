@@ -122,59 +122,6 @@ pub fn RgbaCanvas.blit_scaled_y(mut dst: RgbaCanvas, src: RgbaCanvas, dst_x: i64
     }
 }
 
-// Pad transparent space on top and left so output matches target_w:target_h, anchoring src bottom-right.
-pub fn RgbaCanvas.pad_to_aspect(move src: RgbaCanvas, target_w: u64, target_h: u64) -> RgbaCanvas {
-    if src.w == 0 || src.h == 0 || target_w == 0 || target_h == 0 { return src }
-    let out_w = src.w
-    let out_h = src.h
-    if src.w * target_h < target_w * src.h {
-        out_w = (target_w * src.h + target_h - 1) / target_h
-    } else if src.w * target_h > target_w * src.h {
-        out_h = (src.w * target_h + target_w - 1) / target_w
-    }
-    if out_w == src.w && out_h == src.h { return src }
-    let dst = RgbaCanvas.new(out_w, out_h)
-    let ox = out_w - src.w
-    let oy = out_h - src.h
-    for y in 0u64..src.h {
-        let srow = y * src.w * 4
-        let drow = (oy + y) * out_w * 4 + ox * 4
-        for b in 0u64..(src.w * 4) {
-            dst.pixels[drow + b] = src.pixels[srow + b]
-        }
-    }
-    dst
-}
-
-pub fn RgbaCanvas.upscale(move src: RgbaCanvas, factor: u64) -> RgbaCanvas {
-    if factor <= 1 { return src }
-    let dw = src.w * factor
-    let dh = src.h * factor
-    let dst = RgbaCanvas.new(dw, dh)
-    for sy in 0u64..src.h {
-        let srow = sy * src.w * 4
-        for sx in 0u64..src.w {
-            let si = srow + sx * 4
-            let r = src.pixels[si]
-            let g = src.pixels[si + 1]
-            let b = src.pixels[si + 2]
-            let a = src.pixels[si + 3]
-            if a == 0 { continue }
-            for fy in 0u64..factor {
-                let drow = (sy * factor + fy) * dw * 4
-                for fx in 0u64..factor {
-                    let di = drow + (sx * factor + fx) * 4
-                    dst.pixels[di] = r
-                    dst.pixels[di + 1] = g
-                    dst.pixels[di + 2] = b
-                    dst.pixels[di + 3] = a
-                }
-            }
-        }
-    }
-    dst
-}
-
 priv const B64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 pub fn base64_encode(data: [u8], mut out: std.bytes.Bytes) {

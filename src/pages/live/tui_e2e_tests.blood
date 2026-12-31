@@ -589,16 +589,19 @@ test "kitty graphics stop overlay clears backing cells, renders distinct animati
 
     let l_full = layout(112, 32, false)
     let sg_full = stop_geom_for(l_full, true)
+    assert sg_full.w == 22 && sg_full.h == 10
     assert !stop_hit_for(l_full, true, (sg_full.x + 2).to_u32(), (sg_full.y + 1).to_u32())
     assert stop_hit_for(l_full, true, (sg_full.x + sg_full.callout_x + 4).to_u32(), sg_full.y.to_u32())
-    assert stop_hit_for(l_full, true, (sg_full.x + 20).to_u32(), (sg_full.hw_y + 4).to_u32())
+    assert stop_hit_for(l_full, true, (sg_full.x + 16).to_u32(), (sg_full.hw_y + 4).to_u32())
 
     s.stop_lift_ms = 300
     s.scan_ms = 0
     s.stop_pressed = false
-    let low = render_stop_rgba(s, sg_full, 16, 34)
+    let low = render_stop_rgba(s, sg_full, 20, 40)
+    let low_logical = render_stop_rgba(s, sg_full, 10, 20)
+    assert low.w == 440 && low.h == 400 && same_pixels(low, low_logical)
     s.scan_ms = 1000
-    let high = render_stop_rgba(s, sg_full, 16, 34)
+    let high = render_stop_rgba(s, sg_full, 20, 40)
     assert !same_pixels(low, high)
 
     s.scan_ms = 0
