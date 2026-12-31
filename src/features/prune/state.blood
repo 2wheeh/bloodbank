@@ -43,6 +43,7 @@ pub struct State {
     incomplete: bool = false,
     partial: bool = false,
     no_anim: bool = false,
+    kitty_graphics: bool = false,
     capacity: u64 = 0,
     disk: bloodbank.shared.DiskStats = .{ free: 38_600_000_000, total: 926_000_000_000 },
     elapsed_ms: u64 = 0,

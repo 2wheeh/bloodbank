@@ -417,7 +417,7 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     s.scan_ms = 0
     s.stop_lift_ms = 300
     frame(mut a, mut s)
-    let sg = stop_geom(layout(112, 32, false))
+    let sg = stop_geom_for(layout(112, 32, false), false)
     let cx = (sg.x + sg.callout_x).to_u64()
     let sz_y = (sg.hw_y - 3).to_u64()
     assert a.row(sz_y).contains("2.5 GB")
@@ -468,8 +468,8 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     // Space and clicking the empty top-left notch are ignored; button click triggers StopScan.
     a.rt.grid.glyphs = .Octant
     frame(mut a, mut s)
-    assert !stop_hit(layout(112, 32, false), (sg.x + 2).to_u32(), (sg.y + 1).to_u32())
-    assert stop_hit(layout(112, 32, false), (sg.x + sg.callout_x + 4).to_u32(), sg.y.to_u32())
+    assert !stop_hit_for(layout(112, 32, false), false, (sg.x + 2).to_u32(), (sg.y + 1).to_u32())
+    assert stop_hit_for(layout(112, 32, false), false, (sg.x + sg.callout_x + 4).to_u32(), sg.y.to_u32())
     let notch_x = (sg.x + 2).to_u64() + 1
     let notch_y = (sg.y + 1).to_u64() + 1
     let hit_x = (sg.x + sg.callout_x + 4).to_u64() + 1
@@ -540,4 +540,82 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     s.loaded(.{ items: [], partial: false, incomplete: false })
     frame(mut a, mut s)
     assert !a.contains("Partial") && !a.contains("[r] Rescan")
+}
+
+priv fn same_pixels(a: bloodbank.shared.ui.RgbaCanvas, b: bloodbank.shared.ui.RgbaCanvas) -> bool {
+    if a.w != b.w || a.h != b.h || a.pixels.len() != b.pixels.len() { return false }
+    for i in 0u64..a.pixels.len() {
+        if a.pixels[i] != b.pixels[i] { return false }
+    }
+    true
+}
+
+test "kitty graphics stop overlay clears backing cells, renders distinct animation frames, and preserves scan protocol events" {
+    let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
+    s.begin_scan(.Pulse, "/home/dev/code")
+    s.sync_scan(7, 25_800_000_000, 2)
+    assert stop_kitty_key(s, layout(112, 32, false), 16, 34).is_none()
+
+    // Protocol replies and resize events must still flow through route() while scanning.
+    assert !route(mut a.rt, mut s, .Mode { mode: 2026, value: 1 })
+    assert a.rt.caps.sync
+    assert !route(mut a.rt, mut s, .TermVersion { kind: .Ghostty, major: 1, minor: 3, patch: 0 })
+    assert a.rt.caps.kind == .Ghostty
+    assert !route(mut a.rt, mut s, .Resize { cols: 120, rows: 36, width: 1920, height: 1224, inband: true })
+    assert a.rt.cols == 120 && a.rt.rows == 36
+    a.resize(112, 32)
+
+    advance(mut a, mut s, 500)
+    assert stop_kitty_key(s, layout(112, 32, false), 16, 34).is_some()
+    for (cols, rows) in [(140u16, 40u16), (112, 32), (80, 24), (60, 18), (42, 14)] {
+        a.resize(cols, rows)
+        frame(mut a, mut s)
+        let l = layout(cols, rows, false)
+        let sg = stop_geom_for(l, true)
+        if sg.tier == .Pill {
+            assert stop_kitty_key(s, l, 16, 34).is_none()
+        } else {
+            let ov = tui.ROOT_ID.child("stop_ov").child("stop")
+            if tui.canvas_area(a.rt.view.decl, a.rt.laid, ov) is .Some(area) {
+                for y in area.y.to_u64()..area.bottom() {
+                    for x in area.x.to_u64()..area.right() {
+                        assert terminal.cell_text(a.rt.grid, x, y) == " "
+                    }
+                }
+            }
+        }
+    }
+
+    let l_full = layout(112, 32, false)
+    let sg_full = stop_geom_for(l_full, true)
+    assert !stop_hit_for(l_full, true, (sg_full.x + 2).to_u32(), (sg_full.y + 1).to_u32())
+    assert stop_hit_for(l_full, true, (sg_full.x + sg_full.callout_x + 4).to_u32(), sg_full.y.to_u32())
+    assert stop_hit_for(l_full, true, (sg_full.x + 20).to_u32(), (sg_full.hw_y + 4).to_u32())
+
+    s.stop_lift_ms = 300
+    s.scan_ms = 0
+    s.stop_pressed = false
+    let low = render_stop_rgba(s, sg_full, 16, 34)
+    s.scan_ms = 1000
+    let high = render_stop_rgba(s, sg_full, 16, 34)
+    assert !same_pixels(low, high)
+
+    s.scan_ms = 0
+    s.stop_lift_ms = 0
+    let lift0 = render_stop_rgba(s, sg_full, 16, 34)
+    s.stop_lift_ms = 135
+    let lift135 = render_stop_rgba(s, sg_full, 16, 34)
+    assert !same_pixels(low, lift0) && !same_pixels(lift0, lift135)
+
+    s.stop_lift_ms = 300
+    s.stop_pressed = true
+    s.stop_press_ms = 60
+    let slam = render_stop_rgba(s, sg_full, 16, 34)
+    assert !same_pixels(low, slam)
+
+    s.stop_pressed = false
+    let sg_compact = stop_geom_for(layout(60, 18, false), true)
+    let compact = render_stop_rgba(s, sg_compact, 16, 34)
+    assert compact.w != low.w || compact.h != low.h
 }

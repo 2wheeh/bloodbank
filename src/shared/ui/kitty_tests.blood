@@ -1,0 +1,70 @@
+namespace bloodbank.shared.ui
+
+priv fn b64(input: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    base64_encode(input, mut out)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+test "kitty base64 encoder matches RFC 4648 test vectors" {
+    assert b64(b"") == ""
+    assert b64(b"f") == "Zg=="
+    assert b64(b"fo") == "Zm8="
+    assert b64(b"foo") == "Zm9v"
+    assert b64(b"foob") == "Zm9vYg=="
+    assert b64(b"fooba") == "Zm9vYmE="
+    assert b64(b"foobar") == "Zm9vYmFy"
+}
+
+test "RGBA Porter-Duff blend, disjoint fill_cut, and bottom-right aspect padding" {
+    let c = RgbaCanvas.new(6, 6)
+    c.fill_rect(0, 0, 6, 6, 0xec143c, 255)
+    c.blend_px(2, 2, 0x45657d, 0x99)
+    let i = (2 * 6 + 2) * 4
+    // 0x99 / 255 = 0.6 -> blended red = round(0x45 * 0.6 + 0xec * 0.4) = 136
+    assert c.pixels[i] >= 135 && c.pixels[i] <= 137
+    assert c.pixels[i + 1] >= 68 && c.pixels[i + 1] <= 70
+    assert c.pixels[i + 2] >= 98 && c.pixels[i + 2] <= 100
+    assert c.pixels[i + 3] == 255
+
+    let cut = RgbaCanvas.new(6, 6)
+    cut.fill_cut(0, 0, 6, 6, 0x45657d, 1, 0x99)
+    assert cut.pixels[3] == 0
+    assert cut.pixels[4 + 3] == 0x99
+    assert cut.pixels[(2 * 6 + 2) * 4 + 3] == 0x99
+
+    let pad = RgbaCanvas.pad_to_aspect(RgbaCanvas { w: 4, h: 2, pixels: Vec.filled(4 * 2 * 4, 255u8) }, 1, 1)
+    assert pad.w == 4 && pad.h == 4
+    assert pad.pixels[3] == 0
+    assert pad.pixels[(1 * 4) * 4 + 3] == 0
+    assert pad.pixels[(2 * 4) * 4 + 3] == 255
+    assert pad.pixels[(3 * 4 + 3) * 4 + 3] == 255
+
+    let up = RgbaCanvas.upscale(RgbaCanvas { w: 1, h: 1, pixels: [10u8, 20, 30, 255] }, 2)
+    assert up.w == 2 && up.h == 2 && up.pixels.len() == 16
+    assert up.pixels[12] == 10 && up.pixels[13] == 20 && up.pixels[14] == 30 && up.pixels[15] == 255
+}
+
+test "kitty_write_place frames single and chunked transfers and replaces previous id atomically" {
+    let small = RgbaCanvas.new(1, 1)
+    small.blend_px(0, 0, 0xff0000, 255)
+    let out = std.bytes.Bytes.new()
+    kitty_write_place(mut out, small, 9001, 9002, 10, 5, 4, 2, true)
+    let s = std.bytes.Bytes.into_str_lossy(move out)
+    assert s.starts_with("\u{1b}[?2026h\u{1b}7\u{1b}[6;11H\u{1b}_Ga=T,f=32,s=1,v=1,t=d,i=9001,p=1,c=4,r=2,C=1,q=2,m=0;/wAA/w==\u{1b}\\")
+    assert s.contains("\u{1b}_Ga=d,d=I,i=9002,q=2\u{1b}\\")
+    assert s.ends_with("\u{1b}8\u{1b}[?2026l")
+
+    let big = RgbaCanvas.new(40, 40) // 6400 RGBA bytes -> 8536 base64 bytes -> 3 chunks
+    let bout = std.bytes.Bytes.new()
+    kitty_write_place(mut bout, big, 9002, 0, 0, 0, 10, 5, false)
+    let bs = std.bytes.Bytes.into_str_lossy(move bout)
+    assert bs.starts_with("\u{1b}7\u{1b}[1;1H\u{1b}_Ga=T,f=32,s=40,v=40,t=d,i=9002,p=1,c=10,r=5,C=1,q=2,m=1;")
+    assert bs.contains("\u{1b}_Gm=1,q=2;")
+    assert bs.contains("\u{1b}_Gm=0,q=2;")
+    assert !bs.contains("a=d") && !bs.contains("2026")
+
+    let del = std.bytes.Bytes.new()
+    kitty_write_delete(mut del, 9001, true)
+    assert std.bytes.Bytes.into_str_lossy(move del) == "\u{1b}[?2026h\u{1b}_Ga=d,d=I,i=9001,q=2\u{1b}\\\u{1b}[?2026l"
+}

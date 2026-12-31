@@ -1,0 +1,389 @@
+namespace bloodbank.pages.live
+
+@derive(Eq)
+pub struct StopKittyKey {
+    pub tier: StopTier,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub cell_w: u32,
+    pub cell_h: u32,
+    pub bytes_str: str,
+    pub lift_step: u8,
+    pub slam_step: u8,
+    pub lamp_step: u8,
+    pub bob_dy: i8,
+    pub fade_step: u8,
+    pub pressed: bool,
+}
+
+priv fn vrect(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, x: i64, y: i64, w: i64, h: i64, rgb: u32, alpha: u8 = 255) {
+    c.fill_rect(ox + x * 2, oy + y * 2, w * 2, h * 2, rgb, alpha)
+}
+
+priv fn vcut(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, x: i64, y: i64, w: i64, h: i64, rgb: u32, n: i64 = 1, alpha: u8 = 255) {
+    c.fill_cut(ox + x * 2, oy + y * 2, w * 2, h * 2, rgb, n * 2, alpha)
+}
+
+priv fn draw_bolt(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, x: i64, y: i64) {
+    vrect(mut c, ox, oy, x - 1, y - 1, 3, 3, 0x131b24)
+    vrect(mut c, ox, oy, x - 1, y - 1, 2, 2, 0xacbdcb)
+    vrect(mut c, ox, oy, x, y, 1, 1, 0x344958)
+    vrect(mut c, ox, oy, x + 1, y - 1, 1, 1, 0x536477)
+}
+
+priv fn draw_bolts(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, x: i64, y: i64, u: i64, v: i64) {
+    draw_bolt(mut c, ox, oy, x, y)
+    draw_bolt(mut c, ox, oy, u, y)
+    draw_bolt(mut c, ox, oy, x, v)
+    draw_bolt(mut c, ox, oy, u, v)
+}
+
+priv fn draw_v4_stripes(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, x: i64, y: i64, w: i64, h: i64) {
+    vrect(mut c, ox, oy, x, y, w, h, 0x131b24)
+    for i in 0i64..h {
+        let color = if i == 0 { 0xffcf85u32 } else { 0xf2b576u32 }
+        for j in 0i64..w {
+            if (i + j) % 6 < 3 {
+                vrect(mut c, ox, oy, x + j, y + i, 1, 1, color)
+            }
+        }
+    }
+}
+
+priv fn draw_v4_emergency(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, cx: i64, top: i64, color: u32) {
+    // Exact v4.html pixel font: E(4) M(5) E(4) R(4) G(4) E(4) N(4) C(4) Y(5), total width 46.
+    let widths: [i64; 9] = [4, 5, 4, 4, 4, 4, 4, 4, 5]
+    let rows: [[u8; 6]; 9] = [
+        [15, 8, 14, 8, 8, 15],
+        [17, 27, 21, 17, 17, 17],
+        [15, 8, 14, 8, 8, 15],
+        [14, 9, 9, 14, 10, 9],
+        [7, 8, 8, 11, 9, 7],
+        [15, 8, 14, 8, 8, 15],
+        [9, 13, 13, 11, 11, 9],
+        [7, 8, 8, 8, 8, 7],
+        [17, 17, 10, 4, 4, 4],
+    ]
+    let total = 46i64
+    let gx = cx - total / 2
+    for gi in 0u64..9 {
+        let w = widths[gi]
+        for ry in 0u64..6 {
+            let bits = rows[gi][ry]
+            for rx in 0i64..w {
+                if (bits.to_u64() & (1u64 << (w - 1 - rx).to_u64())) != 0 {
+                    vrect(mut c, ox, oy, gx + rx, top + ry.to_i64(), 1, 1, color)
+                }
+            }
+        }
+        gx += w + 1
+    }
+}
+
+priv fn glyph_6x9(ch: std.text.Char) -> (i64, [u8; 9]) {
+    if ch == '0' { (6, [0x1e, 0x33, 0x33, 0x37, 0x3b, 0x33, 0x33, 0x33, 0x1e]) }
+    else if ch == '1' { (6, [0x0c, 0x1c, 0x3c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x3f]) }
+    else if ch == '2' { (6, [0x1e, 0x33, 0x03, 0x06, 0x0c, 0x18, 0x30, 0x30, 0x3f]) }
+    else if ch == '3' { (6, [0x1e, 0x33, 0x03, 0x06, 0x1c, 0x06, 0x03, 0x33, 0x1e]) }
+    else if ch == '4' { (6, [0x06, 0x0e, 0x16, 0x26, 0x3f, 0x06, 0x06, 0x06, 0x06]) }
+    else if ch == '5' { (6, [0x3f, 0x30, 0x30, 0x3e, 0x03, 0x03, 0x03, 0x33, 0x1e]) }
+    else if ch == '6' { (6, [0x1c, 0x30, 0x30, 0x3e, 0x33, 0x33, 0x33, 0x33, 0x1e]) }
+    else if ch == '7' { (6, [0x3f, 0x03, 0x06, 0x06, 0x0c, 0x0c, 0x18, 0x18, 0x18]) }
+    else if ch == '8' { (6, [0x1e, 0x33, 0x33, 0x33, 0x1e, 0x33, 0x33, 0x33, 0x1e]) }
+    else if ch == '9' { (6, [0x1e, 0x33, 0x33, 0x33, 0x1f, 0x03, 0x03, 0x06, 0x1c]) }
+    else if ch == '.' { (3, [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06]) }
+    else if ch == ' ' { (4, [0; 9]) }
+    else if ch == '[' { (4, [0x0e, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0e]) }
+    else if ch == ']' { (4, [0x0e, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0x0e]) }
+    else if ch == 'E' { (6, [0x3f, 0x30, 0x30, 0x30, 0x3e, 0x30, 0x30, 0x30, 0x3f]) }
+    else if ch == 'n' { (6, [0x00, 0x00, 0x3e, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33]) }
+    else if ch == 't' { (5, [0x0c, 0x0c, 0x1f, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x07]) }
+    else if ch == 'e' { (6, [0x00, 0x00, 0x1e, 0x33, 0x3f, 0x30, 0x30, 0x30, 0x1e]) }
+    else if ch == 'r' { (5, [0x00, 0x00, 0x16, 0x1b, 0x18, 0x18, 0x18, 0x18, 0x18]) }
+    else if ch == 'K' { (6, [0x33, 0x36, 0x3c, 0x38, 0x38, 0x3c, 0x36, 0x33, 0x33]) }
+    else if ch == 'M' { (6, [0x33, 0x3f, 0x3f, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33]) }
+    else if ch == 'G' { (6, [0x1e, 0x33, 0x30, 0x30, 0x37, 0x33, 0x33, 0x33, 0x1e]) }
+    else if ch == 'T' { (6, [0x3f, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c]) }
+    else if ch == 'P' { (6, [0x3e, 0x33, 0x33, 0x33, 0x3e, 0x30, 0x30, 0x30, 0x30]) }
+    else if ch == 'B' { (6, [0x3e, 0x33, 0x33, 0x33, 0x3e, 0x33, 0x33, 0x33, 0x3e]) }
+    else { (5, [0; 9]) }
+}
+
+priv fn draw_text_6x9(mut c: bloodbank.shared.ui.RgbaCanvas, cx: i64, top: i64, text: str, rgb: u32, alpha: u8) {
+    let total = 0i64
+    let first = true
+    for ch in text.chars() {
+        let (gw, _) = glyph_6x9(ch)
+        if !first { total += 1 }
+        total += gw
+        first = false
+    }
+    let x = cx - total / 2
+    for ch in text.chars() {
+        let (gw, rows) = glyph_6x9(ch)
+        for ry in 0u64..9 {
+            let bits = rows[ry]
+            for rx in 0i64..gw {
+                if (bits.to_u64() & (1u64 << (gw - 1 - rx).to_u64())) != 0 {
+                    c.blend_px(x + rx, top + ry.to_i64(), rgb, alpha)
+                }
+            }
+        }
+        x += gw + 1
+    }
+}
+
+priv fn glyph_5x7(ch: std.text.Char) -> [u8; 7] {
+    if ch == 'R' { [0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11] }
+    else if ch == 'E' { [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f] }
+    else if ch == 'A' { [0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11] }
+    else if ch == 'D' { [0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c] }
+    else if ch == 'Y' { [0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04] }
+    else { [0; 7] }
+}
+
+priv fn draw_ready_5x7(mut c: bloodbank.shared.ui.RgbaCanvas, cx: i64, top: i64, rgb: u32, alpha: u8) {
+    let text = "READY"
+    let x = cx - 14 // 5 glyphs * 5px + 4 gaps = 29px
+    for ch in text.chars() {
+        let rows = glyph_5x7(ch)
+        for ry in 0u64..7 {
+            let bits = rows[ry]
+            for rx in 0i64..5 {
+                if (bits.to_u64() & (1u64 << (4 - rx).to_u64())) != 0 {
+                    c.blend_px(x + rx, top + ry.to_i64(), rgb, alpha)
+                }
+            }
+        }
+        x += 6
+    }
+}
+
+priv fn kitty_lift_step(s: bloodbank.features.prune.State) -> u8 {
+    if s.no_anim || !s.stop_revealed || s.stop_lift_ms >= 300 { return 7 }
+    std.num.min(6u64, s.stop_lift_ms * 7 / 300).to_u8()
+}
+
+priv fn kitty_slam_step(s: bloodbank.features.prune.State) -> u8 {
+    if !s.stop_pressed { return 0 }
+    if s.no_anim { return 5 }
+    std.num.min(4u64, s.stop_press_ms * 5 / 160).to_u8()
+}
+
+priv fn kitty_lamp_step(s: bloodbank.features.prune.State) -> u8 {
+    if s.stop_pressed { return 255 }
+    if s.no_anim { return 254 }
+    let phase = (s.scan_ms % 1800) / 150
+    (if phase <= 6 { phase } else { 12 - phase }).to_u8()
+}
+
+priv fn kitty_lamp_alpha(step: u8) -> u8 {
+    if step == 255 { return 0 }
+    if step == 254 { return 70 }
+    (15u32 + (step.to_u32() * 174u32) / 6u32).to_u8()
+}
+
+priv fn kitty_bob_dy(s: bloodbank.features.prune.State) -> i8 {
+    if s.no_anim { return 0 }
+    let angle = 6.283185307 * (s.scan_ms % 2000).to_f64() / 2000.0
+    std.f64.round(2.0 * std.f64.cos(angle)).to_i8()
+}
+
+priv fn kitty_fade_step(s: bloodbank.features.prune.State) -> u8 {
+    if s.no_anim || !s.stop_revealed || s.stop_lift_ms >= 240 { return 16 }
+    std.num.min(16u64, s.stop_lift_ms * 16 / 240).to_u8()
+}
+
+priv fn build_cap_canvas(lamp_alpha: u8) -> bloodbank.shared.ui.RgbaCanvas {
+    let cap = bloodbank.shared.ui.RgbaCanvas.new(30, 30)
+    vcut(mut cap, 0, 0, 0, 1, 15, 14, 0xa50629, 2)
+    vcut(mut cap, 0, 0, 0, 0, 15, 12, 0xec143c, 2)
+    if lamp_alpha > 0 {
+        vcut(mut cap, 0, 0, 1, 1, 13, 10, 0xff4460, 2, lamp_alpha)
+    }
+    vrect(mut cap, 0, 0, 2, 0, 11, 1, 0xff6976)
+    vrect(mut cap, 0, 0, 1, 2, 1, 6, 0xff6976)
+    vrect(mut cap, 0, 0, 3, 1, 6, 1, 0xffc8ba)
+    vrect(mut cap, 0, 0, 2, 2, 2, 2, 0xff8991)
+    vrect(mut cap, 0, 0, 12, 4, 1, 6, 0xd00832)
+    vrect(mut cap, 0, 0, 3, 12, 9, 1, 0xbf0930)
+    // Exact v4.html cross(4, 3): 7x7 white medical cross.
+    vrect(mut cap, 0, 0, 6, 3, 3, 7, 0xffffff)
+    vrect(mut cap, 0, 0, 4, 5, 7, 3, 0xffffff)
+    cap
+}
+
+priv fn build_visor_canvas() -> bloodbank.shared.ui.RgbaCanvas {
+    let v = bloodbank.shared.ui.RgbaCanvas.new(60, 40)
+    // Outer chamfered frame (v4.html shifted by (-52, 0)).
+    vcut(mut v, 0, 0, 0, 0, 30, 20, 0x0d151e, 3)
+    vcut(mut v, 0, 0, 1, 1, 28, 18, 0x243443, 2)
+    vcut(mut v, 0, 0, 2, 1, 26, 17, 0xacbdcb, 2)
+    vcut(mut v, 0, 0, 3, 2, 24, 16, 0x536477, 2)
+    vcut(mut v, 0, 0, 4, 3, 22, 14, 0x162b3c)
+    // Clear window cutout back to transparent before filling translucent glass.
+    v.clear_rect(10, 8, 40, 24)
+    v.fill_rect(10, 8, 40, 24, 0x45657d, 0x99)
+    // Three exact diagonal glare bands inside (10..50, 8..32).
+    for ly in 8i64..32 {
+        for lx in 10i64..50 {
+            let d = lx + ly
+            if (d >= 24 && d <= 29 && ly < 20) || (d >= 34 && d <= 35 && ly < 26) || (d >= 60 && d <= 65 && ly >= 14) {
+                v.blend_px(lx, ly, 0x6c94a7, 255)
+            }
+        }
+    }
+    vrect(mut v, 0, 0, 5, 3, 18, 1, 0xc4dce5)
+    vrect(mut v, 0, 0, 26, 6, 1, 10, 0x829aab)
+    vrect(mut v, 0, 0, 3, 15, 2, 4, 0x344958)
+    vrect(mut v, 0, 0, 24, 15, 2, 4, 0x344958)
+    vrect(mut v, 0, 0, 10, 0, 10, 3, 0x131b24)
+    vrect(mut v, 0, 0, 11, 0, 8, 2, 0xf2b576)
+    vrect(mut v, 0, 0, 12, 2, 6, 1, 0x9d6242)
+    v
+}
+
+fn render_flip_guard_base(s: bloodbank.features.prune.State, compact: bool) -> bloodbank.shared.ui.RgbaCanvas {
+    let cw = if compact { 80u64 } else { 172u64 }
+    let ch = if compact { 162u64 } else { 148u64 }
+    let hw_oy = 52i64
+    let ox = if compact { -47i64 } else { 0i64 }
+    let c = bloodbank.shared.ui.RgbaCanvas.new(cw, ch)
+
+    // 1. Plate backplane.
+    if compact {
+        vcut(mut c, 0, hw_oy, 0, 14, 40, 41, 0x0d151e, 3)
+        vcut(mut c, 0, hw_oy, 2, 17, 36, 37, 0x23303c, 2)
+        vcut(mut c, 0, hw_oy, 2, 16, 36, 36, 0xacbdcb, 2)
+        vcut(mut c, 0, hw_oy, 3, 17, 34, 35, 0x536477, 2)
+        vcut(mut c, 0, hw_oy, 4, 18, 32, 33, 0x344958)
+        draw_bolts(mut c, 0, hw_oy, 5, 20, 34, 39)
+        vcut(mut c, 0, hw_oy, 5, 43, 30, 9, 0x718596)
+        vcut(mut c, 0, hw_oy, 5, 42, 30, 9, 0x131b24)
+        vrect(mut c, 0, hw_oy, 6, 43, 28, 7, 0x0d151e)
+        vrect(mut c, 0, hw_oy, 4, 25, 2, 9, 0x131b24)
+        vrect(mut c, 0, hw_oy, 34, 25, 2, 9, 0x131b24)
+        vrect(mut c, 0, hw_oy, 4, 26, 1, 5, 0xff5a68)
+        vrect(mut c, 0, hw_oy, 35, 26, 1, 5, 0xff5a68)
+    } else {
+        vcut(mut c, 0, hw_oy, 0, 14, 86, 34, 0x0d151e, 3)
+        vcut(mut c, 0, hw_oy, 2, 16, 82, 31, 0x1f303e, 2)
+        vcut(mut c, 0, hw_oy, 2, 15, 82, 30, 0xacbdcb, 2)
+        vcut(mut c, 0, hw_oy, 3, 16, 80, 29, 0x536477, 2)
+        vcut(mut c, 0, hw_oy, 4, 17, 78, 27, 0x344958)
+        vrect(mut c, 0, hw_oy, 5, 43, 76, 1, 0x223340)
+        vrect(mut c, 0, hw_oy, 9, 17, 38, 3, 0x131b24)
+        draw_v4_stripes(mut c, 0, hw_oy, 10, 17, 36, 2)
+        draw_bolts(mut c, 0, hw_oy, 5, 18, 80, 41)
+        vcut(mut c, 0, hw_oy, 3, 22, 50, 18, 0x688092)
+        vcut(mut c, 0, hw_oy, 3, 21, 50, 18, 0x131b24)
+        vrect(mut c, 0, hw_oy, 4, 22, 48, 16, 0x0d151e)
+        draw_v4_emergency(mut c, 0, hw_oy, 28, 24, 0xffefdf)
+        vrect(mut c, 0, hw_oy, 9, 33, 4, 1, 0x536477)
+        vrect(mut c, 0, hw_oy, 43, 33, 4, 1, 0x536477)
+        vrect(mut c, 0, hw_oy, 19, 41, 18, 1, 0x182631)
+        vrect(mut c, 0, hw_oy, 20, 42, 16, 1, 0x536477)
+    }
+
+    // 2. Button socket.
+    vcut(mut c, 0, hw_oy, 55 + ox, 21, 23, 22, 0x172331, 3)
+    vcut(mut c, 0, hw_oy, 56 + ox, 21, 21, 21, 0xacbdcb, 3)
+    vcut(mut c, 0, hw_oy, 57 + ox, 22, 19, 19, 0x536477, 2)
+    vcut(mut c, 0, hw_oy, 58 + ox, 23, 17, 17, 0x0d151e, 2)
+    vcut(mut c, 0, hw_oy, 59 + ox, 25, 15, 14, 0x560c24, 2)
+
+    // 3. Button cap (with 5-step slam transform anchored at bottom).
+    let lamp_alpha = kitty_lamp_alpha(kitty_lamp_step(s))
+    let cap = build_cap_canvas(lamp_alpha)
+    let (cap_dy, cap_sy): (f64, f64) = match kitty_slam_step(s) {
+        0 => (0.0, 1.0),
+        1 => (2.6, 0.88),
+        2 | 3 => (6.0, 0.74),
+        4 => (4.0, 0.88),
+        _ => (4.0, 0.85),
+    }
+    c.blit_scaled_y(cap, (59 + ox) * 2, hw_oy + 37 * 2, 30, cap_sy, cap_dy)
+
+    // 4. Translucent hinged visor drawn over button so glass blends cleanly during lift.
+    let visor = build_visor_canvas()
+    let v_scale = match kitty_lift_step(s) {
+        0 => -1.24,
+        1 => -0.75,
+        2 => -0.25,
+        3 => 0.04,
+        4 => 0.45,
+        5 => 0.85,
+        6 => 1.07,
+        _ => 1.0,
+    }
+    c.blit_scaled_y(visor, (52 + ox) * 2, hw_oy + 19 * 2, 19 * 2, v_scale, 0.0)
+
+    // 5. Three-knuckle mechanical hinge.
+    vrect(mut c, 0, hw_oy, 54 + ox, 18, 25, 3, 0x131b24)
+    vrect(mut c, 0, hw_oy, 55 + ox, 18, 23, 1, 0x8193a4)
+    for kx in [56i64, 64, 72] {
+        vrect(mut c, 0, hw_oy, kx + ox, 17, 5, 5, 0x131b24)
+        vrect(mut c, 0, hw_oy, kx + ox, 17, 4, 4, 0x536477)
+        vrect(mut c, 0, hw_oy, kx + ox, 18, 4, 1, 0xacbdcb)
+    }
+
+    // 6. Crisp [Enter] label.
+    if compact {
+        draw_text_6x9(mut c, 40, hw_oy + 88, "[Enter]", 0xfff4dc, 255)
+    } else {
+        draw_text_6x9(mut c, 56, hw_oy + 62, "[Enter]", 0xfff4dc, 255)
+    }
+
+    // 7. Smooth floating callout with +-2px bob, fade reveal, and 10x6 stepped amber arrow.
+    if !s.stop_pressed {
+        let fade_a = ((kitty_fade_step(s).to_u32() * 255) / 16).to_u8()
+        let bob = kitty_bob_dy(s).to_i64()
+        let ccx = if compact { 40i64 } else { 133i64 }
+        // Paint subtle solid BG halo behind callout only so text stays crisp over borders.
+        let bytes = bloodbank.shared.size(s.scan_bytes)
+        draw_text_6x9(mut c, ccx, 6 + bob, bytes, 0xfff7ec, fade_a)
+        draw_ready_5x7(mut c, ccx, 22 + bob, 0xffc367, fade_a)
+        c.fill_rect(ccx - 5, 37 + bob, 10, 2, 0xffc367, fade_a)
+        c.fill_rect(ccx - 3, 39 + bob, 6, 2, 0xffc367, fade_a)
+        c.fill_rect(ccx - 1, 41 + bob, 2, 2, 0xffc367, fade_a)
+    }
+    c
+}
+
+pub fn stop_kitty_key(s: bloodbank.features.prune.State, l: Layout, cell_w: u32, cell_h: u32) -> Option<StopKittyKey> {
+    if !s.scanning || !s.stop_visible() || !s.kitty_graphics { return .None }
+    let sg = stop_geom_for(l, true)
+    if sg.tier == .Pill { return .None }
+    .Some(StopKittyKey {
+        tier: sg.tier,
+        x: sg.x,
+        y: sg.y,
+        w: sg.w,
+        h: sg.h,
+        cell_w: if cell_w > 0 { cell_w } else { 16 },
+        cell_h: if cell_h > 0 { cell_h } else { 34 },
+        bytes_str: bloodbank.shared.size(s.scan_bytes),
+        lift_step: kitty_lift_step(s),
+        slam_step: kitty_slam_step(s),
+        lamp_step: kitty_lamp_step(s),
+        bob_dy: kitty_bob_dy(s),
+        fade_step: kitty_fade_step(s),
+        pressed: s.stop_pressed,
+    })
+}
+
+pub fn render_stop_rgba(s: bloodbank.features.prune.State, sg: StopGeom, cell_w: u32, cell_h: u32) -> bloodbank.shared.ui.RgbaCanvas {
+    let cw = if cell_w > 0 { cell_w.to_u64() } else { 16u64 }
+    let ch = if cell_h > 0 { cell_h.to_u64() } else { 34u64 }
+    let base = render_flip_guard_base(s, sg.tier == .Compact)
+    let box_w = sg.w.to_u64() * cw
+    let box_h = sg.h.to_u64() * ch
+    let padded = bloodbank.shared.ui.RgbaCanvas.pad_to_aspect(move base, box_w, box_h)
+    if box_w >= padded.w * 2 && box_h >= padded.h * 2 {
+        bloodbank.shared.ui.RgbaCanvas.upscale(move padded, 2)
+    } else {
+        padded
+    }
+}

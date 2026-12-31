@@ -59,17 +59,19 @@ priv fn env_nonempty(name: str) -> bool needs { std.sys.Env } {
     std.sys.Env.var(name) is .Some(value) && !value.is_empty()
 }
 
-priv fn native_octant_terminal(term: str, program: str, has_kitty: bool) -> bool {
-    has_kitty
+priv fn external_native_terminal(term: str, program: str, has_kitty: bool, has_ghostty: bool) -> bool {
+    has_kitty || has_ghostty
         || term.starts_with("xterm-kitty") || term.starts_with("kitty")
         || term.starts_with("xterm-ghostty") || term.starts_with("ghostty")
-        || term.starts_with("wezterm") || program.eq_ignore_ascii_case("wezterm")
+        || term.starts_with("wezterm")
+        || program.eq_ignore_ascii_case("WarpTerminal")
+        || program.eq_ignore_ascii_case("wezterm")
 }
 
 priv fn t3code_embedded_terminal() -> bool needs { std.sys.Env } {
     let term = std.sys.Env.var("TERM") ?? ""
     let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
-    if native_octant_terminal(term, program, env_nonempty("KITTY_WINDOW_ID")) {
+    if external_native_terminal(term, program, env_nonempty("KITTY_WINDOW_ID"), env_nonempty("GHOSTTY_RESOURCES_DIR")) {
         return false
     }
     if program.eq_ignore_ascii_case("t3code") || program.eq_ignore_ascii_case("t3 code") {
@@ -81,6 +83,41 @@ priv fn t3code_embedded_terminal() -> bool needs { std.sys.Env } {
         || env_nonempty("T3CODE_CLI_PATH")
         || env_nonempty("T3CODE_THREAD_ID")
     has_t3 && program.is_empty()
+}
+
+priv fn kitty_allowed(options: Options, caps: terminal.Caps) -> bool needs { std.sys.Env } {
+    if options.ascii || caps.color == .Mono || caps.graphics_disabled
+        || caps.image_protocol == .Blocks || !(caps.mux is .None)
+        || caps.in_screen || t3code_embedded_terminal() {
+        return false
+    }
+    if std.sys.Env.var("BLOOD_TERM_GLYPHS") is .Some(g) {
+        if g.eq_ignore_ascii_case("block") || g.eq_ignore_ascii_case("ascii") {
+            return false
+        }
+    }
+    true
+}
+
+fn supports_kitty_graphics(options: Options, caps: terminal.Caps) -> bool needs { std.sys.Env } {
+    if !kitty_allowed(options, caps) { return false }
+    if caps.kitty_graphics || caps.image_protocol == .Kitty || caps.kind is .Ghostty | .Kitty | .WezTerm {
+        return true
+    }
+    let term = std.sys.Env.var("TERM") ?? ""
+    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    if program.eq_ignore_ascii_case("ghostty")
+        || program.eq_ignore_ascii_case("WarpTerminal")
+        || program.eq_ignore_ascii_case("WezTerm")
+        || program.eq_ignore_ascii_case("kitty") {
+        return true
+    }
+    if term.starts_with("xterm-ghostty") || term.starts_with("ghostty")
+        || term.starts_with("xterm-kitty") || term.starts_with("kitty")
+        || term.starts_with("wezterm") {
+        return true
+    }
+    env_nonempty("KITTY_WINDOW_ID") || env_nonempty("GHOSTTY_RESOURCES_DIR")
 }
 
 fn resolve_caps(options: Options) -> terminal.Caps needs { std.sys.Env } {
@@ -133,11 +170,16 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
     if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
         state.home = std.path.trim_dir_in(.Posix, home)
     }
+    let allow_kitty = kitty_allowed(options, caps)
+    state.kitty_graphics = supports_kitty_graphics(options, caps)
+    if !state.kitty_graphics && allow_kitty {
+        let _ = host.write(b"\x1b_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+    }
     let result = if options.demo {
-        drive(mut host, mut rt, mut state, wake, mail)
+        drive(mut host, mut rt, mut state, wake, mail, .{ roots: [], cwd: "" }, allow_kitty)
     } else if !options.dry_run && move plan is .Some(request) {
         provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
-            live(mut host, mut rt, mut state, wake, mail, request)
+            live(mut host, mut rt, mut state, wake, mail, request, allow_kitty)
         }
     } else { 2u8 }
     finish(move host, result)
@@ -145,7 +187,7 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
 
 priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.prune.Msg>,
              mut state: bloodbank.features.prune.State, wake: terminal.WakeChannel,
-             mail: Mailbox, request: bloodbank.features.scan.Plan) -> u8 needs {
+             mail: Mailbox, request: bloodbank.features.scan.Plan, allow_kitty: bool = false) -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bloodbank.features.prune.FsDrainer,
     bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.sys.Random,
@@ -159,7 +201,7 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pru
         let pool = fork {
             bloodbank.features.prune.workers(mail.commands, mail.events, shutdown, waker)
         }
-        let result = drive(mut host, mut rt, mut state, wake, mail, request)
+        let result = drive(mut host, mut rt, mut state, wake, mail, request, allow_kitty)
         request.cancelled.store(true, .Relaxed)
         shutdown.store(true, .Relaxed)
         mail.reports.close()
@@ -172,9 +214,19 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pru
     }
 }
 
+priv fn kitty_cleanup(mut host: terminal.Host, mut buf: std.bytes.Bytes, id: u32) needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
+} {
+    if id == 0 { return }
+    buf.clear()
+    bloodbank.shared.ui.kitty_write_delete(mut buf, id, false)
+    let _ = host.write(buf.view_of())
+}
+
 priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.prune.Msg>,
               mut state: bloodbank.features.prune.State, wake: terminal.WakeChannel,
-              mail: Mailbox, request: bloodbank.features.scan.Plan = .{ roots: [], cwd: "" }) -> u8 needs {
+              mail: Mailbox, request: bloodbank.features.scan.Plan = .{ roots: [], cwd: "" },
+              allow_kitty: bool = false) -> u8 needs {
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
 } {
     let scratch: [u8; 4096] = [0; 4096]
@@ -182,6 +234,14 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
     let last = host.now()
     let last_progress: terminal.ProgressState = .Hidden
     let scan_cancelled_sent = false
+    let kitty_active_id = 0u32
+    let kitty_next_id = 9001u32
+    let kitty_last_key: Option<bloodbank.pages.live.StopKittyKey> = .None
+    let kitty_force_place = false
+    let kitty_buf = std.bytes.Bytes.new()
+    let ws0 = host.size()
+    let cell_w = if ws0.ws_col > 0 && ws0.ws_xpixel > 0 { ws0.ws_xpixel.to_u32() / ws0.ws_col.to_u32() } else { 0u32 }
+    let cell_h = if ws0.ws_row > 0 && ws0.ws_ypixel > 0 { ws0.ws_ypixel.to_u32() / ws0.ws_row.to_u32() } else { 0u32 }
     while host.is_tty() {
         if state.rescan_requested {
             state.rescan_requested = false
@@ -217,7 +277,10 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             rt.mark_dirty()
         }
         state.dispatch(mail.commands)
-        if rt.modes.want != 0 && !host.apply(mut rt.modes) { return 2 }
+        if rt.modes.want != 0 && !host.apply(mut rt.modes) {
+            kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+            return 2
+        }
         if rt.is_dirty() {
             let totals = state.totals()
             let progress: terminal.ProgressState = if state.scanning { .Indeterminate }
@@ -227,11 +290,42 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
                 } else { .Hidden }
             if last_progress != progress {
                 // Host owns exit/suspend cleanup and replays progress on resume.
-                if !host.set_progress(progress) { return 2 }
+                if !host.set_progress(progress) {
+                    kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+                    return 2
+                }
                 last_progress = progress
             }
             bloodbank.pages.live.render(mut rt, mut state, host.now())
-            if !rt.flush(mut host) { return 2 }
+            if !rt.flush(mut host) {
+                kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+                return 2
+            }
+            let l = bloodbank.pages.live.layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
+            let next_key = bloodbank.pages.live.stop_kitty_key(state, l, cell_w, cell_h)
+            if next_key.is_some() {
+                if kitty_force_place || kitty_last_key != next_key {
+                    let sg = bloodbank.pages.live.stop_geom_for(l, true)
+                    let canvas = bloodbank.pages.live.render_stop_rgba(state, sg, cell_w, cell_h)
+                    let sync = rt.caps.should_sync_output(.Plain)
+                    kitty_buf.clear()
+                    bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, kitty_next_id, kitty_active_id, sg.x, sg.y, sg.w, sg.h, sync)
+                    if !host.write(kitty_buf.view_of()) { return 2 }
+                    terminal.encoder_forget(mut rt.enc)
+                    kitty_active_id = kitty_next_id
+                    kitty_next_id = if kitty_next_id == 9001 { 9002 } else { 9001 }
+                    kitty_last_key = move next_key
+                    kitty_force_place = false
+                }
+            } else if kitty_active_id != 0 {
+                let sync = rt.caps.should_sync_output(.Plain)
+                kitty_buf.clear()
+                bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, kitty_active_id, sync)
+                if !host.write(kitty_buf.view_of()) { return 2 }
+                terminal.encoder_forget(mut rt.enc)
+                kitty_active_id = 0
+                kitty_last_key = .None
+            }
         }
         let counters_only = state.scanning && state.no_anim
         let next = if state.stop_animating() { last.saturating_add(STOP_FRAME_NS) }
@@ -240,7 +334,10 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             else { 0u64 }
         let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now().saturating_add(1_000_000) } else { next })
         rt.compact_rx()
-        if rt.poll_host(mut host, wake, until, mut scratch) < 0 { return 2 }
+        if rt.poll_host(mut host, wake, until, mut scratch) < 0 {
+            kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+            return 2
+        }
         let now = host.now()
         events.clear()
         rt.step_bytes(b"", now, mut events)
@@ -259,14 +356,36 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             }
         } else if next == 0 { last = now }
         for ev in events {
+            if ev is .Unknown { span } {
+                let raw = rt.rx.view_span(span)
+                if allow_kitty && raw.len() >= 3 && raw[0] == 27 && raw[1] == '_' && raw[2] == 'G' {
+                    if rt.caps.apply_reply_raw(raw) && rt.caps.kitty_graphics && !state.kitty_graphics {
+                        state.kitty_graphics = true
+                        rt.mark_dirty()
+                    }
+                }
+                continue
+            }
+            if ev is .Resize { cols, rows, width, height, .. } {
+                if cols > 0 && width > 0 { cell_w = width / cols }
+                if rows > 0 && height > 0 { cell_h = height / rows }
+                if cell_w == 0 || cell_h == 0 {
+                    let ws = host.size()
+                    if ws.ws_col > 0 && ws.ws_xpixel > 0 { cell_w = ws.ws_xpixel.to_u32() / ws.ws_col.to_u32() }
+                    if ws.ws_row > 0 && ws.ws_ypixel > 0 { cell_h = ws.ws_ypixel.to_u32() / ws.ws_row.to_u32() }
+                }
+                kitty_force_place = true
+            }
             // Stop hit-testing this batch when the displayed targets change.
             // Keep decoding keys and host reports, then repaint before polling.
             if rt.layout_dirty && ev is .Mouse { continue }
             if bloodbank.pages.live.route(mut rt, mut state, ev) {
+                kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
                 return if state.totals().failed > 0 { 1 } else { 0 }
             }
         }
         if progressed { rt.mark_dirty() }
     }
+    kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
     2
 }

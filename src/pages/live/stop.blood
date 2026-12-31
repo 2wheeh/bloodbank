@@ -17,34 +17,61 @@ struct StopGeom {
     footer_reserve: u8,
 }
 
-fn stop_geom(l: Layout) -> StopGeom {
+fn stop_geom_for(l: Layout, kitty: bool) -> StopGeom {
     let panel_bottom = 3u16 + l.body - 1u16
-    if l.width >= 60 && l.body >= 24 {
-        let can_bob = l.count >= 18
-        let h = if can_bob { 13u16 } else { 12u16 }
-        let reserve = (30u16 - l.pad_x.to_u16()).to_u8()
-        return StopGeom {
-            tier: .Full, x: 1u16 + l.width - 30u16, y: panel_bottom + 1u16 - h,
-            w: 30, h, hw_y: panel_bottom - 8u16, callout_x: 18, callout_w: 12,
-            can_bob, footer_reserve: reserve,
+    if kitty {
+        if l.width >= 56 && l.body >= 22 {
+            let reserve = (26u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Full, x: 1u16 + l.width - 26u16, y: panel_bottom + 1u16 - 10u16,
+                w: 26, h: 10, hw_y: panel_bottom - 6u16, callout_x: 14, callout_w: 12,
+                can_bob: true, footer_reserve: reserve,
+            }
         }
-    }
-    if l.width >= 44 && l.body >= 17 {
-        let reserve = (26u16 - l.pad_x.to_u16()).to_u8()
-        return StopGeom {
-            tier: .Medium, x: 1u16 + l.width - 26u16, y: panel_bottom - 8u16,
-            w: 26, h: 9, hw_y: panel_bottom - 5u16, callout_x: 15, callout_w: 11,
-            can_bob: false, footer_reserve: reserve,
+        if l.width >= 44 && l.body >= 17 {
+            let reserve = (22u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Medium, x: 1u16 + l.width - 22u16, y: panel_bottom + 1u16 - 8u16,
+                w: 22, h: 8, hw_y: panel_bottom - 5u16, callout_x: 12, callout_w: 10,
+                can_bob: true, footer_reserve: reserve,
+            }
         }
-    }
-    if l.width >= 34 && l.body >= 11 {
-        let callout = if l.body >= 14 { 3u16 } else if l.body >= 12 { 2u16 } else { 0u16 }
-        let h = 5u16 + callout
-        let reserve = (12u16 - l.pad_x.to_u16()).to_u8()
-        return StopGeom {
-            tier: .Compact, x: 1u16 + l.width - 12u16, y: panel_bottom + 1u16 - h,
-            w: 12, h, hw_y: panel_bottom - 4u16, callout_x: 0, callout_w: 12,
-            can_bob: false, footer_reserve: reserve,
+        if l.width >= 34 && l.body >= 11 {
+            let reserve = (10u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Compact, x: 1u16 + l.width - 10u16, y: panel_bottom + 1u16 - 8u16,
+                w: 10, h: 8, hw_y: panel_bottom - 5u16, callout_x: 0, callout_w: 10,
+                can_bob: true, footer_reserve: reserve,
+            }
+        }
+    } else {
+        if l.width >= 60 && l.body >= 24 {
+            let can_bob = l.count >= 18
+            let h = if can_bob { 13u16 } else { 12u16 }
+            let reserve = (30u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Full, x: 1u16 + l.width - 30u16, y: panel_bottom + 1u16 - h,
+                w: 30, h, hw_y: panel_bottom - 8u16, callout_x: 18, callout_w: 12,
+                can_bob, footer_reserve: reserve,
+            }
+        }
+        if l.width >= 44 && l.body >= 17 {
+            let reserve = (26u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Medium, x: 1u16 + l.width - 26u16, y: panel_bottom - 8u16,
+                w: 26, h: 9, hw_y: panel_bottom - 5u16, callout_x: 15, callout_w: 11,
+                can_bob: false, footer_reserve: reserve,
+            }
+        }
+        if l.width >= 34 && l.body >= 11 {
+            let callout = if l.body >= 14 { 3u16 } else if l.body >= 12 { 2u16 } else { 0u16 }
+            let h = 5u16 + callout
+            let reserve = (12u16 - l.pad_x.to_u16()).to_u8()
+            return StopGeom {
+                tier: .Compact, x: 1u16 + l.width - 12u16, y: panel_bottom + 1u16 - h,
+                w: 12, h, hw_y: panel_bottom - 4u16, callout_x: 0, callout_w: 12,
+                can_bob: false, footer_reserve: reserve,
+            }
         }
     }
     let inner = l.inner(l.width)
@@ -57,8 +84,8 @@ fn stop_geom(l: Layout) -> StopGeom {
     }
 }
 
-fn stop_hit(l: Layout, col: u32, row: u32) -> bool {
-    let g = stop_geom(l)
+fn stop_hit_for(l: Layout, kitty: bool, col: u32, row: u32) -> bool {
+    let g = stop_geom_for(l, kitty)
     let x = col.to_u64()
     let y = row.to_u64()
     let gx = g.x.to_u64()
@@ -67,7 +94,8 @@ fn stop_hit(l: Layout, col: u32, row: u32) -> bool {
     let gh = g.h.to_u64()
     if x < gx || x >= gx + gw || y < gy || y >= gy + gh { return false }
     if g.tier == .Full {
-        return y >= (g.hw_y + 3u16).to_u64() || (x >= gx + g.callout_x.to_u64() && y >= gy)
+        let split = if kitty { (g.hw_y + 2u16).to_u64() } else { (g.hw_y + 3u16).to_u64() }
+        return y >= split || (x >= gx + g.callout_x.to_u64() && y >= gy)
     }
     if g.tier == .Medium {
         return y >= (g.hw_y + 2u16).to_u64() || x >= gx + g.callout_x.to_u64()
@@ -736,11 +764,12 @@ priv fn draw_pill(s: bloodbank.features.prune.State, a: ui.tokens.Area, mut g: t
 }
 
 fn stop_switch(s: bloodbank.features.prune.State, l: Layout, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
-    let sg = stop_geom(l)
+    let sg = stop_geom_for(l, s.kitty_graphics)
     if sg.tier == .Pill {
         draw_pill(s, a, mut g, mono)
         return
     }
+    if s.kitty_graphics { return }
     let gx = a.x.to_u64()
     let gy = a.y.to_u64()
     if sg.tier == .Compact {

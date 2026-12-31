@@ -130,6 +130,131 @@ test "t3code embedded terminal defaults to block glyphs without affecting extern
         resolve_caps(.{})
     }
     assert ext_wezterm.glyphs == .Octant && !ext_wezterm.glyph_override
+
+    let ext_warp = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "WarpTerminal")
+        std.sys.Env.Test.set("T3CODE_CLI_PATH", "/usr/bin/t3")
+        std.sys.Env.Test.set("__CFBundleIdentifier", "com.t3tools.t3code")
+        resolve_caps(.{})
+    }
+    assert !ext_warp.glyph_override
+}
+
+test "kitty graphics enables on Ghostty, Warp, kitty, and WezTerm while honoring fallback gates" {
+    let ok_ghostty = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-ghostty")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("T3CODE_CLI_PATH", "/usr/bin/t3")
+        std.sys.Env.Test.set("__CFBundleIdentifier", "com.t3tools.t3code")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert ok_ghostty
+
+    let ok_warp = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "WarpTerminal")
+        std.sys.Env.Test.set("T3CODE_CLI_PATH", "/usr/bin/t3")
+        std.sys.Env.Test.set("__CFBundleIdentifier", "com.t3tools.t3code")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert ok_warp
+
+    let ok_kitty = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-kitty")
+        std.sys.Env.Test.set("KITTY_WINDOW_ID", "1")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert ok_kitty
+
+    let ok_wezterm = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "WezTerm")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert ok_wezterm
+
+    let ok_ghostty_dir = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("GHOSTTY_RESOURCES_DIR", "/Applications/Ghostty.app/Contents/Resources/ghostty")
+        std.sys.Env.Test.set("__CFBundleIdentifier", "com.t3tools.t3code")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert ok_ghostty_dir
+
+    let ok_override = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("OPENTUI_IMAGE_PROTOCOL", "kitty")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert ok_override
+
+    let no_t3 = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "t3code")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert !no_t3
+
+    let no_tmux = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "tmux-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("TMUX", "/tmp/tmux-501/default,1,0")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert !no_tmux
+
+    let no_ascii = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-ghostty")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        let caps = resolve_caps(.{ ascii: true })
+        supports_kitty_graphics(.{ ascii: true }, caps)
+    }
+    assert !no_ascii
+
+    let no_color = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-ghostty")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert !no_color
+
+    let no_gfx = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-ghostty")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("OPENTUI_GRAPHICS", "0")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert !no_gfx
+
+    let no_proto = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-ghostty")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("OPENTUI_IMAGE_PROTOCOL", "blocks")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert !no_proto
+
+    let no_glyph = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-ghostty")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("BLOOD_TERM_GLYPHS", "block")
+        let caps = resolve_caps(.{})
+        supports_kitty_graphics(.{}, caps)
+    }
+    assert !no_glyph
 }
 
 test "scan cancellation yields partial without stopping delete workers or blocking rescan" {

@@ -1,0 +1,243 @@
+namespace bloodbank.shared.ui
+
+pub const KITTY_PROBE_ID: u32 = 31337
+pub const KITTY_PROBE_SEQ: str = "\u{1b}_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\"
+
+pub struct RgbaCanvas {
+    pub w: u64,
+    pub h: u64,
+    pub pixels: Vec<u8>,
+}
+
+pub fn RgbaCanvas.new(w: u64, h: u64) -> RgbaCanvas {
+    RgbaCanvas { w, h, pixels: Vec.filled(w * h * 4, 0u8) }
+}
+
+pub fn RgbaCanvas.clear_rect(mut c: RgbaCanvas, x: i64, y: i64, w: i64, h: i64) {
+    if w <= 0 || h <= 0 || c.w == 0 || c.h == 0 { return }
+    let x0 = std.num.max(0i64, x).to_u64()
+    let y0 = std.num.max(0i64, y).to_u64()
+    let x1 = std.num.min(c.w.to_i64(), x + w).to_u64()
+    let y1 = std.num.min(c.h.to_i64(), y + h).to_u64()
+    for py in y0..y1 {
+        let row = py * c.w * 4
+        for px in x0..x1 {
+            let i = row + px * 4
+            c.pixels[i] = 0
+            c.pixels[i + 1] = 0
+            c.pixels[i + 2] = 0
+            c.pixels[i + 3] = 0
+        }
+    }
+}
+
+pub fn RgbaCanvas.blend_px(mut c: RgbaCanvas, x: i64, y: i64, rgb: u32, alpha: u8) {
+    if alpha == 0 || x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= c.w || uy >= c.h { return }
+    let i = (uy * c.w + ux) * 4
+    let sr = ((rgb >> 16) & 255).to_u64()
+    let sg = ((rgb >> 8) & 255).to_u64()
+    let sb = (rgb & 255).to_u64()
+    if alpha == 255 {
+        c.pixels[i] = sr.to_u8()
+        c.pixels[i + 1] = sg.to_u8()
+        c.pixels[i + 2] = sb.to_u8()
+        c.pixels[i + 3] = 255
+        return
+    }
+    let sa = alpha.to_u64()
+    let dr = c.pixels[i].to_u64()
+    let dg = c.pixels[i + 1].to_u64()
+    let db = c.pixels[i + 2].to_u64()
+    let da = c.pixels[i + 3].to_u64()
+    if da == 0 {
+        c.pixels[i] = sr.to_u8()
+        c.pixels[i + 1] = sg.to_u8()
+        c.pixels[i + 2] = sb.to_u8()
+        c.pixels[i + 3] = alpha
+        return
+    }
+    let inv = 255u64 - sa
+    let out_a = sa + (da * inv + 127) / 255
+    if out_a == 0 { return }
+    let nr = (sr * sa * 255 + dr * da * inv + out_a * 127) / (out_a * 255)
+    let ng = (sg * sa * 255 + dg * da * inv + out_a * 127) / (out_a * 255)
+    let nb = (sb * sa * 255 + db * da * inv + out_a * 127) / (out_a * 255)
+    c.pixels[i] = std.num.min(255u64, nr).to_u8()
+    c.pixels[i + 1] = std.num.min(255u64, ng).to_u8()
+    c.pixels[i + 2] = std.num.min(255u64, nb).to_u8()
+    c.pixels[i + 3] = std.num.min(255u64, out_a).to_u8()
+}
+
+pub fn RgbaCanvas.fill_rect(mut c: RgbaCanvas, x: i64, y: i64, w: i64, h: i64, rgb: u32, alpha: u8 = 255) {
+    if w <= 0 || h <= 0 || alpha == 0 || c.w == 0 || c.h == 0 { return }
+    let x0 = std.num.max(0i64, x)
+    let y0 = std.num.max(0i64, y)
+    let x1 = std.num.min(c.w.to_i64(), x + w)
+    let y1 = std.num.min(c.h.to_i64(), y + h)
+    for py in y0..y1 {
+        for px in x0..x1 {
+            c.blend_px(px, py, rgb, alpha)
+        }
+    }
+}
+
+// Draw a chamfered rectangle as 3 disjoint horizontal strips so translucent fills never double-blend.
+pub fn RgbaCanvas.fill_cut(mut c: RgbaCanvas, x: i64, y: i64, w: i64, h: i64, rgb: u32, n: i64 = 1, alpha: u8 = 255) {
+    if w <= 0 || h <= 0 || alpha == 0 { return }
+    let cut = std.num.max(0i64, std.num.min(n, std.num.min(w / 2, h / 2)))
+    if cut == 0 {
+        c.fill_rect(x, y, w, h, rgb, alpha)
+        return
+    }
+    c.fill_rect(x + cut, y, w - 2 * cut, cut, rgb, alpha)
+    c.fill_rect(x, y + cut, w, h - 2 * cut, rgb, alpha)
+    c.fill_rect(x + cut, y + h - cut, w - 2 * cut, cut, rgb, alpha)
+}
+
+pub fn RgbaCanvas.blit_scaled_y(mut dst: RgbaCanvas, src: RgbaCanvas, dst_x: i64, pivot_y: i64,
+                                src_pivot_y: i64, scale_y: f64, shift_y: f64 = 0.0) {
+    if src.w == 0 || src.h == 0 || dst.w == 0 || dst.h == 0 { return }
+    if std.f64.abs(scale_y) < 0.001 { return }
+    let p_top = (0.0 - src_pivot_y.to_f64()) * scale_y + pivot_y.to_f64() + shift_y
+    let p_bot = (src.h.to_f64() - src_pivot_y.to_f64()) * scale_y + pivot_y.to_f64() + shift_y
+    let y_lo = std.f64.floor(std.num.min(p_top, p_bot)).to_i64()
+    let y_hi = std.f64.ceil(std.num.max(p_top, p_bot)).to_i64()
+    let start_y = std.num.max(0i64, y_lo)
+    let end_y = std.num.min(dst.h.to_i64(), y_hi)
+    for dy in start_y..end_y {
+        let sy_f = ((dy.to_f64() - pivot_y.to_f64() - shift_y) / scale_y) + src_pivot_y.to_f64()
+        let sy = std.f64.floor(sy_f).to_i64()
+        if sy < 0 || sy >= src.h.to_i64() { continue }
+        let row = sy.to_u64() * src.w * 4
+        for sx in 0u64..src.w {
+            let i = row + sx * 4
+            let a = src.pixels[i + 3]
+            if a == 0 { continue }
+            let rgb = (src.pixels[i].to_u32() << 16) | (src.pixels[i + 1].to_u32() << 8) | src.pixels[i + 2].to_u32()
+            dst.blend_px(dst_x + sx.to_i64(), dy, rgb, a)
+        }
+    }
+}
+
+// Pad transparent space on top and left so output matches target_w:target_h, anchoring src bottom-right.
+pub fn RgbaCanvas.pad_to_aspect(move src: RgbaCanvas, target_w: u64, target_h: u64) -> RgbaCanvas {
+    if src.w == 0 || src.h == 0 || target_w == 0 || target_h == 0 { return src }
+    let out_w = src.w
+    let out_h = src.h
+    if src.w * target_h < target_w * src.h {
+        out_w = (target_w * src.h + target_h - 1) / target_h
+    } else if src.w * target_h > target_w * src.h {
+        out_h = (src.w * target_h + target_w - 1) / target_w
+    }
+    if out_w == src.w && out_h == src.h { return src }
+    let dst = RgbaCanvas.new(out_w, out_h)
+    let ox = out_w - src.w
+    let oy = out_h - src.h
+    for y in 0u64..src.h {
+        let srow = y * src.w * 4
+        let drow = (oy + y) * out_w * 4 + ox * 4
+        for b in 0u64..(src.w * 4) {
+            dst.pixels[drow + b] = src.pixels[srow + b]
+        }
+    }
+    dst
+}
+
+pub fn RgbaCanvas.upscale(move src: RgbaCanvas, factor: u64) -> RgbaCanvas {
+    if factor <= 1 { return src }
+    let dw = src.w * factor
+    let dh = src.h * factor
+    let dst = RgbaCanvas.new(dw, dh)
+    for sy in 0u64..src.h {
+        let srow = sy * src.w * 4
+        for sx in 0u64..src.w {
+            let si = srow + sx * 4
+            let r = src.pixels[si]
+            let g = src.pixels[si + 1]
+            let b = src.pixels[si + 2]
+            let a = src.pixels[si + 3]
+            if a == 0 { continue }
+            for fy in 0u64..factor {
+                let drow = (sy * factor + fy) * dw * 4
+                for fx in 0u64..factor {
+                    let di = drow + (sx * factor + fx) * 4
+                    dst.pixels[di] = r
+                    dst.pixels[di + 1] = g
+                    dst.pixels[di + 2] = b
+                    dst.pixels[di + 3] = a
+                }
+            }
+        }
+    }
+    dst
+}
+
+priv const B64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fn base64_encode(data: [u8], mut out: std.bytes.Bytes) {
+    let n = data.len()
+    let i = 0u64
+    while i + 3 <= n {
+        let v = (data[i].to_u32() << 16) | (data[i + 1].to_u32() << 8) | data[i + 2].to_u32()
+        out.push_byte(B64[((v >> 18) & 63).to_u64()])
+        out.push_byte(B64[((v >> 12) & 63).to_u64()])
+        out.push_byte(B64[((v >> 6) & 63).to_u64()])
+        out.push_byte(B64[(v & 63).to_u64()])
+        i += 3
+    }
+    let rem = n - i
+    if rem == 1 {
+        let v = data[i].to_u32() << 16
+        out.push_byte(B64[((v >> 18) & 63).to_u64()])
+        out.push_byte(B64[((v >> 12) & 63).to_u64()])
+        out.push_byte('=')
+        out.push_byte('=')
+    } else if rem == 2 {
+        let v = (data[i].to_u32() << 16) | (data[i + 1].to_u32() << 8)
+        out.push_byte(B64[((v >> 18) & 63).to_u64()])
+        out.push_byte(B64[((v >> 12) & 63).to_u64()])
+        out.push_byte(B64[((v >> 6) & 63).to_u64()])
+        out.push_byte('=')
+    }
+}
+
+pub fn kitty_write_delete(mut out: std.bytes.Bytes, id: u32, sync: bool) {
+    if id == 0 { return }
+    if sync { out.push_str("\u{1b}[?2026h") }
+    out.push_str("\u{1b}_Ga=d,d=I,i=$id,q=2\u{1b}\\")
+    if sync { out.push_str("\u{1b}[?2026l") }
+}
+
+pub fn kitty_write_place(mut out: std.bytes.Bytes, canvas: RgbaCanvas, id: u32, prev_id: u32,
+                         col: u16, row: u16, cols: u16, rows: u16, sync: bool) {
+    if canvas.w == 0 || canvas.h == 0 || id == 0 { return }
+    let enc = std.bytes.Bytes.with_capacity((canvas.pixels.len() * 4) / 3 + 4)
+    base64_encode(canvas.pixels.view_of(), mut enc)
+    let raw = enc.view_of()
+    let total = raw.len()
+    if sync { out.push_str("\u{1b}[?2026h") }
+    out.push_str("\u{1b}7\u{1b}[${row.to_u64() + 1};${col.to_u64() + 1}H")
+    let off = 0u64
+    let first = true
+    while off < total {
+        let end = std.num.min(total, off + 4096)
+        let more = if end < total { 1u8 } else { 0u8 }
+        if first {
+            out.push_str("\u{1b}_Ga=T,f=32,s=${canvas.w},v=${canvas.h},t=d,i=$id,p=1,c=$cols,r=$rows,C=1,q=2,m=$more;")
+            first = false
+        } else {
+            out.push_str("\u{1b}_Gm=$more,q=2;")
+        }
+        out.push_bytes(raw[off..end])
+        out.push_str("\u{1b}\\")
+        off = end
+    }
+    if prev_id != 0 {
+        out.push_str("\u{1b}_Ga=d,d=I,i=$prev_id,q=2\u{1b}\\")
+    }
+    out.push_str("\u{1b}8")
+    if sync { out.push_str("\u{1b}[?2026l") }
+}

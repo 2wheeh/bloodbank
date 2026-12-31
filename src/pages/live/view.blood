@@ -180,7 +180,7 @@ priv fn source(s: bloodbank.features.prune.State, l: Layout, index: u64, mut v: 
 }
 
 priv fn footer(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
-    let sg = stop_geom(l)
+    let sg = stop_geom_for(l, s.kitty_graphics)
     let reserve = if s.scanning && s.stop_visible() { sg.footer_reserve } else { 0u8 }
     let rule_reserve = if s.scanning && s.stop_visible() && sg.tier != .Pill { reserve.to_u64() } else { 0u64 }
     rule(l, l.width, mut v, rule_reserve)
@@ -479,7 +479,7 @@ fn draw(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l
         }
         keys(s, l, mut v)
         if s.scanning && s.stop_visible() {
-            let sg = stop_geom(l)
+            let sg = stop_geom_for(l, s.kitty_graphics)
             v.overlay("stop_ov",
                 background: bloodbank.shared.ui.BG,
                 width: .Fixed(sg.w), height: .Fixed(sg.h),

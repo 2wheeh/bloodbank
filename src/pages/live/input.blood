@@ -67,12 +67,13 @@ pub fn route(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank
         } else {
             msg = key_msg(s, code, kind == terminal.KEY_REPEAT, l)
         }
-    } else if s.scanning {
-        if ev is .Mouse { kind, button, col, row, .. } {
-            if !small && !rt.layout_dirty && kind == terminal.MOUSE_PRESS && button == 0 && s.stop_ready() && stop_hit(l, col, row) {
-                msg = .Some(.StopScan)
-            } else { return false }
+    } else if s.scanning && ev is .Mouse {
+        let .Mouse { kind, button, col, row, .. } = ev else { return false }
+        if !small && !rt.layout_dirty && kind == terminal.MOUSE_PRESS && button == 0 && s.stop_ready() && stop_hit_for(l, s.kitty_graphics, col, row) {
+            msg = .Some(.StopScan)
         } else { return false }
+    } else if s.scanning && ev is .Paste {
+        return false
     } else if ev is .Paste(span) {
         if s.editing && !small {
             let raw = std.text.from_utf8_slice(rt.rx.view_span(span)) catch { std.Malformed { .. } => return false }
