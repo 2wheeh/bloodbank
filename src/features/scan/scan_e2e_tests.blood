@@ -1,8 +1,8 @@
-namespace bprune.features.scan
+namespace bloodbank.features.scan
 
 test "polyglot manifests, Gradle modules and overlapping roots yield each anchored output once" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
         for dir in ["node_modules/pkg/target", ".next", ".turbo", "target", ".build", ".swiftpm",
@@ -14,7 +14,7 @@ test "polyglot manifests, Gradle modules and overlapping roots yield each anchor
                      "node_modules/pkg/Cargo.toml", "orphan/node_modules/pkg/Cargo.toml", ".git/Cargo.toml", "skip/Cargo.toml"] {
             std.sys.write_text("$root/$name", "")?
         }
-        let _ = bprune.shared.sys.fixture_git(root, ["init", "-q"])?
+        let _ = bloodbank.shared.sys.fixture_git(root, ["init", "-q"])?
         let result = scan(.{ roots: [root.clone(), "$root/app"], min_build_bytes: 0, cwd: root.clone(), ignore: ["$root/skip"] })
         let paths = Set.new<str>()
         for c in result.items {
@@ -29,8 +29,8 @@ test "polyglot manifests, Gradle modules and overlapping roots yield each anchor
 }
 
 test "allocation counts a hardlink once and guards exclude symlinks, cwd and tracked builds" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
         for dir in ["target", "build", ".next/cache"] { std.sys.Fs.make_dir_all("$root/$dir")? }
@@ -40,22 +40,22 @@ test "allocation counts a hardlink once and guards exclude symlinks, cwd and tra
         std.os.link("$root/target/file", "$root/target/other")?
         std.os.symlink("$root/target", "$root/node_modules")?
         std.os.symlink("$root/build", "$root/target/link")?
-        let _ = bprune.shared.sys.fixture_git(root, ["init", "-q"])?
-        let _ = bprune.shared.sys.fixture_git(root, ["add", "-f", "build/source"])?
+        let _ = bloodbank.shared.sys.fixture_git(root, ["init", "-q"])?
+        let _ = bloodbank.shared.sys.fixture_git(root, ["add", "-f", "build/source"])?
         let result = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: "$root/./.next/cache" })
         assert result.items.len() == 1
         let c = result.items[0]
         let st = std.os.lstat("$root/target")?
         let file = std.os.lstat("$root/target/file")?
-        assert c.kind == .Build(.CargoTarget) && c.entry == .Some(bprune.shared.sys.identity(st))
+        assert c.kind == .Build(.CargoTarget) && c.entry == .Some(bloodbank.shared.sys.identity(st))
         assert std.sys.stat_blocks(file) > 0
         assert c.bytes == (std.sys.stat_blocks(st) + std.sys.stat_blocks(file)).to_u64() * 512
     }
 }
 
 test "source age excludes recent outputs and gitignored files but includes nested sources" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
         std.sys.Fs.make_dir_all("$root/target")?
@@ -81,8 +81,8 @@ test "source age excludes recent outputs and gitignored files but includes neste
 }
 
 test "a checkout subdirectory protects nested repositories, tracked files and exclusions before counting shared links" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let repo = tmp.path()
         let root = "$repo/project"
@@ -92,8 +92,8 @@ test "a checkout subdirectory protects nested repositories, tracked files and ex
         for name in ["build.gradle", "Cargo.toml", "package.json", ".gradle/owned", "target/file", "node_modules/pkg/.git"] {
             std.sys.write_text("$root/$name", "content")?
         }
-        let _ = bprune.shared.sys.fixture_git(repo, ["init", "-q"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["add", "-f", "project/.gradle/owned"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["init", "-q"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["add", "-f", "project/.gradle/owned"])?
         std.os.link("$root/target/file", "$root/.next/link")?
         std.os.link("$root/target/file", "$root/build/link")?
         let result = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: repo.clone(), ignore: ["$root/.turbo/keep"] })
@@ -114,8 +114,8 @@ test "a checkout subdirectory protects nested repositories, tracked files and ex
 }
 
 test "ignored container probe stops after two levels while finding shallow pointers" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, bprune.shared.sys.LiveGitInspect } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, bloodbank.shared.sys.LiveGitInspect } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         std.sys.write_text("$root/.gitignore", "vendor/\n")?

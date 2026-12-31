@@ -1,10 +1,10 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
 pub shareable service DiskSpace {
-    fn stats(path: str) -> bprune.shared.DiskStats
+    fn stats(path: str) -> bloodbank.shared.DiskStats
 }
 
-priv fn parse_df(text: str) -> Option<bprune.shared.DiskStats> {
+priv fn parse_df(text: str) -> Option<bloodbank.shared.DiskStats> {
     let lines = text.lines()
     if lines.len() < 2 { return .None }
     let fields = std.text.split_whitespace(lines[1])
@@ -22,8 +22,8 @@ priv fn parse_df(text: str) -> Option<bprune.shared.DiskStats> {
 }
 
 pub layer LiveDiskSpace: DiskSpace needs { std.sys.Process } {
-    fn stats(path: str) -> bprune.shared.DiskStats {
-        let empty = bprune.shared.DiskStats { free: 0, total: 0 }
+    fn stats(path: str) -> bloodbank.shared.DiskStats {
+        let empty = bloodbank.shared.DiskStats { free: 0, total: 0 }
         let cmd = std.sys.argv_command(["/bin/df", "-kP", "--", path.clone()])
         cmd.stdout = .Capture
         cmd.env = .Some(["LC_ALL=C"])

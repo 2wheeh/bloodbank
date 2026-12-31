@@ -1,4 +1,4 @@
-namespace bprune.pages.live
+namespace bloodbank.pages.live
 
 @derive(Copy)
 struct Layout {
@@ -26,50 +26,50 @@ fn layout(cols: u16, rows: u16, ascii: bool) -> Layout {
     Layout { ascii, width, panel, bag_height, body, stride, count: count.to_u64(), top_pad, bottom_pad, foot_h, pad_x }
 }
 
-priv fn header(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn header(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     v.row(width: .Fill, height: .Fixed(3), align: .Center, gap: 1) { mut v =>
-        if l.ascii { v.text("+", foreground: bprune.shared.ui.RED, bold: true) }
+        if l.ascii { v.text("+", foreground: bloodbank.shared.ui.RED, bold: true) }
         else { v.canvas("drop", width: .Fixed(4), height: .Fixed(3)) }
-        v.text("bprune", foreground: bprune.shared.ui.CYAN, bold: true)
+        v.text("bloodbank", foreground: bloodbank.shared.ui.CYAN, bold: true)
         if s.dry_run {
-            v.text("DRY RUN", foreground: bprune.shared.ui.AMBER)
+            v.text("DRY RUN", foreground: bloodbank.shared.ui.AMBER)
         }
         v.text("", width: .Fill)
-        v.text("DISK FREE", foreground: bprune.shared.ui.QUIET)
-        if l.panel > 0 || l.width >= 65 { bprune.shared.ui.meter(mut v, s.disk.free, s.disk.total, bprune.shared.ui.CYAN, l.ascii) }
-        v.text(if s.disk.total == 0 { "--" } else { bprune.shared.size(s.disk.free) }, foreground: bprune.shared.ui.PAPER)
-        if s.disk.total > 0 && (l.panel > 0 || l.width >= 48) {
-            v.text("/ ${s.disk.total / 1_000_000_000} GB", foreground: bprune.shared.ui.QUIET)
+        v.text("DISK FREE", foreground: bloodbank.shared.ui.QUIET)
+        if l.panel > 0 || l.width >= 68 { bloodbank.shared.ui.meter(mut v, s.disk.free, s.disk.total, bloodbank.shared.ui.CYAN, l.ascii) }
+        v.text(if s.disk.total == 0 { "--" } else { bloodbank.shared.size(s.disk.free) }, foreground: bloodbank.shared.ui.PAPER)
+        if s.disk.total > 0 && (l.panel > 0 || l.width >= 51) {
+            v.text("/ ${s.disk.total / 1_000_000_000} GB", foreground: bloodbank.shared.ui.QUIET)
         }
     }
 }
 
-priv fn tab(mut v: tui.View<bprune.features.prune.Msg>, name: str, scope: bprune.shared.Scope, selected: bool) {
-    v.text(if selected { "[$name]" } else { name.clone() }, foreground: if selected { bprune.shared.ui.CYAN } else { bprune.shared.ui.QUIET }, bold: selected)
+priv fn tab(mut v: tui.View<bloodbank.features.prune.Msg>, name: str, scope: bloodbank.shared.Scope, selected: bool) {
+    v.text(if selected { "[$name]" } else { name.clone() }, foreground: if selected { bloodbank.shared.ui.CYAN } else { bloodbank.shared.ui.QUIET }, bold: selected)
     v.on_click(.Select(scope))
 }
 
-priv fn top(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn top(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let width = if right { l.panel } else { l.width }
     let dash = if l.ascii { "-" } else { "─" }
     let corner = if l.ascii { "+" } else { "┌" }
     let end = if l.ascii { "+" } else { "┐" }
     v.row(width: .Fill, height: .Fixed(1)) { mut v =>
-        v.text("$corner$dash ", foreground: bprune.shared.ui.LINE)
+        v.text("$corner$dash ", foreground: bloodbank.shared.ui.LINE)
         if right {
-            v.text("COLLECTION", foreground: bprune.shared.ui.CYAN, bold: true)
+            v.text("COLLECTION", foreground: bloodbank.shared.ui.CYAN, bold: true)
             // Reserve the left title and both end caps, including their spaces.
             let room = width.to_u64().saturating_sub(17)
             if t.active == 0 {
-                v.text(" ${std.text.repeat(dash, room+1)}", foreground: bprune.shared.ui.LINE)
+                v.text(" ${std.text.repeat(dash, room+1)}", foreground: bloodbank.shared.ui.LINE)
             } else {
-                let size = bprune.shared.size(t.requested)
+                let size = bloodbank.shared.size(t.requested)
                 let target = if room >= size.len()+3 { "-- $size" }
                     else if room >= size.len()+2 { "- $size" } else { "-$size" }
                 let rest = room.saturating_sub(target.len())
-                v.text(" ${std.text.repeat(dash, rest.saturating_sub(1))}", foreground: bprune.shared.ui.LINE)
+                v.text(" ${std.text.repeat(dash, rest.saturating_sub(1))}", foreground: bloodbank.shared.ui.LINE)
                 if rest > 0 { v.text(" ") }
-                v.text(target, foreground: bprune.shared.ui.TARGET)
+                v.text(target, foreground: bloodbank.shared.ui.TARGET)
                 v.text(" ")
             }
         } else {
@@ -85,36 +85,36 @@ priv fn top(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: 
             if 29 + range.str_width() > width.to_u64() { range = " ${s.first+1}/$n " }
             if 29 + range.str_width() > width.to_u64() { range = "" }
             let rest = width.to_u64().saturating_sub(29 + range.str_width())
-            v.text(" ${std.text.repeat(dash, rest)}", foreground: bprune.shared.ui.LINE)
-            if !range.is_empty() { v.text(range, foreground: bprune.shared.ui.QUIET) }
+            v.text(" ${std.text.repeat(dash, rest)}", foreground: bloodbank.shared.ui.LINE)
+            if !range.is_empty() { v.text(range, foreground: bloodbank.shared.ui.QUIET) }
         }
-        v.text("$dash$end", foreground: bprune.shared.ui.LINE)
+        v.text("$dash$end", foreground: bloodbank.shared.ui.LINE)
     }
 }
 
-priv fn rule(l: Layout, width: u16, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn rule(l: Layout, width: u16, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let dash = if l.ascii { "-" } else { "┄" }
-    v.text(std.text.repeat(dash, l.inner(width).to_u64()), foreground: bprune.shared.ui.LINE, height: .Fixed(1))
+    v.text(std.text.repeat(dash, l.inner(width).to_u64()), foreground: bloodbank.shared.ui.LINE, height: .Fixed(1))
 }
 
-priv fn columns(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn columns(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let arrow = if l.ascii { "v" } else { "↓" }
     let size = s.order == .Size
     v.row(width: .Fill, height: .Fixed(1), padding: .{ left: 2, right: 1 }, gap: 1) { mut v =>
-        v.text("Source", width: .Fill, foreground: bprune.shared.ui.QUIET)
-        v.text(if size { "Size $arrow" } else { "Size" }, width: .Fixed(8), align: .End, foreground: if size { bprune.shared.ui.CYAN } else { bprune.shared.ui.QUIET })
+        v.text("Source", width: .Fill, foreground: bloodbank.shared.ui.QUIET)
+        v.text(if size { "Size $arrow" } else { "Size" }, width: .Fixed(8), align: .End, foreground: if size { bloodbank.shared.ui.CYAN } else { bloodbank.shared.ui.QUIET })
         v.on_click(.Order(.Size))
-        v.text(if size { "Age" } else { "Age $arrow" }, width: .Fixed(5), align: .End, foreground: if size { bprune.shared.ui.QUIET } else { bprune.shared.ui.CYAN })
+        v.text(if size { "Age" } else { "Age $arrow" }, width: .Fixed(5), align: .End, foreground: if size { bloodbank.shared.ui.QUIET } else { bloodbank.shared.ui.CYAN })
         v.on_click(.Order(.Age))
     }
 }
 
-priv fn flow(s: bprune.features.prune.State, id: u64, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn flow(s: bloodbank.features.prune.State, id: u64, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let phase = (s.elapsed_ms % 900 + id % 900 * 105) / 225
     v.rich(width: .Fixed(5), align: .End) { mut v =>
         for i in 0u64..3 {
             let bright = s.no_anim || (phase + 4 - i) % 4 < 2
-            v.span(">", foreground: if bright { bprune.shared.ui.CYAN } else { bprune.shared.ui.FLOW_DIM }, bold: bright)
+            v.span(">", foreground: if bright { bloodbank.shared.ui.CYAN } else { bloodbank.shared.ui.FLOW_DIM }, bold: bright)
         }
     }
 }
@@ -136,7 +136,7 @@ priv fn single_line(raw: str, ascii: bool) -> str {
     std.bytes.Bytes.into_str_lossy(move out)
 }
 
-priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn source(s: bloodbank.features.prune.State, l: Layout, index: u64, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let id = s.visible[index]
     let c = s.items[id]
     let status = s.jobs[id].status
@@ -146,14 +146,14 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
     let included = s.included(id)
     let blocked = c.tier() == .Blocked
     let path = row_path(s, l, id)
-    let fg = if done { bprune.shared.ui.MUTED } else if included || blocked { bprune.shared.ui.DISABLED } else { bprune.shared.ui.PAPER }
-    let root = if done { bprune.shared.ui.MUTED } else if focused { bprune.shared.ui.FOCUS_TEXT } else { bprune.shared.ui.QUIET }
-    let bg = if ask { bprune.shared.ui.CONFIRM_BG } else if focused { bprune.shared.ui.FOCUS_BG } else { bprune.shared.ui.BG }
-    let note = if done || included { fg } else if blocked && !focused { bprune.shared.ui.BLOCKED }
-        else if c.tier() == .Instant { bprune.shared.ui.TEAL } else { bprune.shared.ui.AMBER }
+    let fg = if done { bloodbank.shared.ui.MUTED } else if included || blocked { bloodbank.shared.ui.DISABLED } else { bloodbank.shared.ui.PAPER }
+    let root = if done { bloodbank.shared.ui.MUTED } else if focused { bloodbank.shared.ui.FOCUS_TEXT } else { bloodbank.shared.ui.QUIET }
+    let bg = if ask { bloodbank.shared.ui.CONFIRM_BG } else if focused { bloodbank.shared.ui.FOCUS_BG } else { bloodbank.shared.ui.BG }
+    let note = if done || included { fg } else if blocked && !focused { bloodbank.shared.ui.BLOCKED }
+        else if c.tier() == .Instant { bloodbank.shared.ui.TEAL } else { bloodbank.shared.ui.AMBER }
     let marker = if !focused { " " } else if l.ascii { ">" } else { "❯" }
     v.row(width: .Fill, height: .Fixed(1), background: bg, padding: .{ right: 1 }, gap: 1) { mut v =>
-        v.text(marker, width: .Fixed(1), foreground: if ask { bprune.shared.ui.AMBER } else { bprune.shared.ui.CYAN })
+        v.text(marker, width: .Fixed(1), foreground: if ask { bloodbank.shared.ui.AMBER } else { bloodbank.shared.ui.CYAN })
         v.row(width: .Fill, height: .Fixed(1), background: bg) { mut v =>
             let (dir, leaf) = path.fitted(l.ascii)
             let mono = v.color_depth() == .Mono
@@ -162,23 +162,23 @@ priv fn source(s: bprune.features.prune.State, l: Layout, index: u64, mut v: tui
             if !path.label.is_empty() { v.text(path.label, width: .Fixed(path.label.str_width().to_u16()), foreground: note) }
         }
         if ask {
-            v.text("Delete? [y/Enter]", foreground: bprune.shared.ui.CONFIRM_TEXT, bold: true)
+            v.text("Delete? [y/Enter]", foreground: bloodbank.shared.ui.CONFIRM_TEXT, bold: true)
         } else {
-            v.text(bprune.shared.size(c.bytes), width: .Fixed(8), align: .End, foreground: fg)
+            v.text(bloodbank.shared.size(c.bytes), width: .Fixed(8), align: .End, foreground: fg)
             if status == .Deleting { flow(s, id, mut v) }
             else if status == .Failed {
-                v.text("err", width: .Fixed(5), align: .End, foreground: bprune.shared.ui.MUTED)
+                v.text("err", width: .Fixed(5), align: .End, foreground: bloodbank.shared.ui.MUTED)
             }
             else {
-                let age = if done { "done" } else { bprune.shared.age(c.age_hours) }
-                v.text(fit(age, 5, l.ascii), width: .Fixed(5), align: .End, foreground: if done { bprune.shared.ui.DONE } else { root })
+                let age = if done { "done" } else { bloodbank.shared.age(c.age_hours) }
+                v.text(fit(age, 5, l.ascii), width: .Fixed(5), align: .End, foreground: if done { bloodbank.shared.ui.DONE } else { root })
             }
         }
     }
     v.on_click(.Pick(id))
 }
 
-priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn footer(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     rule(l, l.width, mut v)
     let inner = l.inner(l.width).to_u64()
     if disclosure(s, l) is .Some(path) {
@@ -191,44 +191,44 @@ priv fn footer(s: bprune.features.prune.State, t: bprune.features.prune.Totals, 
         if s.editing {
             let text = tail(single_line(s.query, l.ascii), inner-3)
             let pos = text.str_width().to_u32()
-            v.text("/", foreground: bprune.shared.ui.CYAN)
+            v.text("/", foreground: bloodbank.shared.ui.CYAN)
             v.input_box("query", if text.is_empty() { "Search" } else { text.clone() },
-                foreground: bprune.shared.ui.PAPER, placeholder_color: bprune.shared.ui.QUIET, is_placeholder: text.is_empty(),
+                foreground: bloodbank.shared.ui.PAPER, placeholder_color: bloodbank.shared.ui.QUIET, is_placeholder: text.is_empty(),
                 cursor_col: pos, height: .Fixed(1))
         } else {
             let done = if s.incomplete { "Incomplete" } else { "${t.done} done" }
-            let age = if s.older_hours > 0 { "${bprune.shared.age(s.older_hours)}+" } else { "" }
-            v.text(done, foreground: bprune.shared.ui.CYAN)
+            let age = if s.older_hours > 0 { "${bloodbank.shared.age(s.older_hours)}+" } else { "" }
+            v.text(done, foreground: bloodbank.shared.ui.CYAN)
             if !age.is_empty() {
-                v.text(age, foreground: bprune.shared.ui.CYAN)
+                v.text(age, foreground: bloodbank.shared.ui.CYAN)
                 v.on_click(.Age)
             }
             if t.failed > 0 && s.query.is_empty() {
                 let room = inner.saturating_sub(2 + done.len() + age.len())
                 let error = single_line("${t.failed} failed  ${s.last_error}", l.ascii)
-                v.text_untrusted(fit(error, room, l.ascii), width: .Fill, align: .End, foreground: bprune.shared.ui.QUIET)
+                v.text_untrusted(fit(error, room, l.ascii), width: .Fill, align: .End, foreground: bloodbank.shared.ui.QUIET)
             } else if !s.query.is_empty() {
                 let fixed = 1 + done.len() + if age.is_empty() { 0u64 } else { 1 + age.len() }
                 let room = inner.saturating_sub(fixed)
                 let query = single_line("/${s.query}", l.ascii)
-                v.text_untrusted(fit(query, room, l.ascii), width: .Fill, align: .End, foreground: bprune.shared.ui.CYAN)
+                v.text_untrusted(fit(query, room, l.ascii), width: .Fill, align: .End, foreground: bloodbank.shared.ui.CYAN)
                 v.on_click(.ClearQuery)
             } else {
                 let blocked = 0u64
                 for id in s.visible {
                     if s.items[id].tier() == .Blocked { blocked += 1 }
                 }
-                v.text("$blocked blocked", foreground: bprune.shared.ui.QUIET)
+                v.text("$blocked blocked", foreground: bloodbank.shared.ui.QUIET)
             }
         }
     }
 }
 
-priv fn scanning(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn scanning(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let width = l.inner(l.width)
     let sep = if l.ascii { " / " } else { " · " }
     let count = "${s.scan_found}"
-    let bytes = bprune.shared.size(s.scan_bytes)
+    let bytes = bloodbank.shared.size(s.scan_bytes)
     let room = width.to_u64().saturating_sub(12 + count.len() + bytes.len())
     let root = fit(single_line(shortened(s.scan_root, s.home), l.ascii), room, l.ascii)
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
@@ -236,16 +236,16 @@ priv fn scanning(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bpru
             v.canvas("scan", width: .Fixed(std.num.min(42u16, width)), height: .Fixed(6))
             if l.count >= 8 { v.text("", height: .Fixed(1)) }
         }
-        v.rich(width: .Fill, height: .Fixed(1), align: .Center, foreground: bprune.shared.ui.QUIET) { mut v =>
+        v.rich(width: .Fill, height: .Fixed(1), align: .Center, foreground: bloodbank.shared.ui.QUIET) { mut v =>
             v.span("$root$sep")
-            v.span(count, foreground: bprune.shared.ui.CYAN)
-            v.span(" found$sep", foreground: bprune.shared.ui.QUIET)
-            v.span(bytes, foreground: bprune.shared.ui.PAPER)
+            v.span(count, foreground: bloodbank.shared.ui.CYAN)
+            v.span(" found$sep", foreground: bloodbank.shared.ui.QUIET)
+            v.span(bytes, foreground: bloodbank.shared.ui.PAPER)
         }
     }
 }
 
-priv fn sources(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn sources(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     if l.top_pad > 0 { v.text("", height: .Fixed(l.top_pad)) }
     columns(s, l, mut v)
     if s.scanning {
@@ -255,19 +255,19 @@ priv fn sources(s: bprune.features.prune.State, t: bprune.features.prune.Totals,
             for index in s.first..std.num.min(s.first + l.count, s.visible.len()) {
                 source(s, l, index, mut v)
             }
-            if s.visible.is_empty() { v.text("No matches", width: .Fill, align: .Center, foreground: bprune.shared.ui.QUIET) }
+            if s.visible.is_empty() { v.text("No matches", width: .Fill, align: .Center, foreground: bloodbank.shared.ui.QUIET) }
         }
     }
     if l.bottom_pad > 0 { v.text("", height: .Fixed(l.bottom_pad)) }
     footer(s, t, l, mut v)
 }
 
-priv fn summary(t: bprune.features.prune.Totals, ascii: bool, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn summary(t: bloodbank.features.prune.Totals, ascii: bool, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let dot = if ascii { " / " } else { " · " }
-    v.rich(width: .Fill, align: .Center, foreground: bprune.shared.ui.QUIET) { mut v =>
+    v.rich(width: .Fill, align: .Center, foreground: bloodbank.shared.ui.QUIET) { mut v =>
         if t.active > 0 {
-            v.span("${t.active} active", foreground: bprune.shared.ui.CYAN)
-            v.span("$dot${bprune.shared.size(t.rate.to_u64())}/s")
+            v.span("${t.active} active", foreground: bloodbank.shared.ui.CYAN)
+            v.span("$dot${bloodbank.shared.size(t.rate.to_u64())}/s")
         } else {
             let builds = t.done - t.worktrees
             let w = if t.worktrees == 1 { "worktree" } else { "worktrees" }
@@ -277,69 +277,69 @@ priv fn summary(t: bprune.features.prune.Totals, ascii: bool, mut v: tui.View<bp
     }
 }
 
-priv fn collection(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn collection(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
         v.canvas("bag", width: .Fill, height: .Fixed(l.bag_height))
         v.text("", height: .Fixed(1))
-        v.text("+${bprune.shared.size(t.reclaimed)}", foreground: bprune.shared.ui.RED, bold: true)
-        v.text("RECLAIMED", foreground: bprune.shared.ui.QUIET)
+        v.text("+${bloodbank.shared.size(t.reclaimed)}", foreground: bloodbank.shared.ui.RED, bold: true)
+        v.text("RECLAIMED", foreground: bloodbank.shared.ui.QUIET)
     }
     rule(l, l.panel, mut v)
     v.row(width: .Fill, height: .Fixed(l.foot_h), align: .Center, justify: .SpaceBetween) { mut v =>
         if t.active > 0 {
-            v.text("${t.active} active", foreground: bprune.shared.ui.CYAN)
-            v.text("${bprune.shared.size(t.rate.to_u64())}/s", foreground: bprune.shared.ui.QUIET)
+            v.text("${t.active} active", foreground: bloodbank.shared.ui.CYAN)
+            v.text("${bloodbank.shared.size(t.rate.to_u64())}/s", foreground: bloodbank.shared.ui.QUIET)
         } else { summary(t, l.ascii, mut v) }
     }
 }
 
-priv fn panel(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn panel(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, right: bool, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let width = if right { l.panel } else { l.width }
     v.col(width: .Fixed(width), height: .Fill) { mut v =>
         top(s, t, l, right, mut v)
         v.row(width: .Fill, height: .Fill) { mut v =>
-            v.divider(axis: .Vertical, foreground: bprune.shared.ui.LINE)
+            v.divider(axis: .Vertical, foreground: bloodbank.shared.ui.LINE)
             v.col(width: .Fill, height: .Fill, padding: .x(l.pad_x)) { mut v =>
                 if right { collection(s, t, l, mut v) }
                 else { sources(s, t, l, mut v) }
             }
-            v.divider(axis: .Vertical, foreground: bprune.shared.ui.LINE)
+            v.divider(axis: .Vertical, foreground: bloodbank.shared.ui.LINE)
         }
         let rule = std.text.repeat(if l.ascii { "-" } else { "─" }, width.to_u64() - 2)
-        v.text(if l.ascii { "+$rule+" } else { "└$rule┘" }, foreground: bprune.shared.ui.LINE)
+        v.text(if l.ascii { "+$rule+" } else { "└$rule┘" }, foreground: bloodbank.shared.ui.LINE)
     }
 }
 
-priv fn hint(mut v: tui.View<bprune.features.prune.Msg>, key: str, action: str, msg: bprune.features.prune.Msg) {
+priv fn hint(mut v: tui.View<bloodbank.features.prune.Msg>, key: str, action: str, msg: bloodbank.features.prune.Msg) {
     v.rich { mut v =>
-        v.span("[$key]", foreground: bprune.shared.ui.CYAN)
-        v.span(" $action", foreground: bprune.shared.ui.HINT)
+        v.span("[$key]", foreground: bloodbank.shared.ui.CYAN)
+        v.span(" $action", foreground: bloodbank.shared.ui.HINT)
     }
     v.on_click(msg)
 }
 
-priv fn keys(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+priv fn keys(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     v.row(width: .Fill, height: .Fixed(2), align: .Center, gap: 2) { mut v =>
         if s.scanning {
             let move_key = if l.ascii { "jk" } else { "↑↓" }
             let hints = if l.panel == 0 && l.width < 71 { "[jk] [Tab] [s] [a] [/]" }
                 else { "[$move_key] Move  [Tab] Scope  [s] Sort  [a] Age  [/] Search" }
-            v.text(hints, foreground: bprune.shared.ui.MUTED, dim: true)
+            v.text(hints, foreground: bloodbank.shared.ui.MUTED, dim: true)
             v.text("", width: .Fill)
-            v.text("[Space] Delete", foreground: bprune.shared.ui.MUTED, dim: true)
+            v.text("[Space] Delete", foreground: bloodbank.shared.ui.MUTED, dim: true)
         } else if s.asking is .Some(_) {
             hint(mut v, "Esc", "Cancel", .Escape)
             // Confirmation is keyboard-only. A mouse press must never approve.
             v.rich { mut v =>
-                v.span("[Enter]", foreground: bprune.shared.ui.CYAN)
-                v.span(" Confirm delete", foreground: bprune.shared.ui.HINT)
+                v.span("[Enter]", foreground: bloodbank.shared.ui.CYAN)
+                v.span(" Confirm delete", foreground: bloodbank.shared.ui.HINT)
             }
         } else if s.editing {
             hint(mut v, "Enter", "Apply", .ApplySearch)
             hint(mut v, "Esc", "Clear", .Escape)
         } else {
             if l.panel == 0 && l.width < 71 {
-                v.text("[jk] [Tab] [s] [a] [/]", foreground: bprune.shared.ui.CYAN)
+                v.text("[jk] [Tab] [s] [a] [/]", foreground: bloodbank.shared.ui.CYAN)
             } else {
                 hint(mut v, if l.ascii { "jk" } else { "↑↓" }, "Move", .Move(1))
                 hint(mut v, "Tab", "Scope", .Scope(false))
@@ -349,20 +349,20 @@ priv fn keys(s: bprune.features.prune.State, l: Layout, mut v: tui.View<bprune.f
             }
             v.text("", width: .Fill)
             if s.visible.is_empty() || !s.available(s.visible[s.cursor]) {
-                v.text("[Space] Delete", foreground: bprune.shared.ui.MUTED, dim: true)
+                v.text("[Space] Delete", foreground: bloodbank.shared.ui.MUTED, dim: true)
             } else { hint(mut v, "Space", "Delete", .Space) }
         }
     }
 }
 
-fn draw(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+fn draw(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let cols = v.width()
     let rows = v.height()
     if too_small(cols, rows) {
-        v.text(fit("bprune - enlarge terminal", cols.to_u64(), l.ascii), width: .Fill)
+        v.text(fit("bloodbank - enlarge terminal", cols.to_u64(), l.ascii), width: .Fill)
         return
     }
-    v.col(width: .Fill, height: .Fill, background: bprune.shared.ui.BG, padding: .x(1)) { mut v =>
+    v.col(width: .Fill, height: .Fill, background: bloodbank.shared.ui.BG, padding: .x(1)) { mut v =>
         header(s, l, mut v)
         v.row(width: .Fill, height: .Fill, gap: 2) { mut v =>
             panel(s, t, l, false, mut v)
@@ -370,8 +370,8 @@ fn draw(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layo
         }
         if l.panel == 0 {
             v.row(width: .Fill, height: .Fixed(1), gap: 1) { mut v =>
-                bprune.shared.ui.meter(mut v, t.reclaimed, s.capacity, bprune.shared.ui.RED, l.ascii)
-                v.text("+${bprune.shared.size(t.reclaimed)} RECLAIMED", foreground: bprune.shared.ui.RED)
+                bloodbank.shared.ui.meter(mut v, t.reclaimed, s.capacity, bloodbank.shared.ui.RED, l.ascii)
+                v.text("+${bloodbank.shared.size(t.reclaimed)} RECLAIMED", foreground: bloodbank.shared.ui.RED)
                 if l.width >= 62 { summary(t, l.ascii, mut v) }
             }
         }
@@ -379,7 +379,7 @@ fn draw(s: bprune.features.prune.State, t: bprune.features.prune.Totals, l: Layo
     }
 }
 
-fn after_paint(s: bprune.features.prune.State, t: bprune.features.prune.Totals, mono: bool,
+fn after_paint(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, mono: bool,
                d: tui.engine.Decl, laid: tui.engine.Laid, mut g: terminal.Grid) {
     if s.scanning {
         tui.paint_canvas(d, laid, tui.ROOT_ID.child("scan"), mut g) { area, mut grid =>

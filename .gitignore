@@ -1,5 +1,5 @@
 # Build output
-/bprune
+/bloodbank
 
 # Local Blood store/artifacts (if overridden locally)
 .blood/

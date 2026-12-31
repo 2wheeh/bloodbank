@@ -1,4 +1,4 @@
-namespace bprune.shared
+namespace bloodbank.shared
 
 @derive(Copy, Eq)
 pub enum BuildKind { NodeModules, CargoTarget, Next, Turbo, SwiftBuild, GradleBuild, GradleCache }

@@ -1,7 +1,7 @@
-namespace bprune.pages.live
+namespace bloodbank.pages.live
 
-priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
-                l: Layout) -> Option<bprune.features.prune.Msg> {
+priv fn key_msg(s: bloodbank.features.prune.State, code: u32, repeat: bool,
+                l: Layout) -> Option<bloodbank.features.prune.Msg> {
     if code == terminal.KEY_ESCAPE { return .Some(.Escape) }
     if !repeat && code == terminal.KEY_ENTER && s.editing { return .Some(.ApplySearch) }
     if !repeat && !s.editing && (code == terminal.KEY_ENTER || code == 'y') && s.asking is .Some(id) {
@@ -44,13 +44,13 @@ priv fn key_msg(s: bprune.features.prune.State, code: u32, repeat: bool,
 fn too_small(cols: u16, rows: u16) -> bool { cols < 42 || rows < 14 }
 
 // Tab belongs to the page even while the search input owns widget focus.
-pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.features.prune.State,
+pub fn route(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank.features.prune.State,
              ev: terminal.Event) -> bool {
     let small = too_small(rt.cols, rt.rows)
     if small { s.asking = .None }
     let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
     if ev is .Resize { s.path_scroll = 0 }
-    let msg: Option<bprune.features.prune.Msg> = .None
+    let msg: Option<bloodbank.features.prune.Msg> = .None
     if ev is .Key { code, mods, kind, .. } {
         if kind == terminal.KEY_RELEASE { return false }
         if tui.matches_chord(tui.chord('c', terminal.MOD_CTRL), ev) || code == 3 { return true }
@@ -91,7 +91,7 @@ pub fn route(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.featu
     false
 }
 
-pub fn render(mut rt: tui.Runtime<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, now: u64) {
+pub fn render(mut rt: tui.Runtime<bloodbank.features.prune.Msg>, mut s: bloodbank.features.prune.State, now: u64) {
     if too_small(rt.cols, rt.rows) { s.asking = .None }
     let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
     let mono = rt.caps.color == .Mono

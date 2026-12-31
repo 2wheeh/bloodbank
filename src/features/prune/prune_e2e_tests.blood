@@ -1,14 +1,14 @@
-namespace bprune.features.prune
+namespace bloodbank.features.prune
 
-priv fn snapshot(root: str) -> bprune.shared.ScanReport needs { std.os.Libc } fails { std.os.Errno } {
-    let entry = bprune.shared.sys.identity(std.os.lstat("$root/target")?)
+priv fn snapshot(root: str) -> bloodbank.shared.ScanReport needs { std.os.Libc } fails { std.os.Errno } {
+    let entry = bloodbank.shared.sys.identity(std.os.lstat("$root/target")?)
     .{ items: [.{ root: "$root/", name: "target", kind: .Build(.CargoTarget), bytes: 0, age_hours: 0, entry: .Some(entry) }] }
 }
 
 test "drain rejects symlink swaps and stale mtimes before unlinking any entries" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer,
-              bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, LiveFsDrainer,
+              bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         let path = "$root/target"
@@ -19,16 +19,16 @@ test "drain rejects symlink swaps and stale mtimes before unlinking any entries"
         let scan = snapshot(root)?
         assert scan.items.len() == 1
         let .Some(entry) = scan.items[0].entry else { assert false; return }
-        assert bprune.shared.sys.same_entry(path, entry, true)
-        assert !bprune.shared.sys.same_entry(path, entry, false)
+        assert bloodbank.shared.sys.same_entry(path, entry, true)
+        assert !bloodbank.shared.sys.same_entry(path, entry, false)
         let old = std.os.Timespec { sec: 1_600_000_000, nsec: 7 }
         std.os.utimens(path, .{ access: old, modified: old }, 0)?
-        assert !bprune.shared.sys.same_entry(path, entry, true)
+        assert !bloodbank.shared.sys.same_entry(path, entry, true)
         let stale = batch(scan, root)
         assert stale.status() == 1 && stale.failed[0].code == "stale"
         std.os.rename(path, "$root/saved")?
         std.os.symlink("$root/keep_me", path)?
-        assert !bprune.shared.sys.same_entry(path, entry, true)
+        assert !bloodbank.shared.sys.same_entry(path, entry, true)
         let swapped = batch(scan, root)
         assert swapped.status() == 1 && swapped.failed[0].code == "symlink"
         assert std.sys.Fs.read_text("$root/keep_me/file")? == "untouched"
@@ -37,9 +37,9 @@ test "drain rejects symlink swaps and stale mtimes before unlinking any entries"
 }
 
 test "a nested Git marker injected after discovery stops descent and accounts for partial work" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer,
-              bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, LiveFsDrainer,
+              bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         std.sys.Fs.make_dir_all("$root/target/pkg")?
@@ -56,10 +56,10 @@ test "a nested Git marker injected after discovery stops descent and accounts fo
 }
 
 test "cancellation and a symlink ancestor cannot authorize a drain even when the leaf still matches" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace, LiveFsDrainer,
-              bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove,
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace, LiveFsDrainer,
+              bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove,
               terminal.TermWakeCtlSys, terminal.TermWakeSys } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         let path = "$root/project/target"
@@ -73,7 +73,7 @@ test "cancellation and a symlink ancestor cannot authorize a drain even when the
         cancel.store(false, .Relaxed)
         std.os.rename("$root/project", "$root/saved")?
         std.os.symlink("$root/saved", "$root/project")?
-        assert bprune.shared.sys.same_entry(path, cmd.entry, true)
+        assert bloodbank.shared.sys.same_entry(path, cmd.entry, true)
 
         let wake = terminal.WakeChannel.open()
         defer terminal.WakeChannel.close(move wake)

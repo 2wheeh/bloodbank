@@ -1,9 +1,9 @@
-namespace bprune.app
+namespace bloodbank.app
 
 // Keep the command boundary in app. Feature tests never need to import the CLI.
 priv fn invoke(cwd: str, args: [str], status: u8 = 0, production: bool = false) -> str needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
-    terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+    terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
 } fails { std.Malformed } {
     provide { std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         std.sys.Stdio.Capture.set_tty(false)
@@ -16,10 +16,10 @@ priv fn invoke(cwd: str, args: [str], status: u8 = 0, production: bool = false) 
 test "non-TTY previews, formats, envelopes and errors run against an isolated root" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
         let sub = "$root/a=b,\"c\nd"
@@ -41,12 +41,12 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
             assert invoke(root, ["--demo", flag.clone()], 2)?.contains("invalid_args")
         }
         for flag in ["-V", "--version"] {
-            assert invoke(root, [flag.clone()])? == "bprune 0.1.0\n"
+            assert invoke(root, [flag.clone()])? == "bloodbank 0.1.0\n"
         }
         let help = invoke(root, ["--help"])?
         let manifest = invoke(root, ["--llms"])?
-        assert help.contains("Usage: bprune") && help.contains("--version")
-        assert manifest.contains("# bprune") && manifest.contains("--version")
+        assert help.contains("Usage: bloodbank") && help.contains("--version")
+        assert manifest.contains("# bloodbank") && manifest.contains("--version")
         let auto = invoke(root, [])?
         assert auto.starts_with("mode: dry-run\n") && auto.contains("next[2]")
         assert auto.contains(std.json.encode("$sub/target"))
@@ -86,10 +86,10 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
 test "yes prunes all build outputs across formats and honors preview filters" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         let sources = ["package.json", "Cargo.toml", "Package.swift", "build.gradle", "main.rs"]
@@ -141,10 +141,10 @@ test "yes prunes all build outputs across formats and honors preview filters" {
 test "yes reports permission failures without stopping sibling drains" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         for name in ["Cargo.toml", "package.json", "build.gradle"] { std.sys.write_text("$root/$name", "")? }
@@ -171,10 +171,10 @@ test "yes reports permission failures without stopping sibling drains" {
 test "incomplete discovery blocks all pruning and tracked Gradle caches remain protected" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         let repo = "$root/sub"
@@ -184,7 +184,7 @@ test "incomplete discovery blocks all pruning and tracked Gradle caches remain p
         std.sys.write_text("$repo/build.gradle", "")?
         std.sys.write_text("$repo/.gradle/tracked", "keep")?
         for args in [["init", "-q"], ["add", ".gradle/tracked"]] {
-            let _ = bprune.shared.sys.fixture_git(repo, args)?
+            let _ = bloodbank.shared.sys.fixture_git(repo, args)?
         }
         std.os.rename("$repo/.git/index", "$repo/.git/saved")?
         std.sys.write_text("$repo/.git/index", "invalid index")?
@@ -201,10 +201,10 @@ test "incomplete discovery blocks all pruning and tracked Gradle caches remain p
 test "300 levels scan and drain with bounded descriptors and shared hardlinks count once across jobs" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         let deep = "$root/target${std.text.repeat("/d", 300)}"
@@ -241,10 +241,10 @@ test "300 levels scan and drain with bounded descriptors and shared hardlinks co
 test "positional roots mix with flags and the sentinel protects literal paths and suggested commands" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         for name in ["one", "two='s", "-dash-dir", "--json"] {
@@ -262,11 +262,11 @@ test "positional roots mix with flags and the sentinel protects literal paths an
         assert invoke(root, ["--json", "--", ""], 2)?.contains("\"code\":\"invalid_args\"")
         let data = std.json.decode<Data>(invoke(root, ["--ignore=skip", "--no-worktrees", "--json", "--", "-dash-dir"])?)?
         assert data.items.len() == 1 && data.items[0].path == "$root/-dash-dir/target"
-        let prefix = "bprune --dry-run --ignore=${std.os.shell_quote("skip")} --no-worktrees --scope all"
+        let prefix = "bloodbank --dry-run --ignore=${std.os.shell_quote("skip")} --no-worktrees --scope all"
         let dash = std.os.shell_quote("-dash-dir")
         assert data.next[0].command == "$prefix --older 30d -- $dash"
         assert data.next[1].command == "$prefix --format jsonl -- $dash"
         let opts = parse(["two='s", "--older=2d", "--", "-dash-dir"])?
-        assert preview_command(opts, "--json") == "bprune --dry-run --scope all --older 48h --json -- ${std.os.shell_quote("two='s")} $dash"
+        assert preview_command(opts, "--json") == "bloodbank --dry-run --scope all --older 48h --json -- ${std.os.shell_quote("two='s")} $dash"
     }
 }

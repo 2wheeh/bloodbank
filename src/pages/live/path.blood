@@ -1,4 +1,4 @@
-namespace bprune.pages.live
+namespace bloodbank.pages.live
 
 // Keep filesystem paths intact for search, identity checks and deletion.
 fn shortened(path: str, home: str) -> str {
@@ -18,7 +18,7 @@ struct Path {
     nested: bool,
 }
 
-priv fn parts(s: bprune.features.prune.State, id: u64, ascii: bool, nested: bool) -> (str, str) {
+priv fn parts(s: bloodbank.features.prune.State, id: u64, ascii: bool, nested: bool) -> (str, str) {
     let c = s.items[id]
     let raw = "${c.root}${c.name}"
     if nested && c.parent is .Some(p) {
@@ -38,7 +38,7 @@ priv fn parts(s: bprune.features.prune.State, id: u64, ascii: bool, nested: bool
     (single_line(path[0..split].clone(), ascii), single_line(path[split..path.len()].clone(), ascii))
 }
 
-fn row_path(s: bprune.features.prune.State, l: Layout, id: u64) -> Path {
+fn row_path(s: bloodbank.features.prune.State, l: Layout, id: u64) -> Path {
     let c = s.items[id]
     let label = if s.included(id) { " included" } else if c.kind is .Worktree { " [${c.badge()}]" } else { "" }
     // Right padding, cursor, gaps and either size + age or the inline prompt.
@@ -140,7 +140,7 @@ priv fn wrap(text: str, width: u64) -> Vec<u64> {
     breaks
 }
 
-fn disclosure(s: bprune.features.prune.State, l: Layout) -> Option<Disclosure> {
+fn disclosure(s: bloodbank.features.prune.State, l: Layout) -> Option<Disclosure> {
     if s.editing || s.scanning || s.cursor >= s.visible.len() { return .None }
     let id = s.visible[s.cursor]
     if !row_path(s, l, id).truncated { return .None }
@@ -161,7 +161,7 @@ fn Disclosure.limit(p: Disclosure, l: Layout) -> u64 {
     (p.breaks.len()-1).saturating_sub(l.foot_h.to_u64())
 }
 
-fn Disclosure.reveal(p: Disclosure, scroll: u64, l: Layout, mut v: tui.View<bprune.features.prune.Msg>) {
+fn Disclosure.reveal(p: Disclosure, scroll: u64, l: Layout, mut v: tui.View<bloodbank.features.prune.Msg>) {
     let mono = v.color_depth() == .Mono
     let mark = if l.ascii { "..." } else { "…" }
     let first = std.num.min(scroll, p.limit(l))
@@ -172,10 +172,10 @@ fn Disclosure.reveal(p: Disclosure, scroll: u64, l: Layout, mut v: tui.View<bpru
             let end = p.breaks[i+1]
             let split = std.num.clamp(p.split, start, end)
             v.rich(width: .Fill, height: .Fixed(1)) { mut v =>
-                if i == first && start > 0 { v.span(mark, foreground: bprune.shared.ui.CYAN) }
-                v.span(p.text[start..split], foreground: bprune.shared.ui.QUIET, dim: mono)
-                v.span(p.text[split..end], foreground: bprune.shared.ui.PAPER)
-                if i+1 == stop && end < p.text.len() { v.span(mark, foreground: bprune.shared.ui.CYAN) }
+                if i == first && start > 0 { v.span(mark, foreground: bloodbank.shared.ui.CYAN) }
+                v.span(p.text[start..split], foreground: bloodbank.shared.ui.QUIET, dim: mono)
+                v.span(p.text[split..end], foreground: bloodbank.shared.ui.PAPER)
+                if i+1 == stop && end < p.text.len() { v.span(mark, foreground: bloodbank.shared.ui.CYAN) }
             }
         }
     }

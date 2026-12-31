@@ -1,4 +1,4 @@
-namespace bprune.shared
+namespace bloodbank.shared
 
 pub fn size(bytes: u64) -> str {
     if bytes == 0 { return "0.0 GB" }

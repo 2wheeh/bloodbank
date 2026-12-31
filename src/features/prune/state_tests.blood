@@ -1,4 +1,4 @@
-namespace bprune.features.prune
+namespace bloodbank.features.prune
 
 test "protected child blocks the parent even when filtered out" {
     let s = demo(.{ scope: .Worktrees })
@@ -33,7 +33,7 @@ test "parent takes ownership of active and completed child bytes exactly once" {
 
 test "live requests never queue a blocked or unconfirmed worktree" {
     verify.property(seed: 6, trials: 128) { mut t =>
-        let states: Vec<bprune.shared.WorktreeStatus> = [
+        let states: Vec<bloodbank.shared.WorktreeStatus> = [
             .Clean, .Unmerged, .Dirty, .UnknownIgnored, .Locked, .InProgressGit, .Cwd, .NestedRepo, .Orphan,
         ]
         let status = states[t.draw<u64>() % states.len()]

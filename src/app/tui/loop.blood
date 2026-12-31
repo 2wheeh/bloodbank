@@ -1,31 +1,31 @@
-namespace bprune.app
+namespace bloodbank.app
 
 priv const FRAME_NS: u64 = 65_000_000
 priv const COUNTER_NS: u64 = 200_000_000
 
-priv fn pick_scan_anim() -> bprune.shared.ScanAnim needs { std.sys.Random } {
+priv fn pick_scan_anim() -> bloodbank.shared.ScanAnim needs { std.sys.Random } {
     let draw = std.sys.Random.bytes(1) catch { std.os.Errno { .. } => return .Pulse }
     if draw[0] % 2 == 0 { .Pulse } else { .Lens }
 }
 
 @derive(Copy)
 priv struct Mailbox {
-    reports: view std.sync.Channel<bprune.shared.ScanReport>,
-    commands: view std.sync.Channel<bprune.features.prune.DeleteCmd>,
-    events: view std.sync.Channel<bprune.features.prune.WorkerEvent>,
-    disk: view std.sync.Channel<bprune.shared.DiskStats>,
+    reports: view std.sync.Channel<bloodbank.shared.ScanReport>,
+    commands: view std.sync.Channel<bloodbank.features.prune.DeleteCmd>,
+    events: view std.sync.Channel<bloodbank.features.prune.WorkerEvent>,
+    disk: view std.sync.Channel<bloodbank.shared.DiskStats>,
     stop: view std.sync.Channel<bool>,
 }
 
-priv fn discover(plan: bprune.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
-    std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace, terminal.TermWakeSys,
+priv fn discover(plan: bloodbank.features.scan.Plan, mail: Mailbox, waker: terminal.Waker) needs {
+    std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace, terminal.TermWakeSys,
 } {
-    let disk = bprune.shared.sys.DiskSpace.stats(plan.roots[0])
+    let disk = bloodbank.shared.sys.DiskSpace.stats(plan.roots[0])
     if mail.disk.try_send(disk).is_ok() { let _ = waker.wake() }
-    let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan, .Some(disk)) }
+    let report = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan, .Some(disk)) }
     if mail.reports.try_send(move report).is_ok() { let _ = waker.wake() }
     while mail.stop.recv_timeout(1_000_000_000) is .Err(.Timeout) {
-        let sample = bprune.shared.sys.DiskSpace.stats(plan.roots[0])
+        let sample = bloodbank.shared.sys.DiskSpace.stats(plan.roots[0])
         if sample.total > 0 && mail.disk.try_send(sample).is_ok() { let _ = waker.wake() }
     }
 }
@@ -36,7 +36,7 @@ priv fn finish(move host: terminal.Host, status: u8) -> u8 needs {
 } {
     let error = host.close()
     if error == 0 { return status }
-    std.sys.Stdio.write_err_bytes_no_sigpipe("bprune: terminal error (errno $error)\n") catch {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("bloodbank: terminal error (errno $error)\n") catch {
         std.sys.IoError { .. } => return 2,
     }
     2
@@ -82,37 +82,37 @@ fn resolve_caps(options: Options) -> terminal.Caps needs { std.sys.Env } {
     caps
 }
 
-fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 needs {
-    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 needs {
+    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio, std.sys.Random,
 } {
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     if !wake.is_open() { return 2 }
-    let reports = std.sync.Channel.new<bprune.shared.ScanReport>(1)
+    let reports = std.sync.Channel.new<bloodbank.shared.ScanReport>(1)
     defer std.sync.Channel.release(move reports)
-    let commands = std.sync.Channel.new<bprune.features.prune.DeleteCmd>(16)
+    let commands = std.sync.Channel.new<bloodbank.features.prune.DeleteCmd>(16)
     defer std.sync.Channel.release(move commands)
-    let events = std.sync.Channel.new<bprune.features.prune.WorkerEvent>(64)
+    let events = std.sync.Channel.new<bloodbank.features.prune.WorkerEvent>(64)
     defer std.sync.Channel.release(move events)
-    let disk = std.sync.Channel.new<bprune.shared.DiskStats>(1)
+    let disk = std.sync.Channel.new<bloodbank.shared.DiskStats>(1)
     defer std.sync.Channel.release(move disk)
     let stop = std.sync.Channel.new<bool>(1)
     defer std.sync.Channel.release(move stop)
     let mail = Mailbox { reports, commands, events, disk, stop }
-    let cfg = tui.RunConfig { title: "bprune" }
+    let cfg = tui.RunConfig { title: "bloodbank" }
     let caps = resolve_caps(options)
     let host = tui.open_host(cfg)
     if !host.is_tty() { return finish(move host, 2) }
     let size = host.size()
-    let rt = tui.Runtime.new<bprune.features.prune.Msg>(size.ws_col, size.ws_row, .Dark, caps, cfg)
+    let rt = tui.Runtime.new<bloodbank.features.prune.Msg>(size.ws_col, size.ws_row, .Dark, caps, cfg)
     rt.note_host_size(size)
     let state = if !options.demo {
-        bprune.features.prune.State {
+        bloodbank.features.prune.State {
             items: [], jobs: [], scope: options.scope, older_hours: options.older_hours, no_anim: options.no_anim,
         }
     } else {
-        bprune.features.prune.demo(.{
+        bloodbank.features.prune.demo(.{
             scope: options.scope, dry_run: options.dry_run,
             older_hours: options.older_hours, no_anim: options.no_anim,
         })
@@ -123,19 +123,19 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
     let result = if options.demo {
         drive(mut host, mut rt, mut state, wake, mail)
     } else if !options.dry_run && move plan is .Some(request) {
-        provide { bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
+        provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
             live(mut host, mut rt, mut state, wake, mail, request)
         }
     } else { 2u8 }
     finish(move host, result)
 }
 
-priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
-             mut state: bprune.features.prune.State, wake: terminal.WakeChannel,
-             mail: Mailbox, request: bprune.features.scan.Plan) -> u8 needs {
-    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bprune.features.prune.FsDrainer,
-    bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.sys.Random,
+priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.prune.Msg>,
+             mut state: bloodbank.features.prune.State, wake: terminal.WakeChannel,
+             mail: Mailbox, request: bloodbank.features.scan.Plan) -> u8 needs {
+    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, bloodbank.features.prune.FsDrainer,
+    bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.sys.Random,
 } {
     state.disk = .{ free: 0, total: 0 }
     state.begin_scan(pick_scan_anim(), request.roots[0])
@@ -143,7 +143,7 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.
     scope {
         let scanner = fork { discover(request, mail, waker) }
         let pool = fork {
-            bprune.features.prune.workers(mail.commands, mail.events, request.cancelled, waker)
+            bloodbank.features.prune.workers(mail.commands, mail.events, request.cancelled, waker)
         }
         let result = drive(mut host, mut rt, mut state, wake, mail, request)
         request.cancelled.store(true, .Relaxed)
@@ -156,9 +156,9 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.
     }
 }
 
-priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune.Msg>,
-              mut state: bprune.features.prune.State, wake: terminal.WakeChannel,
-              mail: Mailbox, request: bprune.features.scan.Plan = .{ roots: [], cwd: "" }) -> u8 needs {
+priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.prune.Msg>,
+              mut state: bloodbank.features.prune.State, wake: terminal.WakeChannel,
+              mail: Mailbox, request: bloodbank.features.scan.Plan = .{ roots: [], cwd: "" }) -> u8 needs {
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
 } {
     let scratch: [u8; 4096] = [0; 4096]
@@ -200,7 +200,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
                 if !host.set_progress(progress) { return 2 }
                 last_progress = progress
             }
-            bprune.pages.live.render(mut rt, mut state, host.now())
+            bloodbank.pages.live.render(mut rt, mut state, host.now())
             if !rt.flush(mut host) { return 2 }
         }
         let counters_only = state.scanning && state.no_anim
@@ -230,7 +230,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bprune.features.prune
             // Stop hit-testing this batch when the displayed targets change.
             // Keep decoding keys and host reports, then repaint before polling.
             if rt.layout_dirty && ev is .Mouse { continue }
-            if bprune.pages.live.route(mut rt, mut state, ev) {
+            if bloodbank.pages.live.route(mut rt, mut state, ev) {
                 return if state.totals().failed > 0 { 1 } else { 0 }
             }
         }

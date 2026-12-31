@@ -1,4 +1,4 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
 pub fn allocated(st: std.sys.CStat) -> u64 {
     std.num.max(0i64, std.sys.stat_blocks(st)).to_u64().saturating_mul(512)
@@ -78,7 +78,7 @@ pub fn read_ignore(dir: std.os.DirFd) -> std.bytes.Bytes needs { std.os.Libc } f
 }
 
 priv struct Frame {
-    entry: bprune.shared.EntryId,
+    entry: bloodbank.shared.EntryId,
     children: Vec<Child>,
 }
 
@@ -92,7 +92,7 @@ priv fn frame(dir: std.os.DirFd, id: std.sys.FileId, mut scratch: std.bytes.Byte
 
 // On ascent verify ".." against the original parent before using its saved
 // children. The pre-delete pass skips allocation accounting.
-fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: bprune.shared.EntryId,
+fn Measurement.walk_tree(mut m: Measurement, mut dir: std.os.DirFd, entry: bloodbank.shared.EntryId,
                          ignored: Set<std.sys.FileId>, cancelled: std.sync.Atomic<bool>, mode: Listing, base_depth: u64)
                          needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
     let scratch = std.bytes.Bytes.new()
@@ -146,7 +146,7 @@ priv fn open_output(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std
     parent.open_dir_at_nofollow(leaf)?
 }
 
-pub fn measure(path: str, entry: bprune.shared.EntryId, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>,
+pub fn measure(path: str, entry: bloodbank.shared.EntryId, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>,
                base_depth: u64) -> Measurement needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
     let dir = open_output(path)?
     defer std.os.DirFd.close_quiet(move dir)

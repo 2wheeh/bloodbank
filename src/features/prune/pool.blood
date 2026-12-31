@@ -1,4 +1,4 @@
-namespace bprune.features.prune
+namespace bloodbank.features.prune
 
 @derive(std.Json)
 pub struct Cleared { path: str, cleared_bytes: u64 }
@@ -11,8 +11,8 @@ pub struct PruneReport {
     cleared: Vec<Cleared> = [],
     skipped: Vec<Skipped> = [],
     failed: Vec<Failed> = [],
-    disk_before: bprune.shared.DiskStats,
-    disk_after: bprune.shared.DiskStats,
+    disk_before: bloodbank.shared.DiskStats,
+    disk_after: bloodbank.shared.DiskStats,
     elapsed_ms: u64 = 0,
 }
 
@@ -22,17 +22,17 @@ priv fn width() -> u64 needs { std.tasks.Tasks } {
     std.num.clamp(std.tasks.Tasks.width(), 1u64, 4u64)
 }
 
-priv fn skip_reason(c: bprune.shared.Candidate) -> Option<str> {
+priv fn skip_reason(c: bloodbank.shared.Candidate) -> Option<str> {
     if c.tier() == .Instant { return .None }
     .Some(if c.status == .UnknownIgnored { "ignored" } else { c.badge() })
 }
 
-priv fn covered(c: bprune.shared.Candidate, items: [bprune.shared.Candidate]) -> bool {
+priv fn covered(c: bloodbank.shared.Candidate, items: [bloodbank.shared.Candidate]) -> bool {
     if c.parent is .Some(id) { return items[id].tier() == .Instant }
     false
 }
 
-pub fn reclaimable(items: [bprune.shared.Candidate], interactive: bool) -> u64 {
+pub fn reclaimable(items: [bloodbank.shared.Candidate], interactive: bool) -> u64 {
     let bytes = 0u64
     for c in items {
         if c.tier() == .Blocked || (!interactive && c.tier() == .Confirm) { continue }
@@ -43,7 +43,7 @@ pub fn reclaimable(items: [bprune.shared.Candidate], interactive: bool) -> u64 {
     bytes
 }
 
-fn command(id: u64, c: bprune.shared.Candidate, approved: bool = false) -> Option<DeleteCmd> {
+fn command(id: u64, c: bloodbank.shared.Candidate, approved: bool = false) -> Option<DeleteCmd> {
     if c.tier() == .Blocked || (c.tier() == .Confirm && !approved) { return .None }
     let .Some(entry) = c.entry else { return .None }
     .Some(.{ id, path: "${c.root}${c.name}", entry, worktree: c.kind is .Worktree, in_repo: c.in_repo,
@@ -55,16 +55,16 @@ priv fn stale(id: u64, cleared: u64) -> WorkerEvent {
 }
 
 priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ()) -> WorkerEvent needs {
-    FsDrainer, bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.os.Libc,
+    FsDrainer, bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.os.Libc,
 } {
     if !cmd.worktree {
         // Staging a file updates only the index. Directory identity alone
         // cannot authorize the drain, even if the scan just completed.
         let .Ok(parent) = try std.path.parent(cmd.path) else { return stale(cmd.id, 0) }
         let .Ok(leaf) = try std.path.file_name(cmd.path) else { return stale(cmd.id, 0) }
-        let cache = bprune.shared.sys.GitCache {}
-        let allowed = bprune.shared.sys.GitInspect.untracked(mut cache, parent, leaf, cmd.in_repo) catch {
-            std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => false,
+        let cache = bloodbank.shared.sys.GitCache {}
+        let allowed = bloodbank.shared.sys.GitInspect.untracked(mut cache, parent, leaf, cmd.in_repo) catch {
+            std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => false,
         }
         if !allowed {
             return .Failed { id: cmd.id, code: "stale", message: "Build output is tracked or Git inspection failed", cleared_bytes: 0 }
@@ -74,10 +74,10 @@ priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> 
     let id = cmd.id
     let cleared = cmd.prior
     let entry = cmd.entry
-    if !bprune.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
+    if !bloodbank.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
     if !cmd.force {
-        let wt = bprune.shared.sys.GitInspect.recheck(cmd.path, entry, cancel)
-        if wt.status != .Merged || !bprune.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
+        let wt = bloodbank.shared.sys.GitInspect.recheck(cmd.path, entry, cancel)
+        if wt.status != .Merged || !bloodbank.shared.sys.same_entry(cmd.path, entry, true) { return stale(id, cleared) }
         for output in wt.outputs {
             let child = DeleteCmd { id, path: output.path.clone(), entry: output.entry }
             let base = cleared
@@ -97,12 +97,12 @@ priv fn execute(cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> 
             }
         }
     }
-    if !bprune.shared.sys.GitRemove.remove(cmd.path, entry, cmd.force, cmd.expected_status, cancel) { return stale(id, cleared) }
+    if !bloodbank.shared.sys.GitRemove.remove(cmd.path, entry, cmd.force, cmd.expected_status, cancel) { return stale(id, cleared) }
     .Done { id, cleared_bytes: std.num.max(cmd.bytes, cleared), parent: .None }
 }
 
-pub fn batch(scan: bprune.shared.ScanReport, disk_path: str) -> PruneReport needs {
-    FsDrainer, bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, bprune.shared.sys.DiskSpace,
+pub fn batch(scan: bloodbank.shared.ScanReport, disk_path: str) -> PruneReport needs {
+    FsDrainer, bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, bloodbank.shared.sys.DiskSpace,
 } {
     let start = std.perf.now_ns()
     let report = PruneReport { disk_before: scan.disk, disk_after: scan.disk }
@@ -130,14 +130,14 @@ pub fn batch(scan: bprune.shared.ScanReport, disk_path: str) -> PruneReport need
             .Progress { .. } => (),
         }
     }
-    report.disk_after = bprune.shared.sys.DiskSpace.stats(disk_path)
+    report.disk_after = bloodbank.shared.sys.DiskSpace.stats(disk_path)
     report.elapsed_ms = std.perf.now_ns().saturating_sub(start) / 1_000_000
     report
 }
 
 pub fn workers(commands: std.sync.Channel<DeleteCmd>, events: std.sync.Channel<WorkerEvent>,
                cancel: std.sync.Atomic<bool>, waker: terminal.Waker) needs {
-    FsDrainer, bprune.shared.sys.GitInspect, bprune.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, terminal.TermWakeSys,
+    FsDrainer, bloodbank.shared.sys.GitInspect, bloodbank.shared.sys.GitRemove, std.os.Libc, std.tasks.Tasks, terminal.TermWakeSys,
 } {
     let count = width()
     let _ = std.tasks.for_n_bounded(count, count) { _ =>

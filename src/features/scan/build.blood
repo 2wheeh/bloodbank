@@ -1,4 +1,4 @@
-namespace bprune.features.scan
+namespace bloodbank.features.scan
 
 pub struct Plan {
     roots: Vec<str>,
@@ -36,7 +36,7 @@ priv fn in_repo(path: str) -> bool needs { std.sys.Fs } {
 }
 
 struct Scanner {
-    rules: Vec<bprune.shared.Rule>,
+    rules: Vec<bloodbank.shared.Rule>,
     now: i64,
     seen: Set<std.sys.FileId> = Set.new(),
     collect_repos: bool = true,
@@ -49,21 +49,21 @@ struct Scanner {
     excluded_parents: Set<std.sys.FileId> = Set.new(),
     ignored: Set<std.sys.FileId> = Set.new(),
     incomplete: bool = false,
-    items: Vec<bprune.shared.Candidate> = [],
+    items: Vec<bloodbank.shared.Candidate> = [],
     gitignore: walk.Ignore,
-    cache: bprune.shared.sys.GitCache = .{},
+    cache: bloodbank.shared.sys.GitCache = .{},
     jobs: Vec<Output> = [],
     in_tree: bool = false,
     tree_incomplete: bool = false,
-    tree: bprune.shared.sys.Measurement = .{},
+    tree: bloodbank.shared.sys.Measurement = .{},
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
 priv fn Scanner.note_common(mut s: Scanner, plan: Plan, common: str, dev: u64) needs { std.os.Libc, std.sys.Fs } {
     if excluded(common, plan.ignore) { return }
     let st = std.os.lstat(common) catch { std.os.Errno { .. } => { s.incomplete = true; return } }
-    if std.sys.stat_meta(st).kind != .Dir || !bprune.shared.sys.resident(st, dev) { return }
-    let id = bprune.shared.sys.file_id(st)
+    if std.sys.stat_meta(st).kind != .Dir || !bloodbank.shared.sys.resident(st, dev) { return }
+    let id = bloodbank.shared.sys.file_id(st)
     if s.ignored.contains(id) || s.seen_commons.contains(id) { return }
     if !plan.ignore.is_empty() {
         let ancestors = ancestor_ids(common) catch { std.sys.IoError { .. } => { s.incomplete = true; return } }
@@ -121,11 +121,11 @@ priv enum WalkMode { Source, Search(u64), Checkout }
 
 priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: str, rel: str,
                       dev: u64, in_git: bool, mode: WalkMode = .Source, depth: u64 = 0) -> Option<i64>
-                      needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect } {
+                      needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
     let opened = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-    if !bprune.shared.sys.resident(opened, dev) { return .None }
+    if !bloodbank.shared.sys.resident(opened, dev) { return .None }
     if !rel.is_empty() {
-        let mounted = bprune.shared.sys.mount_root(dir) catch { std.os.Errno { .. } => return .None }
+        let mounted = bloodbank.shared.sys.mount_root(dir) catch { std.os.Errno { .. } => return .None }
         if mounted { return .None }
     }
     let linked = false
@@ -135,8 +135,8 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         } catch { std.os.Errno { code } if code == std.os.ENOENT => false, std.os.Errno { .. } => return .None }
         if !linked && level >= 2 { return .Some(std.i64.MIN) }
     }
-    let listing: bprune.shared.sys.Listing = if mode is .Search(_) && !linked { .Search } else { .Source }
-    let entries = bprune.shared.sys.listing(dir, dev, mut s.scratch, plan.cancelled, listing) catch {
+    let listing: bloodbank.shared.sys.Listing = if mode is .Search(_) && !linked { .Search } else { .Source }
+    let entries = bloodbank.shared.sys.listing(dir, dev, mut s.scratch, plan.cancelled, listing) catch {
         std.os.Errno { .. } | std.Malformed { .. } => return .None,
     }
     if mode is .Source {
@@ -150,7 +150,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         s.flush(plan)
         s.in_tree = true
         s.tree_incomplete = false
-        s.tree = .{ bytes: bprune.shared.sys.allocated(opened) }
+        s.tree = .{ bytes: bloodbank.shared.sys.allocated(opened) }
     }
     // Linked checkouts own their ignore rules, even when discovered
     // beneath a non-ignored directory or scanning just builds.
@@ -183,17 +183,17 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         }
         if s.collect_repos && entry == ".git" && !s.ignored.contains(child.id) {
             if child.kind == .Dir && !searching {
-                if bprune.shared.sys.directory_common(std.path.join(path, entry)) is .Some(common) {
+                if bloodbank.shared.sys.directory_common(std.path.join(path, entry)) is .Some(common) {
                     s.note_common(plan, common, dev)
                 }
-            } else if linked && bprune.shared.sys.linked_common(path) is .Some(common) {
+            } else if linked && bloodbank.shared.sys.linked_common(path) is .Some(common) {
                 s.note_common(plan, common, dev)
             }
         }
         if s.in_tree {
             if marker && !(checkout && entry == ".git") { s.tree.nested = true }
-            if bprune.shared.sys.needs_porcelain(child) { s.tree.fallback = true }
-            if bprune.shared.sys.env_name(entry) { let _ = s.tree.env_dirs.insert(bprune.shared.sys.file_id(opened)) }
+            if bloodbank.shared.sys.needs_porcelain(child) { s.tree.fallback = true }
+            if bloodbank.shared.sys.env_name(entry) { let _ = s.tree.env_dirs.insert(bloodbank.shared.sys.file_id(opened)) }
             if child.kind != .Dir { s.tree.add(child) }
         }
         if marker && !(s.in_tree && child.kind == .Dir) { continue }
@@ -204,9 +204,9 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
                 if searching || entry == ".swiftpm" { continue }
                 files.insert(entry.clone(), child.mtime)
                 if entry == ".gitignore" {
-                    let data: Option<std.bytes.Bytes> = try bprune.shared.sys.read_ignore(dir)
+                    let data: Option<std.bytes.Bytes> = try bloodbank.shared.sys.read_ignore(dir)
                     let .Some(raw) = move data else { return .None }
-                    if s.in_tree && bprune.shared.sys.has_negation(raw.view_of()) { s.tree.negation = true }
+                    if s.in_tree && bloodbank.shared.sys.has_negation(raw.view_of()) { s.tree.negation = true }
                     s.gitignore.add_bytes_tiered(rel, .UnderRoot, raw.view_of(), .Gitignore)
                 }
             },
@@ -243,7 +243,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         let fd = dir.open_dir_at_nofollow(name) catch { std.os.Errno { .. } => { complete = false; continue } }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move fd))
         let actual = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-        if bprune.shared.sys.file_id(actual) != child.id { return .None }
+        if bloodbank.shared.sys.file_id(actual) != child.id { return .None }
         if s.in_tree { s.tree.add(child) }
         let child_path = std.path.join(path, name)
         let next: WalkMode = if next_mode is .Search(level) { .Search(level+1) }
@@ -252,7 +252,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
         let up = dir.open_dir_at_nofollow("..") catch { std.os.Errno { .. } => return .None }
         std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
         let recovered = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-        if bprune.shared.sys.file_id(recovered) != bprune.shared.sys.file_id(opened) { return .None }
+        if bloodbank.shared.sys.file_id(recovered) != bloodbank.shared.sys.file_id(opened) { return .None }
         let .Some(stamp) = result else { complete = false; continue }
         if !hidden { newest = std.num.max(newest, stamp) }
     }
@@ -263,7 +263,7 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     }
     if s.in_tree {
         let final_st = dir.borrow().fstat() catch { std.os.Errno { .. } => return .None }
-        if !bprune.shared.sys.matches_entry(final_st, bprune.shared.sys.identity(opened), true) { return .None }
+        if !bloodbank.shared.sys.matches_entry(final_st, bloodbank.shared.sys.identity(opened), true) { return .None }
         if checkout { s.finish_tree(plan, path, opened, age) }
     } else if s.jobs.len() >= 64 { s.flush(plan) }
     .Some(newest)
@@ -272,28 +272,28 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
 // A deleted checkout can leave its registration behind. Only missing
 // components during lookup are stale. Later changes fail the scan.
 priv fn registered_stat(path: str) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
-    let (parent, leaf) = bprune.shared.sys.open_parent_dir_nofollow(path)?
+    let (parent, leaf) = bloodbank.shared.sys.open_parent_dir_nofollow(path)?
     defer std.os.DirFd.close_quiet(move parent)
     parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
 }
 
 priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev: u64)
-                         needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect }
-                         fails { std.os.Errno, std.sys.IoError, std.Malformed, bprune.shared.sys.Unsafe } {
+                         needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect }
+                         fails { std.os.Errno, std.sys.IoError, std.Malformed, bloodbank.shared.sys.Unsafe } {
     if excluded(path, plan.ignore) { return }
     let st = registered_stat(path) catch {
         std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => return,
         _ => ?,
     }
-    if std.sys.stat_meta(st).kind == .Symlink { fail bprune.shared.sys.Unsafe {} }
-    if std.sys.stat_meta(st).kind != .Dir || !bprune.shared.sys.resident(st, dev) { return }
-    let id = bprune.shared.sys.file_id(st)
+    if std.sys.stat_meta(st).kind == .Symlink { fail bloodbank.shared.sys.Unsafe {} }
+    if std.sys.stat_meta(st).kind != .Dir || !bloodbank.shared.sys.resident(st, dev) { return }
+    let id = bloodbank.shared.sys.file_id(st)
     if s.seen.contains(id) || s.excluded_parents.contains(id) { return }
     if covered(ancestor_ids(path)?, dev, Set.new(), s.ignored) { return }
     let fd = std.os.DirFd.open_dir_nofollow(path)?
     defer std.os.DirFd.close_quiet(move fd)
-    if bprune.shared.sys.file_id(fd.borrow().fstat()?) != id { s.incomplete = true; return }
-    if bprune.shared.sys.mount_root(fd)? { return }
+    if bloodbank.shared.sys.file_id(fd.borrow().fstat()?) != id { s.incomplete = true; return }
+    if bloodbank.shared.sys.mount_root(fd)? { return }
     // A stale path may now hold an unrelated project. Only traverse a
     // checkout that points back to the repository that registered it.
     let marker = fd.fstatat(".git", std.os.AT_SYMLINK_NOFOLLOW) catch {
@@ -301,22 +301,22 @@ priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev
         _ => ?,
     }
     if std.sys.stat_meta(marker).kind == .Dir { return }
-    if std.sys.stat_meta(marker).kind != .File { fail bprune.shared.sys.Unsafe {} }
-    let owner = bprune.shared.sys.registered_common(path)?
-    if owner != common && bprune.shared.sys.file_id(std.os.lstat(owner)?) != bprune.shared.sys.file_id(std.os.lstat(common)?) { return }
+    if std.sys.stat_meta(marker).kind != .File { fail bloodbank.shared.sys.Unsafe {} }
+    let owner = bloodbank.shared.sys.registered_common(path)?
+    if owner != common && bloodbank.shared.sys.file_id(std.os.lstat(owner)?) != bloodbank.shared.sys.file_id(std.os.lstat(common)?) { return }
     if s.visit(plan, mut fd, path, "", dev, true).is_none() { s.incomplete = true }
 }
 
 priv fn Scanner.follow(mut s: Scanner, plan: Plan)
-                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect } {
+                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect } {
     // External visits cannot add repositories to the explicit roots' list.
     s.flush(plan)
     s.collect_repos = false
     let commons = std.mem.replace(mut s.commons, Vec.new<(str, u64)>())
     for (common, dev) in commons {
         if plan.cancelled.load(.Relaxed) { return }
-        let paths = bprune.shared.sys.linked_worktrees(common, plan.cancelled) catch {
-            std.os.Errno { .. } | std.Malformed { .. } | std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => {
+        let paths = bloodbank.shared.sys.linked_worktrees(common, plan.cancelled) catch {
+            std.os.Errno { .. } | std.Malformed { .. } | std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => {
                 s.incomplete = true
                 continue
             },
@@ -324,20 +324,20 @@ priv fn Scanner.follow(mut s: Scanner, plan: Plan)
         for path in paths {
             if plan.cancelled.load(.Relaxed) { return }
             s.external(plan, common, path, dev) catch {
-                std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | bprune.shared.sys.Unsafe {} => s.incomplete = true,
+                std.os.Errno { .. } | std.sys.IoError { .. } | std.Malformed { .. } | bloodbank.shared.sys.Unsafe {} => s.incomplete = true,
             }
         }
     }
 }
 
-pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -> bprune.shared.ScanReport needs {
-    std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect, std.sys.Clock, bprune.shared.sys.DiskSpace,
+pub fn scan(plan: Plan, initial_disk: Option<bloodbank.shared.DiskStats> = .None) -> bloodbank.shared.ScanReport needs {
+    std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bloodbank.shared.sys.GitInspect, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
 } {
     plan.found.store(0, .Relaxed)
     plan.found_bytes.store(0, .Relaxed)
-    let disk = initial_disk ?? bprune.shared.sys.DiskSpace.stats(plan.roots.get_cloned(0) ?? plan.cwd.clone())
+    let disk = initial_disk ?? bloodbank.shared.sys.DiskSpace.stats(plan.roots.get_cloned(0) ?? plan.cwd.clone())
     let s = Scanner {
-        rules: bprune.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
+        rules: bloodbank.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
         gitignore: walk.Ignore.empty(), collect_repos: plan.worktrees && plan.follow_worktrees,
     }
     if plan.builds || plan.worktrees {
@@ -355,23 +355,23 @@ pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -
             if excluded(root, plan.ignore) { continue }
             let st = std.os.lstat(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             let dev = std.sys.stat_dev(st)
-            if !bprune.shared.sys.resident(st, dev) { continue }
+            if !bloodbank.shared.sys.resident(st, dev) { continue }
             let ancestors = ancestor_ids(root) catch {
                 std.sys.IoError { .. } => { s.incomplete = true; continue },
             }
             if covered(ancestors, dev, walked, s.ignored) { continue }
             if s.collect_repos {
                 for id in ancestors { let _ = s.root_ancestors.insert(id) }
-                if bprune.shared.sys.discover_common(root, s.ignored) is .Some(common) { s.note_common(plan, common, dev) }
+                if bloodbank.shared.sys.discover_common(root, s.ignored) is .Some(common) { s.note_common(plan, common, dev) }
             }
-            let _ = walked.insert(bprune.shared.sys.file_id(st))
+            let _ = walked.insert(bloodbank.shared.sys.file_id(st))
             let fd = std.os.DirFd.open_dir_nofollow(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             defer std.os.DirFd.close_quiet(move fd)
             let opened = fd.borrow().fstat() catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
-            if bprune.shared.sys.file_id(opened) != bprune.shared.sys.file_id(st) || s.visit(plan, mut fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
+            if bloodbank.shared.sys.file_id(opened) != bloodbank.shared.sys.file_id(st) || s.visit(plan, mut fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
         }
         if s.collect_repos { s.follow(plan) }
     }
     s.flush(plan)
-    bprune.shared.ScanReport { disk, items: s.ordered(), incomplete: s.incomplete || plan.cancelled.load(.Relaxed) }
+    bloodbank.shared.ScanReport { disk, items: s.ordered(), incomplete: s.incomplete || plan.cancelled.load(.Relaxed) }
 }

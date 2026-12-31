@@ -1,4 +1,4 @@
-namespace bprune.shared.ui
+namespace bloodbank.shared.ui
 
 pub const BG_RGB: u32 = 0x0d151e
 pub const BG: ui.tokens.PackedColor = ink(BG_RGB)

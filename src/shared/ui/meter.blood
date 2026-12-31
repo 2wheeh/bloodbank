@@ -1,4 +1,4 @@
-namespace bprune.shared.ui
+namespace bloodbank.shared.ui
 
 pub fn meter<Msg>(mut v: tui.View<Msg>, value: u64, total: u64, color: ui.tokens.PackedColor, ascii: bool) {
     let bars = if total == 0 { 0u64 } else {

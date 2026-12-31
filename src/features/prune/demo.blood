@@ -1,18 +1,18 @@
-namespace bprune.features.prune
+namespace bloodbank.features.prune
 
 priv const TREES: str = "~/.t3/worktrees/"
 
-priv fn tree(name: str, size: u64, days: u64, status: bprune.shared.WorktreeStatus,
-             root: str = TREES) -> bprune.shared.Candidate {
-    bprune.shared.Candidate {
+priv fn tree(name: str, size: u64, days: u64, status: bloodbank.shared.WorktreeStatus,
+             root: str = TREES) -> bloodbank.shared.Candidate {
+    bloodbank.shared.Candidate {
         name: name.clone(), root: root.clone(), kind: .Worktree, status, has_env: status == .UnknownIgnored,
         bytes: size * 100_000_000, age_hours: if days == 0 { 2 } else { days * 24 },
     }
 }
 
-priv fn build(name: str, size: u64, days: u64, tool: bprune.shared.BuildKind,
-              parent: Option<u64> = .None) -> bprune.shared.Candidate {
-    bprune.shared.Candidate {
+priv fn build(name: str, size: u64, days: u64, tool: bloodbank.shared.BuildKind,
+              parent: Option<u64> = .None) -> bloodbank.shared.Candidate {
+    bloodbank.shared.Candidate {
         name: name.clone(), root: if parent is .Some(_) { TREES } else { "~/Projects/" },
         kind: .Build(tool), bytes: size * 100_000_000, age_hours: days * 24, parent,
     }
@@ -20,7 +20,7 @@ priv fn build(name: str, size: u64, days: u64, tool: bprune.shared.BuildKind,
 
 @derive(Copy)
 pub struct DemoOptions {
-    scope: bprune.shared.Scope = .All,
+    scope: bloodbank.shared.Scope = .All,
     older_hours: u64 = 0,
     dry_run: bool = false,
     no_anim: bool = false,
@@ -28,7 +28,7 @@ pub struct DemoOptions {
 
 // Sizes in tenths of a decimal GB, in stable discovery order.
 pub fn demo(options: DemoOptions) -> State {
-    let items: Vec<bprune.shared.Candidate> = [
+    let items: Vec<bloodbank.shared.Candidate> = [
         build("forge/target", 496, 72, .CargoTarget),
         build("web/node_modules", 216, 63, .NodeModules),
         tree("app-auth", 114, 48, .Merged),
@@ -79,7 +79,7 @@ pub fn demo(options: DemoOptions) -> State {
         build("sync/build", 3, 4, .GradleBuild),
     ]
     let s = State {
-        jobs: Vec.filled(items.len(), bprune.shared.DeleteJob {}), items: move items,
+        jobs: Vec.filled(items.len(), bloodbank.shared.DeleteJob {}), items: move items,
         scope: options.scope, older_hours: options.older_hours,
         dry_run: options.dry_run, no_anim: options.no_anim,
     }

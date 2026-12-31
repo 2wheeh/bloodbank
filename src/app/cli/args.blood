@@ -1,6 +1,6 @@
-namespace bprune.app
+namespace bloodbank.app
 
-pub const HELP: str = r#"Usage: bprune [options] [PATH...]
+pub const HELP: str = r#"Usage: bloodbank [options] [PATH...]
 
 Inspect and prune linked Git worktrees and local build artifacts.
   PATH...                       Scan these directories (default current directory)
@@ -18,13 +18,13 @@ Inspect and prune linked Git worktrees and local build artifacts.
   --no-anim                     Disable animation
   --ascii                       Use ASCII glyphs
   --llms                        Print the Markdown command manifest
-  -V, --version                 Print the bprune version
+  -V, --version                 Print the bloodbank version
   -h, --help                    Show help
 
 Each scan stays on its root's filesystem. Roots and worktrees cannot be symlinks.
-For each enclosing or discovered repo, bprune reads <common_dir>/worktrees
+For each enclosing or discovered repo, bloodbank reads <common_dir>/worktrees
 to find linked checkouts. Batch --scope build stays within the supplied paths.
-To check a standalone folder for orphan worktrees, run ./bprune ~/.t3/worktrees
+To check a standalone folder for orphan worktrees, run ./bloodbank ~/.t3/worktrees
 Standalone builds under 1 MB are omitted. Worktree sizes include all builds.
 Build groups cover Node (node_modules), Cargo (target), Next.js (.next),
 Turbo (.turbo), Swift (.build) and Gradle (build and .gradle).
@@ -35,21 +35,21 @@ and q quits. Piping stdin or stdout defaults to dry-run.
 Use --flag=value or --flag value.
 "#
 
-pub const MANIFEST: str = r#"# bprune
+pub const MANIFEST: str = r#"# bloodbank
 
-Usage: bprune [options] [PATH...]
+Usage: bloodbank [options] [PATH...]
 
 ## Preview
-- `bprune --dry-run [PATH...]` lists linked Git worktrees and build artifacts. Paths default to the current directory. Use `--` before paths beginning with a dash.
+- `bloodbank --dry-run [PATH...]` lists linked Git worktrees and build artifacts. Paths default to the current directory. Use `--` before paths beginning with a dash.
 - Each root stays on its own filesystem. Roots and worktrees cannot be symlinks. Repeat `--ignore PATH` for absolute or root-relative exclusions.
-- For each enclosing or discovered repo, bprune reads `<common_dir>/worktrees/*/gitdir` to find linked checkouts on the same filesystem. `--no-worktrees` disables this lookup. Worktrees inside the supplied paths are still scanned. Use `./bprune ~/.t3/worktrees` to check a standalone folder for orphans.
+- For each enclosing or discovered repo, bloodbank reads `<common_dir>/worktrees/*/gitdir` to find linked checkouts on the same filesystem. `--no-worktrees` disables this lookup. Worktrees inside the supplied paths are still scanned. Use `./bloodbank ~/.t3/worktrees` to check a standalone folder for orphans.
 - `--scope all|build|worktrees` filters batch results or selects the initial live tab. Batch build scope skips worktree discovery. Standalone builds under 1 MB are omitted. Worktrees of every size include their child builds, even those below 1 MB.
 - `--older N[h|d|w|M|y]` filters by last non-ignored source change. Use a positive integer. Months count as 30 days and years as 365.
 - Six build groups cover seven manifest-anchored directories. Node uses node_modules, Next.js uses .next, Turbo uses .turbo, Cargo uses target, Swift uses .build and Gradle uses build and .gradle. Reclaimable bytes count each eligible allocation once.
-- With stdin and stdout connected to a TTY, the default opens a live inventory. Space deletes a Tier 1 item. On a caution row, Space followed by y or Enter forces removal, including local edits and ignored files. Esc cancels the prompt. Use q or Ctrl+C to cancel remaining work. Otherwise bprune prints a dry run and exits. `--demo` needs a TTY and only simulates cleanup. `--no-anim` disables motion and `--ascii` selects ASCII.
+- With stdin and stdout connected to a TTY, the default opens a live inventory. Space deletes a Tier 1 item. On a caution row, Space followed by y or Enter forces removal, including local edits and ignored files. Esc cancels the prompt. Use q or Ctrl+C to cancel remaining work. Otherwise bloodbank prints a dry run and exits. `--demo` needs a TTY and only simulates cleanup. `--no-anim` disables motion and `--ascii` selects ASCII.
 
 ## Prune
-- `bprune --yes [PATH...]` deletes only eligible Tier 1 builds and clean merged linked worktrees. Git must confirm that HEAD is an ancestor of the default branch. The CLI never forces removal. The same path, discovery, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
+- `bloodbank --yes [PATH...]` deletes only eligible Tier 1 builds and clean merged linked worktrees. Git must confirm that HEAD is an ancestor of the default branch. The CLI never forces removal. The same path, discovery, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
 - Main repositories and tracked build outputs are protected. A build can be pruned separately when its parent worktree is skipped. Use `--scope worktrees` to operate on whole checkouts only.
 - Caution skips use dirty, unmerged (including detached HEAD), ignored (including .env) or clean (default branch). Hard blocks use cwd, locked, rebasing (Git operation in progress), nested or orphan. A stale result means the worktree changed or Git refused removal.
 - An incomplete scan stops the batch before deletion. Symlinks are never followed during deletion. An item that changes identity or cannot be removed fails independently.
@@ -59,7 +59,7 @@ Usage: bprune [options] [PATH...]
 - `--dry-run`, `--format toon|json|jsonl`, `--json` (JSON shorthand) or `--full-output` selects batch mode. TOON is the default.
 - Preview results include mode, disk, summary, items and suggested commands in next. JSONL emits summary, item and next records. `summary.incomplete` indicates that some paths could not be inspected.
 - `--full-output` adds {ok, data, meta} with version, mode and format per result or JSONL record.
-- `-V` or `--version` prints the bprune version and exits without scanning.
+- `-V` or `--version` prints the bloodbank version and exits without scanning.
 - Exit 0 means success, including `--help`, `-h`, `--version` and `--llms`. Exit 1 means an incomplete scan prevented pruning or a deletion failed. Exit 2 means invalid input or terminal failure. Batch errors include code and message.
 "#
 
@@ -78,7 +78,7 @@ pub struct Options {
     llms: bool = false,
     roots: Vec<str> = [],
     no_worktrees: bool = false,
-    scope: bprune.shared.Scope = .All,
+    scope: bloodbank.shared.Scope = .All,
     older_hours: u64 = 0,
     ignore: Vec<str> = [],
     no_anim: bool = false,

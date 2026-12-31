@@ -1,43 +1,43 @@
-namespace bprune.app
+namespace bloodbank.app
 
 priv fn repository(root: str, branches: [str]) needs { std.sys.Fs, std.sys.Process }
                    fails { std.sys.IoError, std.sys.Nonzero } {
     let repo = "$root/repo"
     std.sys.Fs.make_dir_all("$repo/packages/web")?
     std.sys.Fs.make_dir_all("$root/trees/project")?
-    let _ = bprune.shared.sys.fixture_git(repo, ["init", "-q", "-b", "main"])?
+    let _ = bloodbank.shared.sys.fixture_git(repo, ["init", "-q", "-b", "main"])?
     std.sys.write_text("$repo/.gitignore", "target/\nnode_modules/\n.build/\n.env*\nprivate/\n")?
     for file in ["Cargo.toml", "packages/web/package.json", "Package.swift", "source"] {
         std.sys.write_text("$repo/$file", "tracked")?
     }
-    let _ = bprune.shared.sys.fixture_git(repo, ["add", "."])?
-    let _ = bprune.shared.sys.fixture_git(repo, ["commit", "-qm", "base"])?
+    let _ = bloodbank.shared.sys.fixture_git(repo, ["add", "."])?
+    let _ = bloodbank.shared.sys.fixture_git(repo, ["commit", "-qm", "base"])?
     for name in branches {
-        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "-b", name.clone(), "$root/trees/project/$name"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "-b", name.clone(), "$root/trees/project/$name"])?
     }
 }
 
-priv fn inventory(root: str, cwd: str) -> bprune.shared.ScanReport needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, bprune.shared.sys.DiskSpace,
+priv fn inventory(root: str, cwd: str) -> bloodbank.shared.ScanReport needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, bloodbank.shared.sys.DiskSpace,
 } {
-    provide { bprune.shared.sys.LiveGitInspect } {
-        bprune.features.scan.scan(.{ roots: [root.clone(), "$root/trees"], min_build_bytes: 0, cwd: cwd.clone() })
+    provide { bloodbank.shared.sys.LiveGitInspect } {
+        bloodbank.features.scan.scan(.{ roots: [root.clone(), "$root/trees"], min_build_bytes: 0, cwd: cwd.clone() })
     }
 }
 
-priv fn work(mut state: bprune.features.prune.State) needs {
+priv fn work(mut state: bloodbank.features.prune.State) needs {
     std.sys.Fs, std.sys.Process, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, terminal.TermWakeCtlSys, terminal.TermWakeSys,
 } {
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
-    let commands = std.sync.Channel.new<bprune.features.prune.DeleteCmd>(8)
+    let commands = std.sync.Channel.new<bloodbank.features.prune.DeleteCmd>(8)
     defer std.sync.Channel.release(move commands)
-    let events = std.sync.Channel.new<bprune.features.prune.WorkerEvent>(32)
+    let events = std.sync.Channel.new<bloodbank.features.prune.WorkerEvent>(32)
     defer std.sync.Channel.release(move events)
     state.dispatch(commands)
     commands.close()
-    provide { bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
-        bprune.features.prune.workers(commands, events, std.sync.Atomic.new(false), wake.waker())
+    provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+        bloodbank.features.prune.workers(commands, events, std.sync.Atomic.new(false), wake.waker())
     }
     while events.try_recv() is .Ok(event) { state.apply(event) }
 }
@@ -45,10 +45,10 @@ priv fn work(mut state: bprune.features.prune.State) needs {
 test "merged worktree owns all three builds and yes unregisters it exactly once" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["merged"])?
@@ -59,18 +59,18 @@ test "merged worktree owns all three builds and yes unregisters it exactly once"
             std.sys.write_text("$wt/$dir/cache", "artifact")?
         }
         std.os.link("$wt/target/cache", "$wt/.build/hardlink")?
-        let plan = bprune.features.scan.Plan { roots: [root.clone(), "$root/trees"], min_build_bytes: 0, cwd: root.clone() }
-        let scan = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
+        let plan = bloodbank.features.scan.Plan { roots: [root.clone(), "$root/trees"], min_build_bytes: 0, cwd: root.clone() }
+        let scan = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan) }
         assert plan.found.load(.Relaxed) == 4 && plan.found_bytes.load(.Relaxed) == scan.items[0].bytes
         assert !scan.incomplete && scan.items.len() == 4
         assert scan.items[0].kind == .Worktree && scan.items[0].status == .Merged
         for i in 1..4 { assert scan.items[i].parent == .Some(0) }
         let bytes = scan.items[0].bytes
-        let state = bprune.features.prune.State { items: [], jobs: [] }
+        let state = bloodbank.features.prune.State { items: [], jobs: [] }
         state.loaded(move scan)
         assert state.capacity == bytes
-        let app = tui.TestApp.new<bprune.features.prune.Msg>(120, 32)
-        bprune.pages.live.render(mut app.rt, mut state, app.now_ns)
+        let app = tui.TestApp.new<bloodbank.features.prune.Msg>(120, 32)
+        bloodbank.pages.live.render(mut app.rt, mut state, app.now_ns)
         assert app.contains("└─ target") && app.contains("└─ packages/web/node_modules")
         let preview = std.json.decode<Data>(invoke("$root/repo", ["--dry-run", "--json"])?)?
         assert preview.items.len() == 4 && preview.summary.reclaimable_bytes == bytes
@@ -81,23 +81,23 @@ test "merged worktree owns all three builds and yes unregisters it exactly once"
         let result = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"])?)?
         assert result.cleared.len() == 1 && result.cleared[0].path == wt && result.summary.cleared_bytes == bytes
         assert !std.sys.Fs.exists(wt)? && std.sys.Fs.exists("$root/repo/.git")?
-        assert !bprune.shared.sys.fixture_git("$root/repo", ["worktree", "list", "--porcelain"])?.contains(wt)
+        assert !bloodbank.shared.sys.fixture_git("$root/repo", ["worktree", "list", "--porcelain"])?.contains(wt)
     }
 }
 
 test "caution worktrees survive yes and require explicit live confirmation on the same row" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["dirty", "unmerged", "ignored"])?
         let base = "$root/trees/project"
         std.sys.write_text("$base/dirty/source", "edited")?
-        let _ = bprune.shared.sys.fixture_git("$base/unmerged", ["commit", "--allow-empty", "-qm", "ahead"])?
+        let _ = bloodbank.shared.sys.fixture_git("$base/unmerged", ["commit", "--allow-empty", "-qm", "ahead"])?
         std.sys.Fs.make_dir_all("$base/ignored/target/private")?
         std.sys.write_text("$base/ignored/target/private/.ENV.local", "keep")?
         assert invoke(root, ["--scope=build", "--yes"])?.contains("cleared[0]")
@@ -109,7 +109,7 @@ test "caution worktrees survive yes and require explicit live confirmation on th
         assert std.sys.Fs.read_text("$base/ignored/target/private/.ENV.local")? == "keep"
         std.sys.Fs.make_dir_all("$base/ignored/private/sub")?
         std.sys.write_text("$base/ignored/private/sub/.env.local", "keep")?
-        let changed = bprune.features.prune.State { items: [], jobs: [] }
+        let changed = bloodbank.features.prune.State { items: [], jobs: [] }
         changed.loaded(inventory(root, root))
         for i in 0..changed.items.len() {
             if changed.items[i].status == .Unmerged { changed.update(.Pick(i)); changed.update(.Accept(i)) }
@@ -119,17 +119,17 @@ test "caution worktrees survive yes and require explicit live confirmation on th
         work(mut changed)
         assert changed.totals().failed == 1 && std.sys.Fs.read_text("$base/unmerged/source")? == "changed after approval"
         std.sys.write_text("$base/unmerged/source", "tracked")?
-        let state = bprune.features.prune.State { items: [], jobs: [] }
+        let state = bloodbank.features.prune.State { items: [], jobs: [] }
         state.home = root.clone()
         state.loaded(inventory(root, root))
-        let app = tui.TestApp.new<bprune.features.prune.Msg>(120, 32)
-        bprune.pages.live.render(mut app.rt, mut state, app.now_ns)
+        let app = tui.TestApp.new<bloodbank.features.prune.Msg>(120, 32)
+        bloodbank.pages.live.render(mut app.rt, mut state, app.now_ns)
         assert app.contains("0 blocked") && app.contains("[.env]") && app.contains("[unmerged]") && app.contains("[dirty]")
         for id in 0..3 {
             state.cursor = id
             state.update(.Space)
             let key = if id == 0 { "y" } else { "\r" }
-            for event in app.feed_bytes(key) { assert !bprune.pages.live.route(mut app.rt, mut state, event) }
+            for event in app.feed_bytes(key) { assert !bloodbank.pages.live.route(mut app.rt, mut state, event) }
             assert state.pending.len() == 1 && state.pending[0].force
             work(mut state)
             assert state.jobs[id].status == .Done && !std.sys.Fs.exists("$base/${state.items[id].name}")?
@@ -140,15 +140,15 @@ test "caution worktrees survive yes and require explicit live confirmation on th
 test "hard blocks override dirty status and cannot be approved in either live mode or yes" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["locked", "rebasing", "orphan", "nested", "cwd", "healthy"])?
         let base = "$root/trees/project"
-        let _ = bprune.shared.sys.fixture_git("$root/repo", ["worktree", "lock", "$base/locked"])?
+        let _ = bloodbank.shared.sys.fixture_git("$root/repo", ["worktree", "lock", "$base/locked"])?
         std.sys.Fs.make_dir_all("$root/repo/.git/worktrees/rebasing/rebase-merge")?
         std.sys.write_text("$base/orphan/.git", "gitdir: ../missing\n")?
         // Both checkouts already have a tracked Cargo.toml. A broken
@@ -169,7 +169,7 @@ test "hard blocks override dirty status and cannot be approved in either live mo
         for skip in result.skipped {
             assert skip.path == "$base/${skip.reason}" && std.sys.Fs.exists(skip.path)?
         }
-        let state = bprune.features.prune.State { items: [], jobs: [] }
+        let state = bloodbank.features.prune.State { items: [], jobs: [] }
         state.loaded(inventory(root, cwd))
         assert state.items.len() == 5
         for id in 0..5 {
@@ -183,24 +183,24 @@ test "hard blocks override dirty status and cannot be approved in either live mo
         // Force the blocked checkout to be visited first, irrespective of
         // directory enumeration order, and share a tracked file across them.
         let merged = "$base/merged"
-        let _ = bprune.shared.sys.fixture_git("$root/repo", ["worktree", "add", "-q", "-b", "merged", merged.clone()])?
+        let _ = bloodbank.shared.sys.fixture_git("$root/repo", ["worktree", "add", "-q", "-b", "merged", merged.clone()])?
         std.sys.Fs.remove("$merged/source")?
         std.os.link("$base/cwd/source", "$merged/source")?
-        provide { bprune.shared.sys.LiveGitInspect } {
-            let alone = bprune.features.scan.scan(.{ roots: [merged.clone()], follow_worktrees: false, cwd: cwd.clone() })
-            let both = bprune.features.scan.scan(.{ roots: ["$base/cwd", merged.clone()], follow_worktrees: false, cwd: cwd.clone() })
+        provide { bloodbank.shared.sys.LiveGitInspect } {
+            let alone = bloodbank.features.scan.scan(.{ roots: [merged.clone()], follow_worktrees: false, cwd: cwd.clone() })
+            let both = bloodbank.features.scan.scan(.{ roots: ["$base/cwd", merged.clone()], follow_worktrees: false, cwd: cwd.clone() })
             assert alone.items.len() == 1 && both.items.len() == 2
-            assert bprune.features.prune.reclaimable(both.items, false) == alone.items[0].bytes
+            assert bloodbank.features.prune.reclaimable(both.items, false) == alone.items[0].bytes
         }
     }
 }
 
 test "post-scan tracked edits fail stale before draining any build or unregistering the worktree" {
     provide {
-        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
-        bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove,
+        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+        bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["merged"])?
@@ -211,35 +211,35 @@ test "post-scan tracked edits fail stale before draining any build or unregister
         let scan = inventory(root, root)
         assert scan.items.len() == 2 && scan.items[0].status == .Merged
         std.sys.write_text("$wt/source", "new edits")?
-        let result = bprune.features.prune.batch(scan, root)
+        let result = bloodbank.features.prune.batch(scan, root)
         assert result.status() == 1 && result.failed.len() == 1 && result.failed[0].code == "stale"
         assert result.failed[0].cleared_bytes == 0 && result.cleared.is_empty()
         assert std.sys.Fs.read_text("$wt/source")? == "new edits" && std.sys.Fs.read_text("$wt/target/file")? == "build"
-        assert bprune.shared.sys.fixture_git("$root/repo", ["worktree", "list", "--porcelain"])?.contains(wt)
+        assert bloodbank.shared.sys.fixture_git("$root/repo", ["worktree", "list", "--porcelain"])?.contains(wt)
 
         // Exercise the final gate separately, after an actual build drain.
         std.sys.write_text("$wt/source", "tracked")?
         let .Some(entry) = scan.items[1].entry else { assert false; return }
         let cancel = std.sync.Atomic.new(false)
-        let drained = bprune.features.prune.FsDrainer.drain(.{ id: 1, path: "$wt/target", entry }, cancel, { _ => () })
+        let drained = bloodbank.features.prune.FsDrainer.drain(.{ id: 1, path: "$wt/target", entry }, cancel, { _ => () })
         let .Done { parent: .Some(current), .. } = drained else { assert false; return }
         std.sys.write_text("$wt/src/.env", "late")?
-        assert !bprune.shared.sys.GitRemove.remove(wt, current, false, .Merged, cancel)
+        assert !bloodbank.shared.sys.GitRemove.remove(wt, current, false, .Merged, cancel)
         assert std.sys.Fs.read_text("$wt/src/.env")? == "late"
         std.sys.Fs.remove("$wt/src/.env")?
         std.sys.Fs.make_dir_all("$wt/packages/web/node_modules")?
         std.sys.write_text("$wt/packages/web/node_modules/cache", "rebuilt")?
-        assert !bprune.shared.sys.GitRemove.remove(wt, current, false, .Merged, cancel)
+        assert !bloodbank.shared.sys.GitRemove.remove(wt, current, false, .Merged, cancel)
         assert std.sys.Fs.exists("$wt/packages/web/node_modules/cache")?
     }
 }
 
 test "a live merged parent waits for a child drain and absorbs its measured bytes once" {
     provide {
-        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["queued", "done"])?
@@ -247,9 +247,9 @@ test "a live merged parent waits for a child drain and absorbs its measured byte
             let wt = "$root/trees/project/$name"
             std.sys.Fs.make_dir_all("$wt/target")?
             std.sys.write_text("$wt/target/file", "build")?
-            let state = bprune.features.prune.State { items: [], jobs: [] }
-            let scan = provide { bprune.shared.sys.LiveGitInspect } {
-                bprune.features.scan.scan(.{ roots: [wt.clone()], follow_worktrees: false, min_build_bytes: 0, cwd: root.clone() })
+            let state = bloodbank.features.prune.State { items: [], jobs: [] }
+            let scan = provide { bloodbank.shared.sys.LiveGitInspect } {
+                bloodbank.features.scan.scan(.{ roots: [wt.clone()], follow_worktrees: false, min_build_bytes: 0, cwd: root.clone() })
             }
             state.loaded(move scan)
             assert state.items.len() == 2 && state.items[1].parent == .Some(0)
@@ -270,18 +270,18 @@ test "a live merged parent waits for a child drain and absorbs its measured byte
 test "default branch, detached HEAD and non-build secrets require confirmation and build scope preserves checkouts" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["clean", "ignored"])?
         let repo = "$root/repo"
         let base = "$root/trees/project"
-        let _ = bprune.shared.sys.fixture_git(repo, ["update-ref", "refs/remotes/origin/clean", "HEAD"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/clean"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "--detach", "$base/unmerged"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["update-ref", "refs/remotes/origin/clean", "HEAD"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/clean"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "--detach", "$base/unmerged"])?
         std.sys.Fs.make_dir_all("$base/ignored/private/target")?
         std.sys.write_text("$base/ignored/private/target/secrets.json", "unknown")?
         std.sys.Fs.make_dir_all("$base/clean/target")?
@@ -299,9 +299,9 @@ test "default branch, detached HEAD and non-build secrets require confirmation a
         assert build.cleared.len() == 1 && build.cleared[0].path == "$base/clean/target"
         assert !std.sys.Fs.exists("$base/clean/target")? && std.sys.Fs.exists("$base/clean/.git")?
         assert std.sys.Fs.read_text("$base/ignored/private/target/secrets.json")? == "unknown"
-        let _ = bprune.shared.sys.fixture_git(repo, ["checkout", "-q", "--detach"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "$base/main", "main"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "-b", "master", "$base/master"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["checkout", "-q", "--detach"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "$base/main", "main"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-q", "-b", "master", "$base/master"])?
         for branch in ["main", "master"] {
             let data = std.json.decode<Pruned>(invoke(repo, ["$base/$branch", "--no-worktrees", "--yes", "--json"])?)?
             assert data.skipped.len() == 1 && data.skipped[0].reason == "clean"
@@ -311,10 +311,10 @@ test "default branch, detached HEAD and non-build secrets require confirmation a
 
 test "relative pointers, ignored globs and a lock acquired after live confirmation" {
     provide {
-        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["relative"])?
@@ -323,9 +323,9 @@ test "relative pointers, ignored globs and a lock acquired after live confirmati
         let gitdir = "$common/worktrees/relative"
         std.sys.write_text("$wt/.git", "gitdir: ../../../repo/.git/worktrees/relative\n")?
         std.sys.write_text("$wt/.gitignore", "target/*\n.env*\n")?
-        let _ = bprune.shared.sys.fixture_git(wt, ["add", ".gitignore"])?
-        let _ = bprune.shared.sys.fixture_git(wt, ["commit", "-qm", "glob"])?
-        let _ = bprune.shared.sys.fixture_git("$root/repo", ["merge", "-q", "--ff-only", "relative"])?
+        let _ = bloodbank.shared.sys.fixture_git(wt, ["add", ".gitignore"])?
+        let _ = bloodbank.shared.sys.fixture_git(wt, ["commit", "-qm", "glob"])?
+        let _ = bloodbank.shared.sys.fixture_git("$root/repo", ["merge", "-q", "--ff-only", "relative"])?
         std.sys.Fs.make_dir_all("$wt/target")?
         std.sys.write_text("$wt/target/data", "build")?
         assert inventory(root, root).items[0].status == .Merged
@@ -335,7 +335,7 @@ test "relative pointers, ignored globs and a lock acquired after live confirmati
             std.sys.Fs.remove(marker)?
         }
         std.sys.write_text("$wt/source", "new edits")?
-        let state = bprune.features.prune.State { items: [], jobs: [] }
+        let state = bloodbank.features.prune.State { items: [], jobs: [] }
         state.loaded(inventory(root, root))
         state.update(.Space)
         state.update(.Accept(0))
@@ -352,8 +352,8 @@ test "relative pointers, ignored globs and a lock acquired after live confirmati
 }
 
 test "submodule registration, hidden index flags and unsafe local Git settings" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["linked"])?
@@ -361,62 +361,62 @@ test "submodule registration, hidden index flags and unsafe local Git settings" 
         let wt = "$root/trees/project/linked"
         // Register a real local gitlink without cloning or enabling a transport.
         std.sys.Fs.make_dir_all("$repo/.git/modules")?
-        let _ = bprune.shared.sys.fixture_git(repo, ["init", "-q", "--separate-git-dir=$repo/.git/modules/dep", "dep"])?
-        let _ = bprune.shared.sys.fixture_git("$repo/dep", ["commit", "--allow-empty", "-qm", "dep"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["init", "-q", "--separate-git-dir=$repo/.git/modules/dep", "dep"])?
+        let _ = bloodbank.shared.sys.fixture_git("$repo/dep", ["commit", "--allow-empty", "-qm", "dep"])?
         std.sys.write_text("$repo/.gitmodules", "[submodule \"dep\"]\npath = dep\nurl = ../dep\n")?
-        let _ = bprune.shared.sys.fixture_git(repo, ["add", ".gitmodules", "dep"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["commit", "-qm", "register dep"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["add", ".gitmodules", "dep"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["commit", "-qm", "register dep"])?
         let scan = inventory(root, root)
         assert scan.items.len() == 1 && scan.items[0].status == .Merged
         for flag in ["assume-unchanged", "skip-worktree"] {
-            let _ = bprune.shared.sys.fixture_git(wt, ["update-index", "--$flag", "source"])?
+            let _ = bloodbank.shared.sys.fixture_git(wt, ["update-index", "--$flag", "source"])?
             std.sys.write_text("$wt/source", "hidden edit")?
             assert inventory(root, root).items[0].status == .Dirty
             std.sys.write_text("$wt/source", "tracked")?
-            let _ = bprune.shared.sys.fixture_git(wt, ["update-index", "--no-$flag", "source"])?
+            let _ = bloodbank.shared.sys.fixture_git(wt, ["update-index", "--no-$flag", "source"])?
         }
         for key in ["filter.local.clean", "filter.local.smudge", "filter.local.process", "diff.local.textconv", "core.sshCommand"] {
-            let _ = bprune.shared.sys.fixture_git(repo, ["config", "--local", key.clone(), "cat"])?
+            let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "--local", key.clone(), "cat"])?
             assert inventory(root, root).items[0].tier() == .Blocked
-            let _ = bprune.shared.sys.fixture_git(repo, ["config", "--local", "--unset", key.clone()])?
+            let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "--local", "--unset", key.clone()])?
         }
-        let _ = bprune.shared.sys.fixture_git(repo, ["config", "extensions.worktreeConfig", "true"])?
-        let _ = bprune.shared.sys.fixture_git(wt, ["config", "--worktree", "filter.local.clean", "cat"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "extensions.worktreeConfig", "true"])?
+        let _ = bloodbank.shared.sys.fixture_git(wt, ["config", "--worktree", "filter.local.clean", "cat"])?
         assert inventory(root, root).items[0].tier() == .Blocked
-        let _ = bprune.shared.sys.fixture_git(wt, ["config", "--worktree", "--unset", "filter.local.clean"])?
+        let _ = bloodbank.shared.sys.fixture_git(wt, ["config", "--worktree", "--unset", "filter.local.clean"])?
         assert inventory(root, root).items[0].status == .Merged
     }
 }
 
 test "ordinary linked checkouts classify with native process spawning disabled" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["merged", "ahead", "staged", "secret", "alias", "stable"])?
         let base = "$root/trees/project"
-        let _ = bprune.shared.sys.fixture_git("$base/ahead", ["commit", "--allow-empty", "-qm", "ahead"])?
-        let _ = bprune.shared.sys.fixture_git("$root/repo", ["commit", "--allow-empty", "-qm", "advance"])?
+        let _ = bloodbank.shared.sys.fixture_git("$base/ahead", ["commit", "--allow-empty", "-qm", "ahead"])?
+        let _ = bloodbank.shared.sys.fixture_git("$root/repo", ["commit", "--allow-empty", "-qm", "advance"])?
         std.sys.write_text("$base/staged/source", "staged change")?
-        let _ = bprune.shared.sys.fixture_git("$base/staged", ["add", "source"])?
+        let _ = bloodbank.shared.sys.fixture_git("$base/staged", ["add", "source"])?
         for dir in ["merged/target", "merged/packages/web/node_modules", "secret/target/sub", "staged/target"] {
             std.sys.Fs.make_dir_all("$base/$dir")?
             std.sys.write_text("$base/$dir/file", "cache")?
         }
         std.sys.write_text("$base/secret/target/sub/.ENV.local", "secret")?
-        let _ = bprune.shared.sys.fixture_git("$base/staged", ["add", "-f", "target/file"])?
+        let _ = bloodbank.shared.sys.fixture_git("$base/staged", ["add", "-f", "target/file"])?
         // Parent ignores must not hide packages/web inside a linked checkout.
         std.sys.write_text("$base/.gitignore", "packages/\n")?
         let repo = "$root/repo"
-        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "refs/heads/alias", "refs/heads/main"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["symbolic-ref", "refs/heads/alias", "refs/heads/main"])?
         let prefix = "refs/remotes/origin"
-        let _ = bprune.shared.sys.fixture_git(repo, ["update-ref", "$prefix/stable", "HEAD"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "$prefix/default", "$prefix/stable"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["symbolic-ref", "$prefix/HEAD", "$prefix/default"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["pack-refs", "--all"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["update-ref", "$prefix/stable", "HEAD"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["symbolic-ref", "$prefix/default", "$prefix/stable"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["symbolic-ref", "$prefix/HEAD", "$prefix/default"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["pack-refs", "--all"])?
         // run_bytes, used by every Git fallback, fails Denied on Process.Test.
-        provide { std.sys.Process.Test, bprune.shared.sys.LiveGitInspect } {
-            let scan = bprune.features.scan.scan(.{ roots: [base.clone()], min_build_bytes: 0, cwd: root.clone() }, .Some(.{ free: 0, total: 0 }))
+        provide { std.sys.Process.Test, bloodbank.shared.sys.LiveGitInspect } {
+            let scan = bloodbank.features.scan.scan(.{ roots: [base.clone()], min_build_bytes: 0, cwd: root.clone() }, .Some(.{ free: 0, total: 0 }))
             assert !scan.incomplete && scan.items.len() == 8
             for c in scan.items {
                 match c.name {
@@ -434,18 +434,18 @@ test "ordinary linked checkouts classify with native process spawning disabled" 
 }
 
 test "case-folded ignore negations protect re-included files at scan and before drain" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
-              bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+              bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, [])?
         let repo = "$root/repo"
         let wt = "$root/trees/project/folded"
-        let _ = bprune.shared.sys.fixture_git(repo, ["config", "core.ignorecase", "true"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "core.ignorecase", "true"])?
         std.sys.write_text("$repo/.gitignore", "target/*\n!target/keep\n")?
-        let _ = bprune.shared.sys.fixture_git(repo, ["commit", "-qam", "protect keep"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-qb", "folded", wt.clone()])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["commit", "-qam", "protect keep"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-qb", "folded", wt.clone()])?
         std.sys.Fs.make_dir_all("$wt/target")?
         std.sys.write_text("$wt/target/KEEP", "preserve")?
         let dirty = inventory(root, root)
@@ -454,29 +454,29 @@ test "case-folded ignore negations protect re-included files at scan and before 
         // Now move the rules to info/exclude. Adding just the negation
         // after scanning must stop the parent before its first child drain.
         std.sys.write_text("$wt/.gitignore", "")?
-        let _ = bprune.shared.sys.fixture_git(wt, ["commit", "-qam", "use excludes"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["merge", "--ff-only", "folded"])?
+        let _ = bloodbank.shared.sys.fixture_git(wt, ["commit", "-qam", "use excludes"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["merge", "--ff-only", "folded"])?
         let exclude = "$repo/.git/info/exclude"
         std.sys.write_text(exclude, "target/*\n")?
         let merged = inventory(root, root)
         assert merged.items[0].status == .Merged
         std.sys.write_text(exclude, "target/*\n!target/keep\n")?
-        let result = bprune.features.prune.batch(merged, root)
+        let result = bloodbank.features.prune.batch(merged, root)
         assert result.failed.len() == 1 && result.failed[0].code == "stale" && result.failed[0].cleared_bytes == 0
         assert std.sys.Fs.read_text("$wt/target/KEEP")? == "preserve"
     }
 }
 
 test "ignored directories distinguish empty folders, .env directories and nested case-folded secrets" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["empty", "case", "directory"])?
         let repo = "$root/repo"
         let base = "$root/trees/project"
         let wt = "$base/secret"
-        let _ = bprune.shared.sys.fixture_git(repo, ["config", "core.ignorecase", "true"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "core.ignorecase", "true"])?
         std.sys.Fs.make_dir_all("$base/empty/private")?
         std.sys.write_text("$base/case/.ENV.local", "keep")?
         std.sys.Fs.make_dir_all("$base/directory/.env")?
@@ -489,13 +489,13 @@ test "ignored directories distinguish empty folders, .env directories and nested
         }
 
         std.sys.write_text("$repo/.gitignore", ".env*\n")?
-        let _ = bprune.shared.sys.fixture_git(repo, ["commit", "-qam", "ignore secrets only"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["worktree", "add", "-qb", "secret", wt.clone()])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["commit", "-qam", "ignore secrets only"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["worktree", "add", "-qb", "secret", wt.clone()])?
         for dir in ["private", "private/sub"] {
             std.sys.Fs.make_dir_all("$wt/$dir")?
             std.sys.write_text("$wt/$dir/.ENV.local", "keep")?
-            let scan = provide { bprune.shared.sys.LiveGitInspect } {
-                bprune.features.scan.scan(.{ roots: [wt.clone()], follow_worktrees: false, cwd: root.clone() })
+            let scan = provide { bloodbank.shared.sys.LiveGitInspect } {
+                bloodbank.features.scan.scan(.{ roots: [wt.clone()], follow_worktrees: false, cwd: root.clone() })
             }
             assert !scan.incomplete && scan.items.len() == 1 && scan.items[0].badge() == ".env"
             std.sys.Fs.remove("$wt/$dir/.ENV.local")?
@@ -505,35 +505,35 @@ test "ignored directories distinguish empty folders, .env directories and nested
 
 test "precomposed index entries protect decomposed build paths and submodules" {
     if !std.os.macos() { return }
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
-              bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+              bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, [])?
         let repo = "$root/repo"
         let project = "$repo/Cafe\u{301}"
-        let _ = bprune.shared.sys.fixture_git(repo, ["config", "core.precomposeUnicode", "true"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "core.precomposeUnicode", "true"])?
         std.sys.Fs.make_dir_all("$project/target")?
         std.sys.write_text("$project/Cargo.toml", "")?
         std.sys.write_text("$project/target/owned", "keep")?
-        let _ = bprune.shared.sys.fixture_git(repo, ["add", "-f", "Cafe\u{301}/target/owned"])?
-        let index = bprune.shared.sys.fixture_git(repo, ["ls-files", "-z"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["add", "-f", "Cafe\u{301}/target/owned"])?
+        let index = bloodbank.shared.sys.fixture_git(repo, ["ls-files", "-z"])?
         assert index.contains("Caf\u{e9}/target/owned")
-        let _ = bprune.shared.sys.fixture_git(repo, ["init", "-q", "--separate-git-dir=$repo/.git/dep", "De\u{301}p"])?
-        let _ = bprune.shared.sys.fixture_git("$repo/De\u{301}p", ["commit", "--allow-empty", "-qm", "dep"])?
-        let _ = bprune.shared.sys.fixture_git(repo, ["add", "De\u{301}p"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["init", "-q", "--separate-git-dir=$repo/.git/dep", "De\u{301}p"])?
+        let _ = bloodbank.shared.sys.fixture_git("$repo/De\u{301}p", ["commit", "--allow-empty", "-qm", "dep"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["add", "De\u{301}p"])?
         let scan = inventory(root, root)
         assert !scan.incomplete && scan.items.is_empty()
-        let result = bprune.features.prune.batch(scan, root)
+        let result = bloodbank.features.prune.batch(scan, root)
         assert result.cleared.is_empty() && std.sys.Fs.read_text("$project/target/owned")? == "keep"
     }
 }
 
 test "a fresh index check rejects staging after scan even when the build identity is unchanged" {
-    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
-              bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+              bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, [])?
@@ -542,10 +542,10 @@ test "a fresh index check rejects staging after scan even when the build identit
         std.sys.write_text("$repo/target/file", "keep")?
         let scan = inventory(root, root)
         assert !scan.incomplete && scan.items.len() == 1 && scan.items[0].in_repo
-        let _ = bprune.shared.sys.fixture_git(repo, ["add", "-f", "target/file"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["add", "-f", "target/file"])?
         let .Some(entry) = scan.items[0].entry else { assert false; return }
-        assert bprune.shared.sys.same_entry("$repo/target", entry, true)
-        let result = bprune.features.prune.batch(scan, root)
+        assert bloodbank.shared.sys.same_entry("$repo/target", entry, true)
+        let result = bloodbank.features.prune.batch(scan, root)
         assert result.failed.len() == 1 && result.failed[0].code == "stale" && result.failed[0].cleared_bytes == 0
         assert std.sys.Fs.read_text("$repo/target/file")? == "keep"
     }
@@ -554,10 +554,10 @@ test "a fresh index check rejects staging after scan even when the build identit
 test "repo roots, subdirectories and linked checkouts discover siblings once and respect scope and exclusions" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["first", "second"])?
@@ -585,9 +585,9 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         let live = prepare(options, repo, true, 0)?
         let batch = prepare(options, repo, false, 0)?
         assert live.worktrees && live.follow_worktrees && !batch.worktrees && !batch.follow_worktrees
-        provide { bprune.shared.sys.LiveGitInspect } {
-            assert bprune.features.scan.scan(live).items.len() == 3
-            let local_builds = bprune.features.scan.scan(.{ roots: [repo.clone()], cwd: root.clone(), worktrees: false, min_build_bytes: 0 })
+        provide { bloodbank.shared.sys.LiveGitInspect } {
+            assert bloodbank.features.scan.scan(live).items.len() == 3
+            let local_builds = bloodbank.features.scan.scan(.{ roots: [repo.clone()], cwd: root.clone(), worktrees: false, min_build_bytes: 0 })
             assert !local_builds.incomplete && local_builds.items.is_empty()
         }
         options.no_worktrees = true
@@ -599,8 +599,8 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
             assert invoke(repo, ["--ignore", "$root/TREES"])?.contains("items[0]")
         }
         // No Git subprocess is needed to find and inspect ordinary registrations.
-        provide { std.sys.Process.Test, bprune.shared.sys.LiveGitInspect } {
-            let scan = bprune.features.scan.scan(.{ roots: [repo.clone()], cwd: root.clone() }, .Some(.{ free: 0, total: 0 }))
+        provide { std.sys.Process.Test, bloodbank.shared.sys.LiveGitInspect } {
+            let scan = bloodbank.features.scan.scan(.{ roots: [repo.clone()], cwd: root.clone() }, .Some(.{ free: 0, total: 0 }))
             assert !scan.incomplete && scan.items.len() == 2
             for item in scan.items { assert item.status == .Merged }
         }
@@ -611,7 +611,7 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         // the original repository's pruning scope.
         let other = "$base/second"
         std.sys.Fs.make_dir_all("$other/target")?
-        let _ = bprune.shared.sys.fixture_git(other, ["init", "-q"])?
+        let _ = bloodbank.shared.sys.fixture_git(other, ["init", "-q"])?
         std.sys.write_text("$other/Cargo.toml", "unrelated")?
         std.sys.write_text("$other/target/cache", "keep")?
         let reused = std.json.decode<Data>(invoke(repo, ["--json"])?)?
@@ -630,13 +630,13 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
         let project = "$wt/packages/web"
         std.os.rename("$wt/target", "$project/node_modules")?
         std.os.link("$project/node_modules/cache", "$project/node_modules/link")?
-        provide { bprune.shared.sys.LiveGitInspect, bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitRemove } {
-            let direct = bprune.features.scan.scan(.{ roots: [wt.clone()], cwd: root.clone(), min_build_bytes: 0 })
-            let plan = bprune.features.scan.Plan { roots: [project.clone()], cwd: root.clone(), min_build_bytes: 0 }
-            let scan = bprune.features.scan.scan(plan)
+        provide { bloodbank.shared.sys.LiveGitInspect, bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitRemove } {
+            let direct = bloodbank.features.scan.scan(.{ roots: [wt.clone()], cwd: root.clone(), min_build_bytes: 0 })
+            let plan = bloodbank.features.scan.Plan { roots: [project.clone()], cwd: root.clone(), min_build_bytes: 0 }
+            let scan = bloodbank.features.scan.scan(plan)
             assert !scan.incomplete && scan.items.len() == 2 && scan.items[1].parent == .Some(0)
             assert scan.items[0].bytes == direct.items[0].bytes && plan.found_bytes.load(.Relaxed) == scan.items[0].bytes
-            let result = bprune.features.prune.batch(scan, root)
+            let result = bloodbank.features.prune.batch(scan, root)
             assert result.cleared.len() == 1 && result.cleared[0].path == wt && !std.sys.Fs.exists(wt)?
         }
     }
@@ -645,37 +645,37 @@ test "repo roots, subdirectories and linked checkouts discover siblings once and
 test "parent scans collect multiple repos without following registrations from external checkouts" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         let group = "$root/group"
         for name in ["one", "two"] {
             repository("$group/$name", [])?
-            let _ = bprune.shared.sys.fixture_git("$group/$name/repo", ["worktree", "add", "-qb", name.clone(), "$root/$name"])?
+            let _ = bloodbank.shared.sys.fixture_git("$group/$name/repo", ["worktree", "add", "-qb", name.clone(), "$root/$name"])?
         }
         repository("$root/one/nested", [])?
-        let _ = bprune.shared.sys.fixture_git("$root/one/nested/repo", ["worktree", "add", "-qb", "third", "$root/third"])?
+        let _ = bloodbank.shared.sys.fixture_git("$root/one/nested/repo", ["worktree", "add", "-qb", "third", "$root/third"])?
         std.sys.write_text("$group/.gitignore", "vendor/\n")?
         repository("$group/vendor", [])?
-        let _ = bprune.shared.sys.fixture_git("$group/vendor/repo", ["worktree", "add", "-qb", "hidden", "$root/hidden"])?
+        let _ = bloodbank.shared.sys.fixture_git("$group/vendor/repo", ["worktree", "add", "-qb", "hidden", "$root/hidden"])?
         let data = std.json.decode<Data>(invoke(group, ["--json"])?)?
         assert !data.summary.incomplete && data.items.len() == 2
         for item in data.items { assert item.path == "$root/one" || item.path == "$root/two" }
         assert invoke("$root/one/nested/repo", [])?.contains("items[1]")
         std.sys.Fs.make_dir_all("$root/only")?
-        let _ = bprune.shared.sys.fixture_git("$group/two/repo", ["worktree", "add", "-qb", "fourth", "$root/only/fourth"])?
+        let _ = bloodbank.shared.sys.fixture_git("$group/two/repo", ["worktree", "add", "-qb", "fourth", "$root/only/fourth"])?
         assert invoke("$root/only", [])?.contains("items[2]")
 
         // A bare root has HEAD and objects directly under the root.
         repository("$root/seed", [])?
         let bare = "$root/bare.git"
         std.os.rename("$root/seed/repo/.git", bare)?
-        let _ = bprune.shared.sys.fixture_git(bare, ["config", "core.bare", "true"])?
-        let _ = bprune.shared.sys.fixture_git(bare, ["worktree", "add", "-qb", "bare-linked", "$root/bare-linked"])?
-        assert bprune.shared.sys.discover_common(bare) == .Some(bare.clone())
+        let _ = bloodbank.shared.sys.fixture_git(bare, ["config", "core.bare", "true"])?
+        let _ = bloodbank.shared.sys.fixture_git(bare, ["worktree", "add", "-qb", "bare-linked", "$root/bare-linked"])?
+        assert bloodbank.shared.sys.discover_common(bare) == .Some(bare.clone())
         let inventory = std.json.decode<Data>(invoke(bare, ["--json"])?)?
         assert !inventory.summary.incomplete && inventory.items.len() == 1 && inventory.items[0].path == "$root/bare-linked"
     }
@@ -684,10 +684,10 @@ test "parent scans collect multiple repos without following registrations from e
 test "relative gitdir registrations resolve from their admin folder and unsafe pointers stop pruning" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["relative"])?
@@ -701,20 +701,20 @@ test "relative gitdir registrations resolve from their admin folder and unsafe p
         std.os.symlink(admin, "$root/admin-link")?
         for target in [admin.clone(), "$root/admin-link"] {
             std.sys.write_text("$fake/.git", "gitdir: $target\n")?
-            assert bprune.shared.sys.discover_common(fake).is_none()
+            assert bloodbank.shared.sys.discover_common(fake).is_none()
             let forged = std.json.decode<Data>(invoke(root, [fake.clone(), "--json"])?)?
             for item in forged.items { assert item.path != wt }
         }
         // Even a reciprocal registration must reject a symlink to the admin directory.
         std.sys.write_text("$wt/.git", "gitdir: $root/admin-link\n")?
-        assert bprune.shared.sys.discover_common(wt).is_none()
+        assert bloodbank.shared.sys.discover_common(wt).is_none()
         assert std.json.decode<Data>(invoke(repo, ["--json"])?)?.summary.incomplete
         std.sys.write_text("$wt/.git", "gitdir: $admin\n")?
         std.sys.Fs.remove("$fake/.git")?
-        let _ = bprune.shared.sys.fixture_git(fake, ["init", "-q"])?
+        let _ = bloodbank.shared.sys.fixture_git(fake, ["init", "-q"])?
         std.sys.write_text("$root/redirect", "$repo/.git\n")?
         std.os.symlink("$root/redirect", "$fake/.git/commondir")?
-        assert bprune.shared.sys.discover_common(fake).is_none()
+        assert bloodbank.shared.sys.discover_common(fake).is_none()
         assert invoke(fake, [])?.contains("items[0]")
         for path in ["$repo/.git/worktrees", admin.clone(), "$root/trees", "$wt/.git"] {
             std.os.rename(path, "$root/saved")?
@@ -737,7 +737,7 @@ test "relative gitdir registrations resolve from their admin folder and unsafe p
         let relative = std.path.relative_in(.Posix, admin, "$wt/.git")
         std.sys.write_text(pointer, "$relative\n")?
         std.sys.write_text("$wt/.git", "gitdir: ${std.path.relative_in(.Posix, wt, admin)}\n")?
-        let _ = bprune.shared.sys.fixture_git(repo, ["config", "extensions.relativeWorktrees", "true"])?
+        let _ = bloodbank.shared.sys.fixture_git(repo, ["config", "extensions.relativeWorktrees", "true"])?
         let data = std.json.decode<Data>(invoke(repo, ["--json"])?)?
         assert !data.summary.incomplete && data.items.len() == 1 && data.items[0].path == wt
         std.sys.Fs.make_dir_all("$repo/target")?
@@ -759,10 +759,10 @@ test "relative gitdir registrations resolve from their admin folder and unsafe p
 test "production threshold hides small standalone builds but keeps their bytes and cleanup inside merged worktrees" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
-        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         repository(root, ["tiny"])?
@@ -776,10 +776,10 @@ test "production threshold hides small standalone builds but keeps their bytes a
         assert initial.items[0].path == wt && initial.items[0].size_bytes < 1_000_000
         std.sys.Fs.make_dir_all("$wt/target")?
         std.sys.write_text("$wt/target/cache", std.text.repeat("cache", 20_000))?
-        let child = bprune.shared.sys.allocated(std.os.lstat("$wt/target/cache")?)
+        let child = bloodbank.shared.sys.allocated(std.os.lstat("$wt/target/cache")?)
         assert child > 0 && child < 1_000_000
         let plan = prepare(Options {}, repo, false)?
-        let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
+        let report = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan) }
         assert !report.incomplete && report.items.len() == 1 && report.items[0].status == .Merged
         let total = report.items[0].bytes
         assert total >= initial.items[0].size_bytes + child && total < 1_000_000
@@ -799,7 +799,7 @@ test "production threshold hides small standalone builds but keeps their bytes a
         std.os.link("$large/cache", "$shared/cache")?
         let linked = std.json.decode<Data>(invoke(repo, ["--json"], 0, true)?)?
         assert !linked.summary.incomplete && linked.items.len() == 3
-        assert linked.summary.reclaimable_bytes == preview.summary.reclaimable_bytes + bprune.shared.sys.allocated(std.os.lstat(shared)?)
+        assert linked.summary.reclaimable_bytes == preview.summary.reclaimable_bytes + bloodbank.shared.sys.allocated(std.os.lstat(shared)?)
         let pruned = std.json.decode<Pruned>(invoke(repo, ["--yes", "--json"], 0, true)?)?
         assert pruned.summary.cleared_count == 3 && pruned.summary.cleared_bytes == linked.summary.reclaimable_bytes
         assert !std.sys.Fs.exists(shared)?

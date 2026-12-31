@@ -1,4 +1,4 @@
-namespace bprune.shared
+namespace bloodbank.shared
 
 pub struct Rule {
     name: str,

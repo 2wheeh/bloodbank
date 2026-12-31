@@ -1,6 +1,6 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
-pub fn identity(st: std.sys.CStat) -> bprune.shared.EntryId {
+pub fn identity(st: std.sys.CStat) -> bloodbank.shared.EntryId {
     let mtime = std.sys.stat_mtime(st)
     .{ dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st), mtime_sec: mtime.sec, mtime_nsec: mtime.nsec }
 }
@@ -9,12 +9,12 @@ pub fn resident(st: std.sys.CStat, dev: u64) -> bool {
     std.sys.stat_dev(st) == dev && (std.sys.stat_flags(st) & 0x4000_0000) == 0
 }
 
-pub fn matches_entry(st: std.sys.CStat, id: bprune.shared.EntryId, expect_dir: bool) -> bool {
+pub fn matches_entry(st: std.sys.CStat, id: bloodbank.shared.EntryId, expect_dir: bool) -> bool {
     let kind = if expect_dir { 0x4000u16 } else { 0x8000u16 }
     (std.sys.stat_mode(st) & 0xf000) == kind && resident(st, id.dev) && identity(st) == id
 }
 
-pub fn same_entry(path: str, id: bprune.shared.EntryId, expect_dir: bool) -> bool needs { std.os.Libc } {
+pub fn same_entry(path: str, id: bloodbank.shared.EntryId, expect_dir: bool) -> bool needs { std.os.Libc } {
     // A trailing slash can force lstat to follow a directory symlink.
     if path.ends_with("/") || path.ends_with("/.") || path.contains("\0") { return false }
     let st = std.os.lstat(path) catch { std.os.Errno { .. } => return false }

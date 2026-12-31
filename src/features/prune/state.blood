@@ -1,18 +1,18 @@
-namespace bprune.features.prune
+namespace bloodbank.features.prune
 
 @derive(Copy)
 pub enum Msg {
     Move(i64), RevealScroll(i64), Scope(bool), Sort, Age, Search, Escape, Space, Accept { id: u64 }, ApplySearch, ClearQuery,
     Type(std.text.Char), Backspace, Tick(u64),
-    Select(bprune.shared.Scope), Pick(u64), Order(bprune.shared.SortOrder),
+    Select(bloodbank.shared.Scope), Pick(u64), Order(bloodbank.shared.SortOrder),
 }
 
 pub struct State {
-    items: Vec<bprune.shared.Candidate>,
-    jobs: Vec<bprune.shared.DeleteJob>,
+    items: Vec<bloodbank.shared.Candidate>,
+    jobs: Vec<bloodbank.shared.DeleteJob>,
     visible: Vec<u64> = [],
-    scope: bprune.shared.Scope = .All,
-    order: bprune.shared.SortOrder = .Size,
+    scope: bloodbank.shared.Scope = .All,
+    order: bloodbank.shared.SortOrder = .Size,
     older_hours: u64 = 0,
     cursor: u64 = 0,
     first: u64 = 0,
@@ -25,7 +25,7 @@ pub struct State {
     pending: Vec<DeleteCmd> = [],
     last_error: str = "",
     scanning: bool = false,
-    scan_anim: bprune.shared.ScanAnim = .Pulse,
+    scan_anim: bloodbank.shared.ScanAnim = .Pulse,
     scan_root: str = "",
     scan_found: u64 = 0,
     scan_bytes: u64 = 0,
@@ -34,14 +34,14 @@ pub struct State {
     incomplete: bool = false,
     no_anim: bool = false,
     capacity: u64 = 0,
-    disk: bprune.shared.DiskStats = .{ free: 38_600_000_000, total: 926_000_000_000 },
+    disk: bloodbank.shared.DiskStats = .{ free: 38_600_000_000, total: 926_000_000_000 },
     elapsed_ms: u64 = 0,
     energy: f64 = 0.0,
     wave_phase: f64 = 0.0,
     drip_phase: f64 = 0.0,
 }
 
-pub fn State.begin_scan(mut s: State, anim: bprune.shared.ScanAnim, root: str) {
+pub fn State.begin_scan(mut s: State, anim: bloodbank.shared.ScanAnim, root: str) {
     s.scanning = true
     s.scan_anim = anim
     s.scan_root = root.clone()
@@ -50,7 +50,7 @@ pub fn State.begin_scan(mut s: State, anim: bprune.shared.ScanAnim, root: str) {
     s.scan_ms = 0
 }
 
-pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
+pub fn State.loaded(mut s: State, move report: bloodbank.shared.ScanReport) {
     s.scanning = false
     s.live = !s.dry_run
     s.pending.clear()
@@ -59,7 +59,7 @@ pub fn State.loaded(mut s: State, move report: bprune.shared.ScanReport) {
     s.incomplete = report.incomplete
     s.disk = report.disk
     s.items = move report.items
-    s.jobs = Vec.filled(s.items.len(), bprune.shared.DeleteJob {})
+    s.jobs = Vec.filled(s.items.len(), bloodbank.shared.DeleteJob {})
     s.reset()
 }
 
@@ -140,13 +140,13 @@ fn State.start(mut s: State, id: u64, initial: u64, approved: bool = false) {
     for i in 0..s.items.len() {
         if s.items[i].parent == .Some(id) {
             cleared = cleared.saturating_add(s.jobs[i].cleared)
-            s.jobs[i] = bprune.shared.DeleteJob {}
+            s.jobs[i] = bloodbank.shared.DeleteJob {}
         }
     }
     cleared = std.num.min(cleared, s.items[id].bytes)
     let remaining = s.items[id].bytes.saturating_sub(cleared).to_f64()
     let duration = 3.0 + 1.9 * (1.0 - std.f64.exp(-remaining / 5_500_000_000.0))
-    s.jobs[id] = bprune.shared.DeleteJob {
+    s.jobs[id] = bloodbank.shared.DeleteJob {
         status: if remaining == 0.0 { .Done } else { .Deleting },
         cleared, bytes_per_second: remaining / duration,
     }
@@ -298,9 +298,9 @@ pub fn State.tick(mut s: State, dt_ms: u64) {
         let delta = (dt * t.share * job.bytes_per_second).to_u64()
         let size = s.items[i].bytes
         if delta >= size.saturating_sub(job.cleared) {
-            s.jobs[i] = bprune.shared.DeleteJob { status: .Done, cleared: size }
+            s.jobs[i] = bloodbank.shared.DeleteJob { status: .Done, cleared: size }
         } else {
-            s.jobs[i] = bprune.shared.DeleteJob { cleared: job.cleared + delta, ..job }
+            s.jobs[i] = bloodbank.shared.DeleteJob { cleared: job.cleared + delta, ..job }
         }
     }
     let now = s.totals()

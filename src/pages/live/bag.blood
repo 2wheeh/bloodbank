@@ -1,4 +1,4 @@
-namespace bprune.pages.live
+namespace bloodbank.pages.live
 
 // Draw in the reference's 110 x 114 viewBox, then pack each 2 x 4 tile
 // into a terminal cell. Block terminals sample two rows per cell instead.
@@ -58,7 +58,7 @@ priv fn Sprite.shell(mut p: Sprite) {
     }
 }
 
-priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.features.prune.Totals) {
+priv fn Sprite.liquid(mut p: Sprite, s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals) {
     if s.capacity == 0 || t.requested == 0 { return }
     let scale = 53.0 / s.capacity.to_f64()
     let goal = std.num.clamp(std.f64.round(79.0 - scale * std.num.min(t.requested, s.capacity).to_f64()).to_u64(), 24u64, 79u64)
@@ -76,7 +76,7 @@ priv fn Sprite.liquid(mut p: Sprite, s: bprune.features.prune.State, t: bprune.f
         if goal < bottom { p.rect(x, goal, width, bottom - goal, 0x512337) }
         if top >= bottom { continue }
         let height = bottom.saturating_sub(top)
-        p.rect(x, top, width, height, bprune.shared.ui.DROP)
+        p.rect(x, top, width, height, bloodbank.shared.ui.DROP)
         p.rect(x, top, width, std.num.min(2u64, height), 0xff6976)
         let shadow = std.num.max(top, if x < 49 || x >= 79 { 69u64 } else { 72u64 })
         if shadow < bottom { p.rect(x, shadow, width, bottom - shadow, 0xa50629) }
@@ -195,7 +195,7 @@ priv fn quantize(dots: [u32; 8]) -> (u8, u32, u32) {
             n += 1
         }
     }
-    if n == 1 { return (255, colors[0], bprune.shared.ui.BG_RGB) }
+    if n == 1 { return (255, colors[0], bloodbank.shared.ui.BG_RGB) }
     if n == 2 { return (mask, colors[0], colors[1]) }
     let best = std.u32.MAX
     let pair = (mask, colors[0], colors[1])
@@ -227,7 +227,7 @@ priv fn silhouette(dots: [u32; 8]) -> (u8, u32, u32) {
             ink = dots[k]
         }
     }
-    (mask, ink, bprune.shared.ui.BG_RGB)
+    (mask, ink, bloodbank.shared.ui.BG_RGB)
 }
 
 priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
@@ -240,8 +240,8 @@ priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bo
             let empty = true
             for k in 0u64..8 {
                 let rgb = p.pixels[(y*step + k*step/8)*p.w + x*2 + k%2]
-                dots[k] = if rgb == 0 { bprune.shared.ui.BG_RGB } else { rgb }
-                if dots[k] != bprune.shared.ui.BG_RGB { empty = false }
+                dots[k] = if rgb == 0 { bloodbank.shared.ui.BG_RGB } else { rgb }
+                if dots[k] != bloodbank.shared.ui.BG_RGB { empty = false }
             }
             if empty { continue }
             let row = a.y.to_u64()+y
@@ -257,7 +257,7 @@ priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bo
     }
 }
 
-priv fn bag(s: bprune.features.prune.State, t: bprune.features.prune.Totals, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
+priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
     if a.w < 19 || a.h < 10 { return }
     // The SVG is 110:114 and terminal cells are twice as tall as wide.
     let cols = std.num.min(a.w.to_u64(), (a.h.to_u64()*220 + 57)/114)
@@ -273,8 +273,8 @@ priv fn bag(s: bprune.features.prune.State, t: bprune.features.prune.Totals, a: 
 
 priv fn drop(a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
     if a.w < 4 || a.h != 3 { return }
-    let red = bprune.shared.ui.DROP
-    let cross = if mono { bprune.shared.ui.BG_RGB } else { 0xffefdfu32 }
+    let red = bloodbank.shared.ui.DROP
+    let cross = if mono { bloodbank.shared.ui.BG_RGB } else { 0xffefdfu32 }
     if g.glyphs == .Octant {
         // 8 x 11 vertical drop (matching the 16 x 22 HTML mark) with every
         // 2 x 4 cell limited to two colors so edges and the + stay crisp.

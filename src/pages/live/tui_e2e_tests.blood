@@ -1,19 +1,19 @@
-namespace bprune.pages.live
+namespace bloodbank.pages.live
 
-priv fn frame(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State) {
+priv fn frame(mut a: tui.TestApp<bloodbank.features.prune.Msg>, mut s: bloodbank.features.prune.State) {
     render(mut a.rt, mut s, a.now_ns)
     assert tui.lint_layout(a.rt.view.decl, a.rt.laid).is_empty()
     assert tui.audit_frame(a.rt.view.decl, a.rt.laid, a.rt.grid).is_empty()
 }
 
-priv fn input(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, bytes: [u8]) {
+priv fn input(mut a: tui.TestApp<bloodbank.features.prune.Msg>, mut s: bloodbank.features.prune.State, bytes: [u8]) {
     for ev in a.feed_bytes(bytes) {
         assert !route(mut a.rt, mut s, ev)
     }
     frame(mut a, mut s)
 }
 
-priv fn advance(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.features.prune.State, ms: u64) {
+priv fn advance(mut a: tui.TestApp<bloodbank.features.prune.Msg>, mut s: bloodbank.features.prune.State, ms: u64) {
     a.tick(ms * 1_000_000)
     s.tick(ms)
     frame(mut a, mut s)
@@ -21,8 +21,8 @@ priv fn advance(mut a: tui.TestApp<bprune.features.prune.Msg>, mut s: bprune.fea
 
 test "live screen keeps one cursor column, routes scope before focus and filters in place" {
     for (cols, rows, count) in [(140u16,40u16,26u64), (112,32,18), (80,24,13)] {
-        let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
-        let s = bprune.features.prune.demo(.{})
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(cols, rows)
+        let s = bloodbank.features.prune.demo(.{})
         frame(mut a, mut s)
         let l = layout(cols, rows, false)
         let first = if rows >= 26 { 6u64 } else { 5u64 }
@@ -78,7 +78,7 @@ test "live screen keeps one cursor column, routes scope before focus and filters
     }
 }
 
-priv fn sprite(a: tui.TestApp<bprune.features.prune.Msg>, key: str = "bag") -> str {
+priv fn sprite(a: tui.TestApp<bloodbank.features.prune.Msg>, key: str = "bag") -> str {
     let .Some(area) = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child(key)) else { return "" }
     let text = ""
     for y in area.y.to_u64()..area.bottom() {
@@ -91,9 +91,9 @@ priv fn sprite(a: tui.TestApp<bprune.features.prune.Msg>, key: str = "bag") -> s
 
 test "canvas follows the worker clock, settles at idle and respects glyph and motion settings" {
     for glyphs in [terminal.Glyphs.Octant, .Block, .Ascii] {
-        let a = tui.TestApp.new<bprune.features.prune.Msg>(112, 32)
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
         a.rt.grid.glyphs = glyphs
-        let s = bprune.features.prune.demo(.{})
+        let s = bloodbank.features.prune.demo(.{})
         frame(mut a, mut s)
         let first = sprite(a)
         assert !first.trim().is_empty()
@@ -128,10 +128,10 @@ test "canvas follows the worker clock, settles at idle and respects glyph and mo
         terminal.caps_from_env()
     }
     assert caps.mux == .Tmux && caps.color == .Mono && caps.glyphs == .Block
-    let mono = tui.TestApp<bprune.features.prune.Msg> {
-        rt: tui.Runtime.new<bprune.features.prune.Msg>(80, 24, .Dark, caps, .{}), now_ns: 0,
+    let mono = tui.TestApp<bloodbank.features.prune.Msg> {
+        rt: tui.Runtime.new<bloodbank.features.prune.Msg>(80, 24, .Dark, caps, .{}), now_ns: 0,
     }
-    let still = bprune.features.prune.demo(.{ no_anim: true, dry_run: true })
+    let still = bloodbank.features.prune.demo(.{ no_anim: true, dry_run: true })
     let initial = still.totals().reclaimed
     advance(mut mono, mut still, 500)
     assert still.totals().reclaimed > initial
@@ -143,8 +143,8 @@ test "canvas follows the worker clock, settles at idle and respects glyph and mo
 }
 
 test "mouse presses cannot approve, target stale rows or bypass a hidden list" {
-    let a = tui.TestApp.new<bprune.features.prune.Msg>(80, 24)
-    let s = bprune.features.prune.demo(.{})
+    let a = tui.TestApp.new<bloodbank.features.prune.Msg>(80, 24)
+    let s = bloodbank.features.prune.demo(.{})
     frame(mut a, mut s)
     // Press where the prompt appears on billing, then click the same cell again.
     input(mut a, mut s, b"\x1b[<0;40;10M")
@@ -174,8 +174,8 @@ test "mouse presses cannot approve, target stale rows or bypass a hidden list" {
 }
 
 test "narrow ASCII frames preserve safety badges and sanitize paths and pasted searches" {
-    let a = tui.TestApp.new_mono<bprune.features.prune.Msg>(80, 24)
-    let s = bprune.features.prune.demo(.{})
+    let a = tui.TestApp.new_mono<bloodbank.features.prune.Msg>(80, 24)
+    let s = bloodbank.features.prune.demo(.{})
     s.items[4].name = "bill\nend\x1b[2J"
     s.items[0].bytes = std.u64.MAX
     s.disk.total = 0
@@ -201,9 +201,9 @@ test "narrow ASCII frames preserve safety badges and sanitize paths and pasted s
 
 test "live deletion frames follow worker totals, including partial failures and empty outputs" {
     for (cols, rows) in [(112u16, 32u16), (80, 24), (42, 14)] {
-        let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
-        let s = bprune.features.prune.State { items: [], jobs: [], scanning: true }
-        let entry = bprune.shared.EntryId { dev: 1, ino: 1, mtime_sec: 0, mtime_nsec: 0 }
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(cols, rows)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], scanning: true }
+        let entry = bloodbank.shared.EntryId { dev: 1, ino: 1, mtime_sec: 0, mtime_nsec: 0 }
         s.loaded(.{ items: [
             .{ root: "/a/", name: "target", kind: .Build(.CargoTarget), bytes: 3_000_000_000, age_hours: 12, entry: .Some(entry) },
             .{ root: "/b/", name: "target", kind: .Build(.CargoTarget), bytes: 2_000_000_000, age_hours: 24, entry: .Some(entry) },
@@ -239,9 +239,9 @@ test "live deletion frames follow worker totals, including partial failures and 
 }
 
 test "scan animates one trace across resizes, streams counts and locks actions until loaded" {
-    let a = tui.TestApp.new<bprune.features.prune.Msg>(112, 32)
-    let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
-    for anim in [bprune.shared.ScanAnim.Pulse, .Lens] {
+    let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    for anim in [bloodbank.shared.ScanAnim.Pulse, .Lens] {
         s.no_anim = false
         s.begin_scan(anim, "/home/dev/code")
         assert s.scan_found == 0 && s.scan_bytes == 0 && s.scan_ms == 0
@@ -289,12 +289,12 @@ test "scan animates one trace across resizes, streams counts and locks actions u
 
 test "focused paths drop whole parents and reveal the full path in the fixed footer" {
     for (cols, rows) in [(112u16,32u16), (80,24)] {
-        let a = tui.TestApp.new<bprune.features.prune.Msg>(cols, rows)
-        let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+        let a = tui.TestApp.new<bloodbank.features.prune.Msg>(cols, rows)
+        let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
         let deep = "/home/dev/projects/company/workspace/packages/frontend/apps/"
         s.loaded(.{ items: [
             .{ root: "${deep}hub/", name: "target", kind: .Build(.CargoTarget), bytes: 300, age_hours: 24 },
-            .{ root: "/home/dev/src/bprune/", name: "target", kind: .Build(.CargoTarget), bytes: 200, age_hours: 24 },
+            .{ root: "/home/dev/src/bloodbank/", name: "target", kind: .Build(.CargoTarget), bytes: 200, age_hours: 24 },
             .{ root: "/home/dev/w/", name: "branch", kind: .Worktree, status: .Dirty, bytes: 150, age_hours: 24 },
             .{ root: deep.clone(), name: "app-auth", kind: .Worktree, status: .Unmerged, bytes: 100, age_hours: 24 },
         ] })
@@ -306,7 +306,7 @@ test "focused paths drop whole parents and reveal the full path in the fixed foo
             assert a.row(19).contains("~/projects/company/workspace/packages/") && a.row(20).contains("frontend/apps/hub/target")
         } else { assert a.row(27).contains("~/projects/company/workspace/packages/frontend/apps/hub/target") }
         assert !a.contains("0 blocked")
-        assert a.row(first+1).contains("~/src/bprune/target") && a.row(first+2).contains("~/w/branch [dirty]")
+        assert a.row(first+1).contains("~/src/bloodbank/target") && a.row(first+2).contains("~/w/branch [dirty]")
         for (y, x) in [(first+1,path_x+6), (first+2,path_x+4)] {
             assert terminal.cell_style(a.rt.grid, x-1, y).fg == terminal.hex_color(0x93aabd)
             assert terminal.cell_style(a.rt.grid, x, y).fg == terminal.hex_color(0xe6edf3)
@@ -317,12 +317,12 @@ test "focused paths drop whole parents and reveal the full path in the fixed foo
         input(mut a, mut s, b"jj")
         assert a.row(first+3).contains(".../") && a.contains("app-auth [unmerged]")
         assert a.contains("~/projects/company/") && !a.contains("0 blocked")
-        assert s.items[1].root == "/home/dev/src/bprune/" && s.items[1].name == "target"
+        assert s.items[1].root == "/home/dev/src/bloodbank/" && s.items[1].name == "target"
     }
 }
 
 test "nested builds disclose the same full path across scopes and scroll through hidden directories" {
-    let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
     let root = "/home/dev/trees/branch/"
     root.push(std.text.repeat("main-project-application-code/", 3))
     let end = std.text.repeat("test-bench-library-packages/", 2)
@@ -331,7 +331,7 @@ test "nested builds disclose the same full path across scopes and scroll through
         .{ root: "${root}DEV/$end", name: "target", kind: .Build(.CargoTarget), parent: .Some(0), bytes: 300, age_hours: 24 },
         .{ root: "${root}PROD/$end", name: "target", kind: .Build(.CargoTarget), parent: .Some(0), bytes: 200, age_hours: 24 },
     ] })
-    let a = tui.TestApp.new<bprune.features.prune.Msg>(112, 32)
+    let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
     input(mut a, mut s, b"jl")
     assert s.path_scroll == 0 && a.row(7).contains("└─ …/")
     assert a.row(26).contains("~/trees/branch/") && a.row(27).contains("/DEV/") && a.row(28).contains("${end}target")
@@ -357,8 +357,8 @@ test "nested builds disclose the same full path across scopes and scroll through
 }
 
 test "ASCII path rows and wrapping keep literal backslashes and escape tokens distinct" {
-    let a = tui.TestApp.new_mono<bprune.features.prune.Msg>(80, 24)
-    let s = bprune.features.prune.State { items: [], jobs: [], home: "/home/dev" }
+    let a = tui.TestApp.new_mono<bloodbank.features.prune.Msg>(80, 24)
+    let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev" }
     let prefix = std.text.repeat("x", 40)
     let suffix = std.text.repeat("y", 20)
     s.loaded(.{ items: [

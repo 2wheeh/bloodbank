@@ -1,37 +1,39 @@
-# <img src="assets/icons/bprune-icon.svg" width="32" alt=""> bprune
+# <img src="assets/icons/bloodbank-icon.svg" width="32" alt=""> bloodbank
 
 Blood-native terminal pruner for linked Git worktrees and build artifacts — live parallel TUI for humans, TOON/JSON CLI for agents.
 
-![bprune live TUI](assets/tui.png)
+![bloodbank live TUI](assets/tui.png)
 
 ## Targets
 
-`Usage: bprune [options] [PATH...]`
+`Usage: bloodbank [options] [PATH...]`
 
 Pass one or more relative or absolute paths, or omit them to scan the current directory. Use `--` before a path that starts with a dash. Repeat `--ignore PATH` for absolute or root-relative exclusions. Each scan stays on its root's filesystem. Roots and worktrees cannot be symbolic links.
 
-- **Git worktrees** include linked checkouts inside the supplied paths. For each enclosing or discovered repository, bprune also reads `<common_dir>/worktrees/*/gitdir` to find linked checkouts elsewhere on the same filesystem. This lookup stops after one pass. Use `--no-worktrees` to stay inside the supplied paths. Batch `--scope build` also stays inside those paths. In the live view, `--scope build` selects the initial tab and keeps worktrees available for Tab switching.
+- **Git worktrees** include linked checkouts inside the supplied paths. For each enclosing or discovered repository, bloodbank also reads `<common_dir>/worktrees/*/gitdir` to find linked checkouts elsewhere on the same filesystem. This lookup stops after one pass. Use `--no-worktrees` to stay inside the supplied paths. Batch `--scope build` also stays inside those paths. In the live view, `--scope build` selects the initial tab and keeps worktrees available for Tab switching.
 - **Build outputs** cover JS/TS (`node_modules`, `.next`, `.turbo`), Rust (`target`), Swift (`.build`), and Kotlin/Gradle (`build`, `.gradle`). Standalone builds under 1 MB are omitted from the inventory and survive `--yes`. Worktrees appear at every size. Their sizes and removal include small child builds.
 
 Inside Git-ignored containers, the directory walk looks for linked worktrees up to two levels deep. Supply a deeper checkout directly to inspect it. To find orphans in a standalone worktree folder, pass the folder explicitly.
 
 ## Build & run
 
-Requires Blood `0.0.28` and Git.
+Requires Blood `0.0.28` and Git. Source: [2wheeh/bloodbank](https://github.com/2wheeh/bloodbank).
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
-blood build bprune.main --release -o bprune
-./bprune --demo                         # sample data, never deletes
-./bprune                                # current directory and linked worktrees
-./bprune --no-worktrees . ../project    # limit discovery to two paths
-./bprune ~/.t3/worktrees                # inspect a standalone folder for orphans
+blood build bloodbank.main --release -o bloodbank
+./bloodbank --demo                         # sample data, never deletes
+./bloodbank                                # current directory and linked worktrees
+./bloodbank --no-worktrees . ../project    # limit discovery to two paths
+./bloodbank ~/.t3/worktrees                # inspect a standalone folder for orphans
 ```
+
+Optional shell alias: `alias bb=bloodbank` (or `alias bbank=bloodbank` if `bb` is used by Babashka).
 
 ## Live TUI
 
-In a terminal, bprune opens one screen with a pulse or lens scan view, `~`-shortened paths (full path in the footer when focused and truncated), and parallel deletion while you browse. **Deletion is permanent — nothing goes to Trash.**
+In a terminal, bloodbank opens one screen with a pulse or lens scan view, `~`-shortened paths (full path in the footer when focused and truncated), and parallel deletion while you browse. **Deletion is permanent — nothing goes to Trash.**
 
 - **Tier 1** (eligible builds, clean merged worktrees): `Space` or click deletes immediately.
 - **Tier 2** (dirty, unmerged, detached, default branch, or unknown ignored files like `.env`): `Space`, then `y` or `Enter` on the same row to force removal. A second `Space` or click never confirms.
@@ -42,12 +44,12 @@ Display: min `42×14`, `--no-anim`, `NO_COLOR=1`, `BLOOD_TERM_GLYPHS=octant|bloc
 
 ## Agent CLI
 
-When stdin or stdout is piped, bprune defaults to a TOON dry run. Only `--yes` deletes, and it applies Tier 1 rules only.
+When stdin or stdout is piped, bloodbank defaults to a TOON dry run. Only `--yes` deletes, and it applies Tier 1 rules only.
 
 ```sh
-./bprune --llms
-./bprune --dry-run --scope build --older 30d --json .
-./bprune --yes     --scope build --older 30d --json .
+./bloodbank --llms
+./bloodbank --dry-run --scope build --older 30d --json .
+./bloodbank --yes     --scope build --older 30d --json .
 ```
 
 - Flags: `--help`, `-V`/`--version`, `--llms`, `--no-worktrees`, `--ignore PATH`, `--scope all|worktrees|build`, `--older 12h|14d|2w|3M|1y`, `--format toon|json|jsonl`, `--json`, `--full-output`.

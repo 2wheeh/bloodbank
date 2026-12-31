@@ -1,18 +1,18 @@
-namespace bprune.features.scan
+namespace bloodbank.features.scan
 
 // A hidden or unanchored directory still contributes to the worktree, but
 // only an eligible build has its own row in the inventory.
 struct Output {
     path: str,
     base_depth: u64, // Worktree-relative depth, zero for a standalone build.
-    entry: bprune.shared.EntryId,
-    candidate: Option<bprune.shared.Candidate> = .None,
+    entry: bloodbank.shared.EntryId,
+    candidate: Option<bloodbank.shared.Candidate> = .None,
 }
 
-enum ResultSize { Sized(bprune.shared.sys.Measurement), Protected, Failed }
+enum ResultSize { Sized(bloodbank.shared.sys.Measurement), Protected, Failed }
 
-fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child: bprune.shared.sys.Child,
-                 rule: Option<u64>, repo: bool, age: u64, base_depth: u64) -> bool needs { std.os.Libc, bprune.shared.sys.GitInspect } {
+fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child: bloodbank.shared.sys.Child,
+                 rule: Option<u64>, repo: bool, age: u64, base_depth: u64) -> bool needs { std.os.Libc, bloodbank.shared.sys.GitInspect } {
     let target = std.path.join(path, child.name)
     let eligible = rule.is_some() && plan.builds && age >= plan.older_hours && !within(plan.cwd, target) &&
                    !s.protected.contains(child.id) && s.seen.insert(child.id)
@@ -22,8 +22,8 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
         }
     }
     if eligible && repo {
-        eligible = bprune.shared.sys.GitInspect.untracked(mut s.cache, path, child.name, true) catch {
-            std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => {
+        eligible = bloodbank.shared.sys.GitInspect.untracked(mut s.cache, path, child.name, true) catch {
+            std.sys.IoError { .. } | bloodbank.shared.sys.Unsafe {} => {
                 if s.in_tree { s.tree_incomplete = true } else { s.incomplete = true }
                 false
             },
@@ -31,9 +31,9 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
     }
     if !s.in_tree && !eligible { return true }
     let st = dir.fstatat(child.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
-    if bprune.shared.sys.file_id(st) != child.id || std.sys.stat_meta(st).kind != .Dir ||
-       !bprune.shared.sys.resident(st, child.id.dev) { return false }
-    let entry = bprune.shared.sys.identity(st)
+    if bloodbank.shared.sys.file_id(st) != child.id || std.sys.stat_meta(st).kind != .Dir ||
+       !bloodbank.shared.sys.resident(st, child.id.dev) { return false }
+    let entry = bloodbank.shared.sys.identity(st)
     let job = Output { path: move target, entry, base_depth: if s.in_tree { base_depth } else { 0 } }
     if eligible && rule is .Some(i) {
         job.candidate = .Some(.{
@@ -47,9 +47,9 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
 
 priv fn size_output(job: Output, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>) -> ResultSize
                     needs { std.os.Libc, walk.DarwinBulkSys } {
-    let size = bprune.shared.sys.measure(job.path, job.entry, ignored, cancel, job.base_depth) catch {
-        bprune.shared.sys.Stop.Protected | bprune.shared.sys.Stop.Cancelled => return .Protected,
-        std.os.Errno { .. } | std.Malformed { .. } | bprune.shared.sys.Stop.Changed => return .Failed,
+    let size = bloodbank.shared.sys.measure(job.path, job.entry, ignored, cancel, job.base_depth) catch {
+        bloodbank.shared.sys.Stop.Protected | bloodbank.shared.sys.Stop.Cancelled => return .Protected,
+        std.os.Errno { .. } | std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => return .Failed,
     }
     .Sized(move size)
 }
@@ -71,7 +71,7 @@ fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { st
         let .Sized(m) = results[i] else { continue }
         let .Some(candidate) = jobs[i].candidate else { continue }
         if m.nested || !m.env_dirs.is_empty() { continue }
-        if !bprune.shared.sys.same_entry(jobs[i].path, jobs[i].entry, true) { s.incomplete = true; continue }
+        if !bloodbank.shared.sys.same_entry(jobs[i].path, jobs[i].entry, true) { s.incomplete = true; continue }
         // Each build must release its own links even if another build
         // already accounted for all of their blocks in the displayed total.
         if m.bytes < plan.min_build_bytes && m.total(Set.new()) < plan.min_build_bytes { continue }

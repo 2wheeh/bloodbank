@@ -1,4 +1,4 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
 // Both readers return a complete, no-follow snapshot or fail the directory.
 // Identity listings omit mtime. Directory frames take it from the opened fd.

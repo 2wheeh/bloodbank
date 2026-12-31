@@ -1,4 +1,4 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
 // git.discover locates the enclosing checkout. Re-read its marker without
 // following symlinks before using any Git path to widen the scan.
@@ -215,7 +215,7 @@ priv fn symbolic_target(repo: git.Repo, fmt: git.ObjectFormat, start: str) -> Op
     fail git.Error.RefLoop
 }
 
-fn native_ancestry(repo: git.Repo) -> bprune.shared.WorktreeStatus
+fn native_ancestry(repo: git.Repo) -> bloodbank.shared.WorktreeStatus
                    needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let fmt = repo.object_format()?
     let .Some(local) = symbolic_target(repo, fmt, "HEAD")? else { return .Unmerged }

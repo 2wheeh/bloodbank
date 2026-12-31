@@ -1,8 +1,8 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
 test "multi-chunk sizing and discovery agree with no-follow stat on identities and allocated bytes" {
     provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys } {
-        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
         std.sys.Fs.make_dir_all("$root/sub")?

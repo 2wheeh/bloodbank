@@ -1,4 +1,4 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
 test "df uses the capacity column between names with spaces and rejects invalid sizes" {
     let .Some(disk) = parse_df("header\nmap auto_home 100 60 40 60% /mounted path\n") else { assert false; return }

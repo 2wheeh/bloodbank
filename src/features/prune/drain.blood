@@ -1,20 +1,20 @@
-namespace bprune.features.prune
+namespace bloodbank.features.prune
 
 pub struct DeleteCmd {
     id: u64,
     path: str,
-    entry: bprune.shared.EntryId,
+    entry: bloodbank.shared.EntryId,
     worktree: bool = false,
     in_repo: bool = false,
     force: bool = false,
-    expected_status: bprune.shared.WorktreeStatus = .Merged,
+    expected_status: bloodbank.shared.WorktreeStatus = .Merged,
     bytes: u64 = 0,
     prior: u64 = 0,
 }
 
 pub enum WorkerEvent {
     Progress { id: u64, cleared_bytes: u64 },
-    Done { id: u64, cleared_bytes: u64, parent: Option<bprune.shared.EntryId> },
+    Done { id: u64, cleared_bytes: u64, parent: Option<bloodbank.shared.EntryId> },
     Failed { id: u64, code: str, message: str, cleared_bytes: u64 },
 }
 
@@ -27,7 +27,7 @@ priv enum Stop { Stale, Symlink, Protected, Cancelled }
 
 priv struct Child {
     name: str,
-    entry: bprune.shared.EntryId,
+    entry: bloodbank.shared.EntryId,
     bytes: u64,
 }
 
@@ -39,32 +39,32 @@ priv struct Frame {
 priv struct Drain {
     links: view std.sync.Mutex<Set<std.sys.FileId>>,
     cleared: u64 = 0,
-    parent: Option<bprune.shared.EntryId> = .None,
+    parent: Option<bloodbank.shared.EntryId> = .None,
     last: u64 = std.perf.now_ns(),
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
-priv fn verify(st: std.sys.CStat, id: bprune.shared.EntryId, exact: bool) fails { Stop } {
+priv fn verify(st: std.sys.CStat, id: bloodbank.shared.EntryId, exact: bool) fails { Stop } {
     if (std.sys.stat_mode(st) & 0xf000) == 0xa000 { fail .Symlink }
-    if !bprune.shared.sys.resident(st, id.dev) || std.sys.stat_ino(st) != id.ino ||
-       std.sys.stat_meta(st).kind != .Dir || (exact && !bprune.shared.sys.matches_entry(st, id, true)) {
+    if !bloodbank.shared.sys.resident(st, id.dev) || std.sys.stat_ino(st) != id.ino ||
+       std.sys.stat_meta(st).kind != .Dir || (exact && !bloodbank.shared.sys.matches_entry(st, id, true)) {
         fail .Stale
     }
 }
 
 priv fn open_child(parent: std.os.DirFd, child: Child) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno, Stop } {
     verify(parent.fstatat_bytes(child.name, std.os.AT_SYMLINK_NOFOLLOW)?, child.entry, true)?
-    if bprune.shared.sys.mount_at(parent, child.name)? { fail .Protected }
+    if bloodbank.shared.sys.mount_at(parent, child.name)? { fail .Protected }
     let dir = parent.open_dir_at_nofollow_bytes(child.name)?
     errdefer std.os.DirFd.close_quiet(move dir)
     verify(dir.borrow().fstat()?, child.entry, true)?
-    if bprune.shared.sys.mount_root(dir)? { fail .Protected }
+    if bloodbank.shared.sys.mount_root(dir)? { fail .Protected }
     dir
 }
 
 priv fn remove_dir(parent: std.os.DirFd, child: Child) needs { std.os.Libc } fails { std.os.Errno, Stop } {
     // Our own unlinks have changed mtime. Recheck the directory identity.
-    if bprune.shared.sys.mount_at(parent, child.name)? { fail .Protected }
+    if bloodbank.shared.sys.mount_at(parent, child.name)? { fail .Protected }
     verify(parent.fstatat_bytes(child.name, std.os.AT_SYMLINK_NOFOLLOW)?, child.entry, false)?
     parent.unlink_at_bytes(child.name, std.os.AT_REMOVEDIR)?
 }
@@ -84,8 +84,8 @@ priv fn Drain.account(mut d: Drain, bytes: u64, progress: u64 -> ()) {
 priv fn Drain.unlink(d: Drain, dir: std.os.DirFd, name: str, st: std.sys.CStat) -> bool
                      needs { std.os.Libc } fails { std.os.Errno, Stop } {
     let current = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
-    if bprune.shared.sys.identity(current) != bprune.shared.sys.identity(st) ||
-       !bprune.shared.sys.resident(current, std.sys.stat_dev(st)) ||
+    if bloodbank.shared.sys.identity(current) != bloodbank.shared.sys.identity(st) ||
+       !bloodbank.shared.sys.resident(current, std.sys.stat_dev(st)) ||
        std.sys.stat_meta(current).kind != std.sys.stat_meta(st).kind { fail .Stale }
     let fid = std.sys.FileId { dev: std.sys.stat_dev(st), low: std.sys.stat_ino(st) }
     if std.sys.stat_meta(current).nlink == 1 {
@@ -101,23 +101,23 @@ priv fn Drain.unlink(d: Drain, dir: std.os.DirFd, name: str, st: std.sys.CStat) 
 priv fn Drain.enter(mut d: Drain, parent: std.os.DirFd, dir: std.os.DirFd, move child: Child, cancel: std.sync.Atomic<bool>,
                     progress: u64 -> ()) -> Frame needs { std.os.Libc } fails { std.os.Errno, Stop } {
     let frame = Frame { dir: move child }
-    let names = bprune.shared.sys.names(dir, mut d.scratch, cancel) catch {
+    let names = bloodbank.shared.sys.names(dir, mut d.scratch, cancel) catch {
         std.Malformed { .. } => fail .Protected,
         _ => ?,
     }
     for name in names {
-        if std.text.eq_ignore_ascii_case(name, ".git") || bprune.shared.sys.env_name(name) { fail .Protected }
+        if std.text.eq_ignore_ascii_case(name, ".git") || bloodbank.shared.sys.env_name(name) { fail .Protected }
     }
     // Verify the name is still bound to the opened directory after listing.
     verify(parent.fstatat_bytes(frame.dir.name, std.os.AT_SYMLINK_NOFOLLOW)?, frame.dir.entry, true)?
     for name in move names {
         if cancel.load(.Relaxed) { fail .Cancelled }
         let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
-        if !bprune.shared.sys.resident(st, frame.dir.entry.dev) || bprune.shared.sys.mount_at(dir, name)? { fail .Protected }
-        let id = bprune.shared.sys.identity(st)
+        if !bloodbank.shared.sys.resident(st, frame.dir.entry.dev) || bloodbank.shared.sys.mount_at(dir, name)? { fail .Protected }
+        let id = bloodbank.shared.sys.identity(st)
         if std.sys.stat_meta(st).kind == .Dir {
-            frame.children.push(.{ name: move name, entry: id, bytes: bprune.shared.sys.allocated(st) })
-        } else if d.unlink(dir, name, st)? { d.account(bprune.shared.sys.allocated(st), progress) }
+            frame.children.push(.{ name: move name, entry: id, bytes: bloodbank.shared.sys.allocated(st) })
+        } else if d.unlink(dir, name, st)? { d.account(bloodbank.shared.sys.allocated(st), progress) }
     }
     frame
 }
@@ -127,11 +127,11 @@ priv fn Drain.enter(mut d: Drain, parent: std.os.DirFd, dir: std.os.DirFd, move 
 priv fn Drain.run(mut d: Drain, cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, progress: u64 -> ())
                    needs { std.os.Libc } fails { std.os.Errno, Stop } {
     if cancel.load(.Relaxed) { fail .Cancelled }
-    let (parent, leaf) = bprune.shared.sys.open_parent_dir_nofollow(cmd.path)?
+    let (parent, leaf) = bloodbank.shared.sys.open_parent_dir_nofollow(cmd.path)?
     defer std.os.DirFd.close_quiet(move parent)
     let st = parent.fstatat_bytes(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
     verify(st, cmd.entry, true)?
-    let root = Child { name: move leaf, entry: cmd.entry, bytes: bprune.shared.sys.allocated(st) }
+    let root = Child { name: move leaf, entry: cmd.entry, bytes: bloodbank.shared.sys.allocated(st) }
     let dir = open_child(parent, root)?
     defer std.os.DirFd.close_quiet(move dir)
     let stack = Vec.new<Frame>()
@@ -151,7 +151,7 @@ priv fn Drain.run(mut d: Drain, cmd: DeleteCmd, cancel: std.sync.Atomic<bool>, p
             remove_dir(parent, frame.dir)?
             // Only this open descriptor can supply a replacement timestamp
             // for a worktree whose immediate child we just unlinked.
-            d.parent = .Some(bprune.shared.sys.identity(parent.borrow().fstat()?))
+            d.parent = .Some(bloodbank.shared.sys.identity(parent.borrow().fstat()?))
             d.account(frame.dir.bytes, progress)
             return
         }

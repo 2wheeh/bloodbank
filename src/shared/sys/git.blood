@@ -1,9 +1,9 @@
-namespace bprune.shared.sys
+namespace bloodbank.shared.sys
 
-pub struct Artifact { path: str, entry: bprune.shared.EntryId }
+pub struct Artifact { path: str, entry: bloodbank.shared.EntryId }
 
 pub struct Inspection {
-    status: bprune.shared.WorktreeStatus = .Orphan,
+    status: bloodbank.shared.WorktreeStatus = .Orphan,
     common: str = "",
     has_env: bool = false,
     submodule: bool = false,
@@ -13,12 +13,12 @@ pub struct Inspection {
 
 pub shareable service GitInspect {
     fn inspect(mut cache: GitCache, path: str, cwd: str, size: Measurement, cancel: std.sync.Atomic<bool>) -> Inspection
-    fn recheck(path: str, entry: bprune.shared.EntryId, cancel: std.sync.Atomic<bool>) -> Inspection
+    fn recheck(path: str, entry: bloodbank.shared.EntryId, cancel: std.sync.Atomic<bool>) -> Inspection
     fn untracked(mut cache: GitCache, project: str, name: str, require_repo: bool) -> bool fails { std.sys.IoError, Unsafe }
 }
 
 pub shareable service GitRemove {
-    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, expected_status: bprune.shared.WorktreeStatus,
+    fn remove(path: str, entry: bloodbank.shared.EntryId, force: bool, expected_status: bloodbank.shared.WorktreeStatus,
               cancel: std.sync.Atomic<bool>) -> bool
 }
 
@@ -98,7 +98,7 @@ priv fn hidden_edits(path: str) -> bool needs { std.sys.Process } fails { Unsafe
     false
 }
 
-priv fn ancestry(path: str) -> bprune.shared.WorktreeStatus needs { std.sys.Process } fails { Unsafe } {
+priv fn ancestry(path: str) -> bloodbank.shared.WorktreeStatus needs { std.sys.Process } fails { Unsafe } {
     let branch = query(path, ["branch", "--show-current"])?.trim()
     if branch.is_empty() { return .Unmerged }
     if branch is "main" | "master" { return .Clean }
@@ -226,7 +226,7 @@ priv fn contains_cwd(path: str, cwd: str, id: std.sys.FileId) -> bool needs { st
     }
 }
 
-priv fn anchored(dir: std.os.DirFd, name: str, rules: [bprune.shared.Rule]) -> bool needs { std.os.Libc } {
+priv fn anchored(dir: std.os.DirFd, name: str, rules: [bloodbank.shared.Rule]) -> bool needs { std.os.Libc } {
     for rule in rules {
         if rule.name != name { continue }
         for marker in rule.markers {
@@ -242,7 +242,7 @@ priv fn anchored(dir: std.os.DirFd, name: str, rules: [bprune.shared.Rule]) -> b
 priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path: str, paths: [str], cancel: std.sync.Atomic<bool>) -> bool
                 needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, std.Malformed, Unsafe } {
     let pending = Vec.new<str>()
-    let rules = bprune.shared.rules()
+    let rules = bloodbank.shared.rules()
     let queued = Set.new<str>()
     for ignored_path in paths {
         let rel = std.path.trim_dir_in(.Posix, ignored_path)
@@ -300,7 +300,7 @@ priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path:
     unknown
 }
 
-priv fn blocked(gitdir: str, common: str) -> Option<bprune.shared.WorktreeStatus>
+priv fn blocked(gitdir: str, common: str) -> Option<bloodbank.shared.WorktreeStatus>
                 needs { std.os.Libc } fails { std.os.Errno } {
     if present("$gitdir/locked")? { return .Some(.Locked) }
     for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "BISECT_START",
@@ -320,7 +320,7 @@ priv fn exclude_negation(common: str) -> bool needs { std.sys.Fs } fails { std.s
 }
 
 priv fn classify(mut result: Inspection, mut cache: GitCache, path: str, cwd: str, size: Measurement,
-                 cancel: std.sync.Atomic<bool>) -> bprune.shared.WorktreeStatus
+                 cancel: std.sync.Atomic<bool>) -> bloodbank.shared.WorktreeStatus
                  needs { std.os.Libc, std.sys.Fs, std.sys.Process }
                  fails { std.os.Errno, std.sys.IoError, std.Malformed, Unsafe } {
     let (parent, name) = open_parent_dir_nofollow(path)?
@@ -383,7 +383,7 @@ pub layer LiveGitInspect: GitInspect needs { std.os.Libc, walk.DarwinBulkSys, st
         inspect_tree(mut cache, path, cwd, size, cancel)
     }
 
-    fn recheck(path: str, entry: bprune.shared.EntryId, cancel: std.sync.Atomic<bool>) -> Inspection {
+    fn recheck(path: str, entry: bloodbank.shared.EntryId, cancel: std.sync.Atomic<bool>) -> Inspection {
         if !same_entry(path, entry, true) { return .{} }
         let (parent, name) = open_parent_dir_nofollow(path) catch { std.os.Errno { .. } => return .{} }
         defer std.os.DirFd.close_quiet(move parent)
@@ -411,7 +411,7 @@ pub layer LiveGitInspect: GitInspect needs { std.os.Libc, walk.DarwinBulkSys, st
 }
 
 pub layer LiveGitRemove: GitRemove needs { GitInspect, std.os.Libc, std.sys.Fs, std.sys.Process } {
-    fn remove(path: str, entry: bprune.shared.EntryId, force: bool, expected_status: bprune.shared.WorktreeStatus,
+    fn remove(path: str, entry: bloodbank.shared.EntryId, force: bool, expected_status: bloodbank.shared.WorktreeStatus,
               cancel: std.sync.Atomic<bool>) -> bool {
         if !same_entry(path, entry, true) { return false }
         let check = GitInspect.recheck(path, entry, cancel)

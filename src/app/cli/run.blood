@@ -1,4 +1,4 @@
-namespace bprune.app
+namespace bloodbank.app
 
 priv const VERSION: str = "0.1.0"
 
@@ -17,7 +17,7 @@ priv struct Problem { code: str, message: str }
 
 priv fn preview_command(o: Options, extra: str = "") -> str {
     // Keep suggested previews confined to the same roots and exclusions.
-    let command = "bprune --dry-run"
+    let command = "bloodbank --dry-run"
     for skip in o.ignore { command.push(" --ignore=${std.os.shell_quote(skip)}") }
     if o.no_worktrees { command.push(" --no-worktrees") }
     let scope = match o.scope { .All => "all", .Build => "build", .Worktrees => "worktrees" }
@@ -31,7 +31,7 @@ priv fn preview_command(o: Options, extra: str = "") -> str {
     command
 }
 
-priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
+priv fn preview(o: Options, report: bloodbank.shared.ScanReport) -> Data {
     let next = Vec.new<Next>()
     if o.older_hours == 0 {
         next.push(.{ command: preview_command(o, "--older 30d"), description: "Preview candidates inactive for 30 days" })
@@ -42,7 +42,7 @@ priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
         next.push(.{ command: preview_command(o, "--format jsonl"), description: "Inspect individual records as JSONL" })
     }
     let items = Vec.new<Item>()
-    let bytes = bprune.features.prune.reclaimable(report.items, false)
+    let bytes = bloodbank.features.prune.reclaimable(report.items, false)
     for c in report.items {
         let state = if c.kind is .Worktree { c.badge() } else { "ready" }
         let kind = if c.kind is .Worktree { "worktree" } else { c.name.clone() }
@@ -178,8 +178,8 @@ priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn prepare(o: Options, cwd: str, interactive: bool, min_build_bytes: u64 = 1_000_000)
-                -> bprune.features.scan.Plan needs { std.sys.Fs } fails { Error } {
-    let plan = bprune.features.scan.Plan {
+                -> bloodbank.features.scan.Plan needs { std.sys.Fs } fails { Error } {
+    let plan = bloodbank.features.scan.Plan {
         // Interactive filters can be changed after discovery.
         roots: [], cwd: cwd.clone(), builds: interactive || o.scope != .Worktrees,
         worktrees: interactive || o.scope != .Build,
@@ -222,11 +222,11 @@ priv fn prepare(o: Options, cwd: str, interactive: bool, min_build_bytes: u64 = 
 
 fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000) -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Random, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
 } {
     let o = parse(args) catch { Error.Invalid(message) => return problem(error_options(args), "invalid_args", message) }
     if o.help || o.llms { return write(if o.llms { MANIFEST } else { HELP }, 0) }
-    if o.version { return write("bprune $VERSION\n", 0) }
+    if o.version { return write("bloodbank $VERSION\n", 0) }
     let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     if o.demo {
         if !tty { return problem(o, "tty_required", "--demo requires an interactive terminal") }
@@ -235,11 +235,11 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000) -> u8 needs 
     let interactive = tty && !o.dry_run && !o.batch
     let plan = prepare(o, cwd, interactive, min_build_bytes) catch { Error.Invalid(message) => return problem(o, "invalid_root", message) }
     if !interactive {
-        let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
+        let report = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan) }
         if o.yes {
             if report.incomplete { return problem(o, "incomplete_scan", "Scan incomplete. Nothing was deleted.", 1) }
-            let result = provide { bprune.features.prune.LiveFsDrainer, bprune.shared.sys.LiveGitInspect, bprune.shared.sys.LiveGitRemove } {
-                bprune.features.prune.batch(report, plan.roots[0])
+            let result = provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
+                bloodbank.features.prune.batch(report, plan.roots[0])
             }
             let status = result.status()
             return write(render_prune(o, move result), status)
@@ -251,7 +251,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000) -> u8 needs 
 
 pub fn start() -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Random, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
+    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
 } {
     let args = std.os.args()
     let cwd = std.sys.Fs.resolve(".") catch {
@@ -268,11 +268,11 @@ priv struct PruneSummary {
 @derive(std.Json)
 priv struct Pruned {
     mode: str, disk_before: Disk, disk_after: Disk, elapsed_ms: u64, summary: PruneSummary,
-    cleared: Vec<bprune.features.prune.Cleared>, skipped: Vec<bprune.features.prune.Skipped>,
-    failed: Vec<bprune.features.prune.Failed>, next: Vec<Next>,
+    cleared: Vec<bloodbank.features.prune.Cleared>, skipped: Vec<bloodbank.features.prune.Skipped>,
+    failed: Vec<bloodbank.features.prune.Failed>, next: Vec<Next>,
 }
 
-priv fn disk(stats: bprune.shared.DiskStats) -> Disk {
+priv fn disk(stats: bloodbank.shared.DiskStats) -> Disk {
     .{ free_bytes: stats.free, total_bytes: stats.total }
 }
 
@@ -297,7 +297,7 @@ priv fn prune_toon(data: Pruned) -> str {
     out
 }
 
-priv fn render_prune(o: Options, move report: bprune.features.prune.PruneReport) -> str {
+priv fn render_prune(o: Options, move report: bloodbank.features.prune.PruneReport) -> str {
     let ok = report.status() == 0
     let next = Vec.new<Next>()
     if !ok || !report.skipped.is_empty() {

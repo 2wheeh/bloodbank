@@ -1,4 +1,4 @@
-namespace bprune.pages.live
+namespace bloodbank.pages.live
 
 // Each cell carries eight row-major dots and the brightest ink touching it.
 priv struct Trace {
@@ -78,7 +78,7 @@ priv fn Trace.lens(mut p: Trace, t: f64) {
     p.line(cx-5, 7, cx-3, 5, 8)
 }
 
-fn trace(s: bprune.features.prune.State, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
+fn trace(s: bloodbank.features.prune.State, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
     let colors = [0x314858u32, 0x455f70, 0x86394d, 0xcd405c, 0xff4564, 0xff8b96, 0x60debe, 0x84e0e4, 0xe6edf3]
     let p = Trace {}
     let t = if s.no_anim { 0.0 } else { s.scan_ms.to_f64()/1000.0 }
@@ -92,7 +92,7 @@ fn trace(s: bprune.features.prune.State, a: ui.tokens.Area, mut g: terminal.Grid
             let i = y*42 + x + offset
             if p.dots[i] == 0 { continue }
             let ink = p.inks[i]
-            let style = terminal.style_fg_bg(terminal.hex_color(colors[ink.to_u64()]), terminal.hex_color(bprune.shared.ui.BG_RGB))
+            let style = terminal.style_fg_bg(terminal.hex_color(colors[ink.to_u64()]), terminal.hex_color(bloodbank.shared.ui.BG_RGB))
             if mono && ink <= 2 { style.attr = terminal.ATTR_DIM }
             if mono && ink >= 5 { style.attr = terminal.ATTR_BOLD }
             if g.glyphs == .Ascii {
