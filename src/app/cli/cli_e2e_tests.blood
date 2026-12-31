@@ -41,7 +41,7 @@ test "root requires a terminal in non-TTY mode while scan previews formats, enve
         assert demo.contains("TTY_REQUIRED") && demo.contains("--demo requires an interactive terminal")
 
         // Built-in metadata and agent discovery.
-        assert invoke(root, ["--version"])? == "0.1.0\n"
+        assert invoke(root, ["--version"])? == "${bloodbank.VERSION}\n"
         let help = invoke(root, ["--help"])?
         assert help.contains("Usage: bloodbank [paths...] [options] | <command>")
         assert help.contains("scan") && help.contains("prune") && help.contains("skills") && help.contains("mcp")

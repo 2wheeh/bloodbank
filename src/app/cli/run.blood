@@ -1,7 +1,5 @@
 namespace bloodbank.app
 
-priv const VERSION: str = "0.1.0"
-
 priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
     let leaf = std.path.trim_dir_in(.Posix, path)
     while leaf.ends_with("/.") {
@@ -60,7 +58,7 @@ priv fn prepare(o: Options, cwd: str, interactive: bool, min_build_bytes: u64 = 
 
 priv fn build_cli() -> incur.Cli fails { std.NotFound } {
     let cli = incur.Cli.new("bloodbank", incur.Options {
-        version: .Some(VERSION),
+        version: .Some(bloodbank.VERSION),
         description: .Some("Inspect and prune linked Git worktrees and local build artifacts."),
         sync: .Some(incur.Sync {
             suggestions: [

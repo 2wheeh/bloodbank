@@ -42,6 +42,18 @@ jobs:
           blood --version
           blood pkg fetch
 
+      - name: Check version sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_ver="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' package.blood | head -n 1)"
+          src_ver="$(sed -n 's/^[[:space:]]*pub const VERSION: str = "\([^"]*\)".*/\1/p' src/version.blood | head -n 1)"
+          if [[ -z "$pkg_ver" || "$pkg_ver" != "$src_ver" ]]; then
+            printf 'Version mismatch: package.blood=%s src/version.blood=%s\n' "$pkg_ver" "$src_ver" >&2
+            exit 1
+          fi
+          bash -n .github/scripts/render-homebrew-formula.sh
+
       - name: Check, lint, and test
         shell: bash
         run: |
