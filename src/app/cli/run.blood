@@ -15,30 +15,31 @@ priv struct Data { mode: str, disk: Disk, summary: Summary, items: Vec<Item>, ne
 @derive(std.Json)
 priv struct Problem { code: str, message: str }
 
-priv fn preview_command(o: Options) -> str {
+priv fn preview_command(o: Options, extra: str = "") -> str {
     // Keep suggested previews confined to the same roots and exclusions.
     let command = "bprune --dry-run"
-    for root in o.roots { command.push(" --root=${std.os.shell_quote(root)}") }
     for skip in o.ignore { command.push(" --ignore=${std.os.shell_quote(skip)}") }
-    if o.no_default_worktrees { command.push(" --no-default-worktrees") }
-    if o.worktrees_dir is .Some(path) { command.push(" --worktrees-dir=${std.os.shell_quote(path)}") }
+    if o.no_worktrees { command.push(" --no-worktrees") }
     let scope = match o.scope { .All => "all", .Build => "build", .Worktrees => "worktrees" }
     command.push(" --scope $scope")
+    if o.older_hours > 0 { command.push(" --older ${o.older_hours}h") }
+    if !extra.is_empty() { command.push(" $extra") }
+    for root in o.roots {
+        if root.starts_with("-") { command.push(" --"); break }
+    }
+    for root in o.roots { command.push(" ${std.os.shell_quote(root)}") }
     command
 }
 
 priv fn preview(o: Options, report: bprune.shared.ScanReport) -> Data {
-    let command = preview_command(o)
     let next = Vec.new<Next>()
     if o.older_hours == 0 {
-        next.push(.{ command: "$command --older 30d", description: "Preview candidates inactive for 30 days" })
-    } else {
-        command.push(" --older ${o.older_hours}h")
+        next.push(.{ command: preview_command(o, "--older 30d"), description: "Preview candidates inactive for 30 days" })
     }
     if o.format != .Json {
-        next.push(.{ command: "$command --json", description: "Inspect candidates as JSON" })
+        next.push(.{ command: preview_command(o, "--json"), description: "Inspect candidates as JSON" })
     } else {
-        next.push(.{ command: "$command --format jsonl", description: "Inspect individual records as JSONL" })
+        next.push(.{ command: preview_command(o, "--format jsonl"), description: "Inspect individual records as JSONL" })
     }
     let items = Vec.new<Item>()
     let bytes = bprune.features.prune.reclaimable(report.items, false)
@@ -149,6 +150,7 @@ priv fn error_options(args: [str]) -> Options {
     let o = Options {}
     for i in 0..args.len {
         let flag = args[i]
+        if flag == "--" { break }
         if flag == "--full-output" { o.full_output = true }
         if flag == "--json" || flag == "--format=json" { o.format = .Json }
         if flag == "--format=jsonl" { o.format = .Jsonl }
@@ -160,15 +162,6 @@ priv fn error_options(args: [str]) -> Options {
         }
     }
     o
-}
-
-priv fn worktrees_dir(o: Options) -> Option<str> needs { std.sys.Env } {
-    if o.worktrees_dir.is_some() { return o.worktrees_dir.clone() }
-    if o.no_default_worktrees { return .None }
-    if std.sys.Env.var("BPRUNE_WORKTREES_DIR") is .Some(path) && !path.is_empty() { return .Some(path) }
-    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
-    if home.is_empty() { return .None }
-    .Some(std.path.join(home, ".t3/worktrees"))
 }
 
 priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -184,25 +177,22 @@ priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(move resolved)
 }
 
-priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan.Plan needs { std.sys.Fs, std.sys.Env } fails { Error } {
+priv fn prepare(o: Options, cwd: str, interactive: bool, min_build_bytes: u64 = 1_000_000)
+                -> bprune.features.scan.Plan needs { std.sys.Fs } fails { Error } {
     let plan = bprune.features.scan.Plan {
         // Interactive filters can be changed after discovery.
         roots: [], cwd: cwd.clone(), builds: interactive || o.scope != .Worktrees,
         worktrees: interactive || o.scope != .Build,
+        follow_worktrees: !o.no_worktrees && (interactive || o.scope != .Build),
+        min_build_bytes,
         older_hours: if interactive { 0 } else { o.older_hours },
     }
     let roots: Vec<str> = if o.roots.is_empty() { [cwd.clone()] } else { o.roots.clone() }
-    if o.worktrees_dir is .Some(extra) { roots.push(extra.clone()) }
     for input in roots {
         let .Some(path) = directory(std.path.join(cwd, input)) else {
             fail .Invalid("root '$input' must be an accessible, non-symlink directory")
         }
         if !plan.roots.contains(path) { plan.roots.push(move path) }
-    }
-    if o.worktrees_dir.is_none() && worktrees_dir(o) is .Some(extra) {
-        if directory(std.path.join(cwd, extra)) is .Some(path) && !plan.roots.contains(path) {
-            plan.roots.push(move path)
-        }
     }
     for skip in o.ignore {
         let absolute = std.path.is_abs(skip)
@@ -230,7 +220,7 @@ priv fn prepare(o: Options, cwd: str, interactive: bool) -> bprune.features.scan
     plan
 }
 
-fn execute(args: [str], cwd: str) -> u8 needs {
+fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000) -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Random, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } {
@@ -243,7 +233,7 @@ fn execute(args: [str], cwd: str) -> u8 needs {
         return run(o, .None)
     }
     let interactive = tty && !o.dry_run && !o.batch
-    let plan = prepare(o, cwd, interactive) catch { Error.Invalid(message) => return problem(o, "invalid_root", message) }
+    let plan = prepare(o, cwd, interactive, min_build_bytes) catch { Error.Invalid(message) => return problem(o, "invalid_root", message) }
     if !interactive {
         let report = provide { bprune.shared.sys.LiveGitInspect } { bprune.features.scan.scan(plan) }
         if o.yes {
@@ -311,9 +301,7 @@ priv fn render_prune(o: Options, move report: bprune.features.prune.PruneReport)
     let ok = report.status() == 0
     let next = Vec.new<Next>()
     if !ok || !report.skipped.is_empty() {
-        let command = preview_command(o)
-        if o.older_hours > 0 { command.push(" --older ${o.older_hours}h") }
-        next.push(.{ command: move command, description: "Inspect remaining outputs" })
+        next.push(.{ command: preview_command(o), description: "Inspect remaining outputs" })
     }
     let bytes = 0u64
     for item in report.cleared { bytes = bytes.saturating_add(item.cleared_bytes) }

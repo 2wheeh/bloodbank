@@ -74,8 +74,14 @@ fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { st
         if !bprune.shared.sys.same_entry(jobs[i].path, jobs[i].entry, true) { s.incomplete = true; continue }
         let item = candidate.clone()
         item.bytes = m.total(s.counted)
+        if item.bytes < plan.min_build_bytes { continue }
         let _ = plan.found.fetch_add(1, .Relaxed)
         let _ = plan.found_bytes.fetch_add(item.bytes, .Relaxed)
+        if s.collect_repos && jobs[i].base_depth == 0 {
+            // Keep the hardlink credit already published for a standalone
+            // build in case a later registration supplies its parent.
+            s.standalone.push((s.items.len(), item.bytes.saturating_sub(m.bytes)))
+        }
         for link in m.links.keys_view() { let _ = s.counted.insert(link) }
         s.items.push(move item)
     }

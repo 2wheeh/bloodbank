@@ -15,7 +15,7 @@ test "polyglot manifests, Gradle modules and overlapping roots yield each anchor
             std.sys.write_text("$root/$name", "")?
         }
         let _ = bprune.shared.sys.fixture_git(root, ["init", "-q"])?
-        let result = scan(.{ roots: [root.clone(), "$root/app"], cwd: root.clone(), ignore: ["$root/skip"] })
+        let result = scan(.{ roots: [root.clone(), "$root/app"], min_build_bytes: 0, cwd: root.clone(), ignore: ["$root/skip"] })
         let paths = Set.new<str>()
         for c in result.items {
             assert c.entry.is_some()
@@ -42,7 +42,7 @@ test "allocation counts a hardlink once and guards exclude symlinks, cwd and tra
         std.os.symlink("$root/build", "$root/target/link")?
         let _ = bprune.shared.sys.fixture_git(root, ["init", "-q"])?
         let _ = bprune.shared.sys.fixture_git(root, ["add", "-f", "build/source"])?
-        let result = scan(.{ roots: [root.clone()], cwd: "$root/./.next/cache" })
+        let result = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: "$root/./.next/cache" })
         assert result.items.len() == 1
         let c = result.items[0]
         let st = std.os.lstat("$root/target")?
@@ -68,7 +68,7 @@ test "source age excludes recent outputs and gitignored files but includes neste
         for name in ["Cargo.toml", ".gitignore", "src/lib.rs"] {
             std.os.utimens("$root/$name", .{ access: old, modified: old }, 0)?
         }
-        let plan = Plan { roots: [root.clone()], cwd: root.clone(), older_hours: 720 }
+        let plan = Plan { roots: [root.clone()], min_build_bytes: 0, cwd: root.clone(), older_hours: 720 }
         let report = scan(plan)
         assert report.items.len() == 1 && report.items[0].age_hours >= 720
         std.sys.write_text("$root/src/lib.rs", "changed")?
@@ -96,7 +96,7 @@ test "a checkout subdirectory protects nested repositories, tracked files and ex
         let _ = bprune.shared.sys.fixture_git(repo, ["add", "-f", "project/.gradle/owned"])?
         std.os.link("$root/target/file", "$root/.next/link")?
         std.os.link("$root/target/file", "$root/build/link")?
-        let result = scan(.{ roots: [root.clone()], cwd: repo.clone(), ignore: ["$root/.turbo/keep"] })
+        let result = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: repo.clone(), ignore: ["$root/.turbo/keep"] })
         assert !result.incomplete && result.items.len() == 2
         let bytes = 0u64
         for item in result.items {
@@ -106,7 +106,7 @@ test "a checkout subdirectory protects nested repositories, tracked files and ex
         let blocks = 0i64
         for name in ["target", ".next", "target/file"] { blocks += std.sys.stat_blocks(std.os.lstat("$root/$name")?) }
         assert bytes == blocks.to_u64() * 512
-        let ignored = scan(.{ roots: [root.clone()], cwd: repo.clone(), ignore: ["$root/./target/file", "$root/.turbo/keep"] })
+        let ignored = scan(.{ roots: [root.clone()], min_build_bytes: 0, cwd: repo.clone(), ignore: ["$root/./target/file", "$root/.turbo/keep"] })
         assert ignored.items.len() == 1 && ignored.items[0].name == ".next"
         let missing = scan(.{ roots: ["$root/missing"], cwd: repo.clone() })
         assert missing.incomplete && missing.items.is_empty()

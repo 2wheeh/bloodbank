@@ -1,5 +1,14 @@
 namespace bprune.shared.sys
 
+// An explicit root can be anywhere inside a checkout.
+pub fn discover_common(path: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let discovered: Option<git.Repo> = try git.discover(path)
+    let .Some(repo) = move discovered else { return .None }
+    let marker = std.os.lstat("${repo.root}/.git") catch { std.os.Errno { .. } => return .None }
+    if std.sys.stat_meta(marker).kind == .Symlink { return .None }
+    .Some(move repo.common_dir)
+}
+
 // A scan owns its cache. Every destructive recheck starts with a fresh one.
 // Keep the index projection used by both output checks and classification.
 pub struct GitCache {

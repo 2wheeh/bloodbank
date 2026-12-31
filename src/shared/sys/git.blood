@@ -147,6 +147,49 @@ priv fn pointer(path: str, base: str, prefix: str) -> str needs { std.os.Libc, s
     move resolved
 }
 
+// Only a checkout with a matching registration can introduce another
+// repository during the explicit walk. Broken pointers remain orphan rows.
+pub fn linked_common(path: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let target: Option<str> = try pointer("$path/.git", path, "gitdir: ")
+    let .Some(gitdir) = move target else { return .None }
+    let base: Option<str> = try pointer("$gitdir/commondir", gitdir, "")
+    let .Some(common) = move base else { return .None }
+    if (std.path.parent(gitdir) ?? "") != "$common/worktrees" { return .None }
+    let back: Option<str> = try pointer("$gitdir/gitdir", gitdir, "")
+    if back != .Some("$path/.git") { return .None }
+    .Some(move common)
+}
+
+pub fn linked_worktrees(common: str, cancel: std.sync.Atomic<bool>) -> Vec<str>
+                        needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.Malformed, std.sys.IoError, Unsafe } {
+    let registry = "$common/worktrees"
+    let dir = std.os.DirFd.open_dir_nofollow(registry) catch {
+        std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => return [],
+        _ => ?,
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    if std.sys.stat_meta(dir.borrow().fstat()?).kind != .Dir { fail Unsafe {} }
+    let scratch = std.bytes.Bytes.new()
+    let paths = Vec.new<str>()
+    for name in names(dir, mut scratch, cancel)? {
+        if cancel.load(.Relaxed) { break }
+        let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if std.sys.stat_meta(st).kind != .Dir { continue }
+        let base = "$registry/$name"
+        let dotgit = pointer("$base/gitdir", base, "") catch {
+            std.os.Errno { code } if code == std.os.ENOENT => continue,
+            // resolve() can detect a replaced parent before the checkout probe.
+            std.sys.IoError { kind: .NotDir, .. } => continue,
+            _ => ?,
+        }
+        if (std.path.file_name(dotgit) ?? "") != ".git" { fail Unsafe {} }
+        let path = std.path.parent(dotgit) catch { NotFound {} => fail Unsafe {} }
+        if std.path.is_root(path) { fail Unsafe {} }
+        paths.push(move path)
+    }
+    move paths
+}
+
 priv fn present(path: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
     let _ = std.os.lstat(path) catch {
         std.os.Errno { code } if code == std.os.ENOENT => return false,

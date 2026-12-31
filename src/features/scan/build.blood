@@ -6,6 +6,8 @@ pub struct Plan {
     ignore: Vec<str> = [],
     builds: bool = true,
     worktrees: bool = true,
+    follow_worktrees: bool = true,
+    min_build_bytes: u64 = 1_000_000,
     found: std.sync.Atomic<u64> = std.sync.Atomic.new(0),
     found_bytes: std.sync.Atomic<u64> = std.sync.Atomic.new(0),
     cancelled: std.sync.Atomic<bool> = std.sync.Atomic.new(false),
@@ -37,6 +39,11 @@ struct Scanner {
     rules: Vec<bprune.shared.Rule>,
     now: i64,
     seen: Set<std.sys.FileId> = Set.new(),
+    collect_repos: bool = true,
+    commons: Vec<(str, u64)> = [],
+    seen_commons: Set<std.sys.FileId> = Set.new(),
+    root_ancestors: Set<std.sys.FileId> = Set.new(),
+    standalone: Vec<(u64, u64)> = [],
     counted: Set<std.sys.FileId> = Set.new(),
     protected: Set<std.sys.FileId> = Set.new(),
     excluded_parents: Set<std.sys.FileId> = Set.new(),
@@ -50,6 +57,12 @@ struct Scanner {
     tree_incomplete: bool = false,
     tree: bprune.shared.sys.Measurement = .{},
     scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn Scanner.note_common(mut s: Scanner, common: str, dev: u64) needs { std.os.Libc } {
+    let st = std.os.lstat(common) catch { std.os.Errno { .. } => { s.incomplete = true; return } }
+    if std.sys.stat_meta(st).kind != .Dir || !bprune.shared.sys.resident(st, dev) { return }
+    if s.seen_commons.insert(bprune.shared.sys.file_id(st)) { s.commons.push((common.clone(), dev)) }
 }
 
 // Canonical spelling alone is insufficient on case-insensitive volumes.
@@ -73,19 +86,24 @@ priv fn Scanner.protect(mut s: Scanner, path: str, ignore: bool) -> bool needs {
     }
 }
 
-// Roots are shortest first. A nested root on the same filesystem must
-// inherit the enclosing walk's ignore stack, even when pruned by that walk.
-priv fn covered(root: str, dev: u64, walked: Set<std.sys.FileId>, ignored: Set<std.sys.FileId>)
-                -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn ancestor_ids(root: str) -> Vec<std.sys.FileId> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ids = Vec.new<std.sys.FileId>()
     let dir = root.clone()
     loop {
-        let st = std.sys.Fs.lstat(dir)?
-        if st.file_id() is .Some(id) {
-            if ignored.contains(id) || (id.dev == dev && walked.contains(id)) { return true }
-        }
-        if std.path.is_root(dir) { return false }
-        dir = std.path.parent(dir) catch { NotFound {} => return false }
+        if std.sys.Fs.lstat(dir)?.file_id() is .Some(id) { ids.push(id) }
+        if std.path.is_root(dir) { break }
+        dir = std.path.parent(dir) catch { NotFound {} => break }
     }
+    move ids
+}
+
+// Roots are shortest first. A nested root on the same filesystem must
+// inherit the enclosing walk's ignore stack, even when pruned by that walk.
+priv fn covered(ancestors: [std.sys.FileId], dev: u64, walked: Set<std.sys.FileId>, ignored: Set<std.sys.FileId>) -> bool {
+    for id in ancestors {
+        if ignored.contains(id) || (id.dev == dev && walked.contains(id)) { return true }
+    }
+    false
 }
 
 // Search at most two levels below a Git-ignored container. At the
@@ -154,6 +172,10 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
            (!plan.ignore.is_empty() && excluded(std.path.join(path, entry), plan.ignore)) {
             if s.in_tree { s.tree.protected = true }
             continue
+        }
+        if s.collect_repos && entry == ".git" {
+            if child.kind == .Dir { s.note_common(std.path.join(path, entry), dev) }
+            else if linked && bprune.shared.sys.linked_common(path) is .Some(common) { s.note_common(common, dev) }
         }
         if s.in_tree {
             if marker && !(checkout && entry == ".git") { s.tree.nested = true }
@@ -234,6 +256,58 @@ priv fn Scanner.visit(mut s: Scanner, plan: Plan, mut dir: std.os.DirFd, path: s
     .Some(newest)
 }
 
+// A deleted checkout can leave its registration behind. Only missing
+// components during lookup are stale. Later changes fail the scan.
+priv fn registered_stat(path: str) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    let (parent, leaf) = bprune.shared.sys.open_parent_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move parent)
+    parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?
+}
+
+priv fn Scanner.external(mut s: Scanner, plan: Plan, common: str, path: str, dev: u64)
+                         needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect }
+                         fails { std.os.Errno, std.sys.IoError } {
+    if excluded(path, plan.ignore) { return }
+    let st = registered_stat(path) catch {
+        std.os.Errno { code } if code == std.os.ENOENT || code == std.os.ENOTDIR => return,
+        _ => ?,
+    }
+    if std.sys.stat_meta(st).kind != .Dir || !bprune.shared.sys.resident(st, dev) { return }
+    let id = bprune.shared.sys.file_id(st)
+    if s.seen.contains(id) || s.excluded_parents.contains(id) { return }
+    if covered(ancestor_ids(path)?, dev, Set.new(), s.ignored) { return }
+    let fd = std.os.DirFd.open_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move fd)
+    if bprune.shared.sys.file_id(fd.borrow().fstat()?) != id { s.incomplete = true; return }
+    if bprune.shared.sys.mount_root(fd)? { return }
+    // A stale path may now hold an unrelated project. Only traverse a
+    // checkout that points back to the repository that registered it.
+    let .Some(owner) = bprune.shared.sys.linked_common(path) else { return }
+    if owner != common && bprune.shared.sys.file_id(std.os.lstat(owner)?) != bprune.shared.sys.file_id(std.os.lstat(common)?) { return }
+    if s.visit(plan, mut fd, path, "", dev, true).is_none() { s.incomplete = true }
+}
+
+priv fn Scanner.follow(mut s: Scanner, plan: Plan)
+                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect } {
+    // External visits cannot add repositories to the explicit roots' list.
+    s.flush(plan)
+    s.collect_repos = false
+    let commons = std.mem.replace(mut s.commons, Vec.new<(str, u64)>())
+    for (common, dev) in commons {
+        if plan.cancelled.load(.Relaxed) { return }
+        let paths = bprune.shared.sys.linked_worktrees(common, plan.cancelled) catch {
+            std.os.Errno { .. } | std.Malformed { .. } | std.sys.IoError { .. } | bprune.shared.sys.Unsafe {} => {
+                s.incomplete = true
+                continue
+            },
+        }
+        for path in paths {
+            if plan.cancelled.load(.Relaxed) { return }
+            s.external(plan, common, path, dev) catch { std.os.Errno { .. } | std.sys.IoError { .. } => s.incomplete = true }
+        }
+    }
+}
+
 pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -> bprune.shared.ScanReport needs {
     std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } {
@@ -242,7 +316,7 @@ pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -
     let disk = initial_disk ?? bprune.shared.sys.DiskSpace.stats(plan.roots.get_cloned(0) ?? plan.cwd.clone())
     let s = Scanner {
         rules: bprune.shared.rules(), now: std.sys.Clock.wall().ns / 1_000_000_000,
-        gitignore: walk.Ignore.empty(),
+        gitignore: walk.Ignore.empty(), collect_repos: plan.follow_worktrees,
     }
     if plan.builds || plan.worktrees {
         if !s.protect(plan.cwd, false) { return .{ disk, incomplete: true } }
@@ -260,16 +334,21 @@ pub fn scan(plan: Plan, initial_disk: Option<bprune.shared.DiskStats> = .None) -
             let st = std.os.lstat(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             let dev = std.sys.stat_dev(st)
             if !bprune.shared.sys.resident(st, dev) { continue }
-            let skip = covered(root, dev, walked, s.ignored) catch {
+            let ancestors = ancestor_ids(root) catch {
                 std.sys.IoError { .. } => { s.incomplete = true; continue },
             }
-            if skip { continue }
+            if covered(ancestors, dev, walked, s.ignored) { continue }
+            if plan.follow_worktrees {
+                for id in ancestors { let _ = s.root_ancestors.insert(id) }
+                if bprune.shared.sys.discover_common(root) is .Some(common) { s.note_common(common, dev) }
+            }
             let _ = walked.insert(bprune.shared.sys.file_id(st))
             let fd = std.os.DirFd.open_dir_nofollow(root) catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             defer std.os.DirFd.close_quiet(move fd)
             let opened = fd.borrow().fstat() catch { std.os.Errno { .. } => { s.incomplete = true; continue } }
             if bprune.shared.sys.file_id(opened) != bprune.shared.sys.file_id(st) || s.visit(plan, mut fd, root, "", dev, in_repo(root)).is_none() { s.incomplete = true }
         }
+        if plan.follow_worktrees { s.follow(plan) }
     }
     s.flush(plan)
     bprune.shared.ScanReport { disk, items: s.ordered(), incomplete: s.incomplete || plan.cancelled.load(.Relaxed) }

@@ -1,15 +1,14 @@
 namespace bprune.app
 
-pub const HELP: str = r#"Usage: bprune [options]
+pub const HELP: str = r#"Usage: bprune [options] [PATH...]
 
 Inspect and prune linked Git worktrees and local build artifacts.
-  --root PATH (repeatable)      Scan a project tree (default current directory)
+  PATH...                       Scan these directories (default current directory)
+  --                            Treat all remaining arguments as paths
   --ignore PATH (repeatable)    Exclude a path, relative to each root or absolute
-  -x, --one-file-system         Stay on each root's device (always enabled)
   --scope all|worktrees|build   Filter inventory or select the initial tab
   --older DURATION              Minimum source age (12h, 14d, 2w, 3M, 1y)
-  --worktrees-dir PATH          Scan PATH instead of the default worktree directory
-  --no-default-worktrees        Skip BPRUNE_WORKTREES_DIR or ~/.t3/worktrees
+  --no-worktrees                Skip discovery outside the supplied paths
   --dry-run                     Print a preview with suggested next commands
   --yes                         Delete eligible builds and merged worktrees only
   --format toon|json|jsonl      Select batch output (default toon)
@@ -22,7 +21,11 @@ Inspect and prune linked Git worktrees and local build artifacts.
   -V, --version                 Print the bprune version
   -h, --help                    Show help
 
-Explicit roots and worktree directories must not be symbolic links.
+Each scan stays on its root's filesystem. Roots and worktrees cannot be symlinks.
+For each enclosing or discovered repo, bprune reads <common_dir>/worktrees
+to find linked checkouts. Batch --scope build stays within the supplied paths.
+To check a standalone folder for orphan worktrees, run ./bprune ~/.t3/worktrees
+Standalone builds under 1 MB are omitted. Worktree sizes include all builds.
 Build groups cover Node (node_modules), Cargo (target), Next.js (.next),
 Turbo (.turbo), Swift (.build) and Gradle (build and .gradle).
 In a live terminal, Space deletes a build or clean merged worktree.
@@ -34,16 +37,19 @@ Use --flag=value or --flag value.
 
 pub const MANIFEST: str = r#"# bprune
 
+Usage: bprune [options] [PATH...]
+
 ## Preview
-- `bprune --dry-run --root PATH --no-default-worktrees` lists linked Git worktrees and build artifacts. Repeat `--root` for multiple trees. The default root is the current directory. Explicit roots and worktree directories must not be symbolic links.
-- Repeat `--ignore PATH` for absolute or root-relative exclusions. Each root stays on one device (`-x`, `--one-file-system`).
-- `--scope all|build|worktrees` filters results. Both scans include the configured worktree directory (default `~/.t3/worktrees`) if present. `--worktrees-dir PATH` takes precedence over `BPRUNE_WORKTREES_DIR`. `--no-default-worktrees` disables the default location.
+- `bprune --dry-run [PATH...]` lists linked Git worktrees and build artifacts. Paths default to the current directory. Use `--` before paths beginning with a dash.
+- Each root stays on its own filesystem. Roots and worktrees cannot be symlinks. Repeat `--ignore PATH` for absolute or root-relative exclusions.
+- For each enclosing or discovered repo, bprune reads `<common_dir>/worktrees/*/gitdir` to find linked checkouts on the same filesystem. `--no-worktrees` disables this lookup. Worktrees inside the supplied paths are still scanned. Use `./bprune ~/.t3/worktrees` to check a standalone folder for orphans.
+- `--scope all|build|worktrees` filters batch results or selects the initial live tab. Batch build scope skips worktree discovery. Standalone builds under 1 MB are omitted. Worktrees of every size include their child builds, even those below 1 MB.
 - `--older N[h|d|w|M|y]` filters by last non-ignored source change. Use a positive integer. Months count as 30 days and years as 365.
-- Six build groups cover seven manifest-anchored directories. Node uses node_modules, Next.js uses .next, Turbo uses .turbo, Cargo uses target, Swift uses .build and Gradle uses build and .gradle. Worktree sizes include child builds. Reclaimable bytes count each eligible allocation once.
+- Six build groups cover seven manifest-anchored directories. Node uses node_modules, Next.js uses .next, Turbo uses .turbo, Cargo uses target, Swift uses .build and Gradle uses build and .gradle. Reclaimable bytes count each eligible allocation once.
 - With stdin and stdout connected to a TTY, the default opens a live inventory. Space deletes a Tier 1 item. On a caution row, Space followed by y or Enter forces removal, including local edits and ignored files. Esc cancels the prompt. Use q or Ctrl+C to cancel remaining work. Otherwise bprune prints a dry run and exits. `--demo` needs a TTY and only simulates cleanup. `--no-anim` disables motion and `--ascii` selects ASCII.
 
 ## Prune
-- `bprune --yes --root PATH --no-default-worktrees` deletes only eligible Tier 1 builds and clean merged linked worktrees. Git must confirm that HEAD is an ancestor of the default branch. The CLI never forces removal. The same root, worktree directory, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
+- `bprune --yes [PATH...]` deletes only eligible Tier 1 builds and clean merged linked worktrees. Git must confirm that HEAD is an ancestor of the default branch. The CLI never forces removal. The same path, discovery, ignore, scope and age filters apply. Use `--dry-run` first to preview. These two flags conflict.
 - Main repositories and tracked build outputs are protected. A build can be pruned separately when its parent worktree is skipped. Use `--scope worktrees` to operate on whole checkouts only.
 - Caution skips use dirty, unmerged (including detached HEAD), ignored (including .env) or clean (default branch). Hard blocks use cwd, locked, rebasing (Git operation in progress), nested or orphan. A stale result means the worktree changed or Git refused removal.
 - An incomplete scan stops the batch before deletion. Symlinks are never followed during deletion. An item that changes identity or cannot be removed fails independently.
@@ -71,8 +77,7 @@ pub struct Options {
     full_output: bool = false,
     llms: bool = false,
     roots: Vec<str> = [],
-    worktrees_dir: Option<str> = .None,
-    no_default_worktrees: bool = false,
+    no_worktrees: bool = false,
     scope: bprune.shared.Scope = .All,
     older_hours: u64 = 0,
     ignore: Vec<str> = [],
@@ -97,27 +102,33 @@ pub fn duration_hours(value: str) -> u64 fails { Error } {
 
 pub fn parse(args: [str]) -> Options fails { Error } {
     let o = Options {}
+    let paths_only = false
     let i = 0u64
     while i < args.len {
         let arg = args[i]
         i += 1
+        if !paths_only && arg == "--" { paths_only = true; continue }
+        if paths_only || !arg.starts_with("-") {
+            if arg.is_empty() { fail .Invalid("expected a non-empty path") }
+            o.roots.push(arg.clone())
+            continue
+        }
         let eq = arg.find("=") ?? arg.len()
         let flag = arg[0..eq]
         let inline_value = eq < arg.len()
-        let takes_value = flag is "--root" | "--ignore" | "--worktrees-dir" | "--scope" | "--older" | "--format"
+        let takes_value = flag is "--ignore" | "--scope" | "--older" | "--format"
         if inline_value && !takes_value { fail .Invalid("'$flag' does not accept a value") }
         if flag is "--format" | "--json" | "--yes" | "--full-output" { o.batch = true }
         match flag {
             "--help" | "-h" => o.help = true,
             "--version" | "-V" => o.version = true,
-            "-x" | "--one-file-system" => (),
             "--demo" => o.demo = true,
             "--dry-run" => o.dry_run = true,
             "--yes" => o.yes = true,
             "--json" => o.format = .Json,
             "--full-output" => o.full_output = true,
             "--llms" => o.llms = true,
-            "--no-default-worktrees" => o.no_default_worktrees = true,
+            "--no-worktrees" => o.no_worktrees = true,
             "--no-anim" => o.no_anim = true,
             "--ascii" => o.ascii = true,
             _ if takes_value => {
@@ -130,9 +141,7 @@ pub fn parse(args: [str]) -> Options fails { Error } {
                 }
                 if value.is_empty() { fail .Invalid("$flag requires a value") }
                 match flag {
-                    "--root" => o.roots.push(move value),
                     "--ignore" => o.ignore.push(move value),
-                    "--worktrees-dir" => o.worktrees_dir = .Some(move value),
                     "--older" => o.older_hours = duration_hours(value)?,
                     "--format" => o.format = match value {
                         "toon" => .Toon,

@@ -12,7 +12,7 @@ fn Scanner.worktree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat
 // Source entries were accumulated during discovery. Fold the disjoint
 // pruned subtrees into that snapshot before publishing any child links.
 fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CStat, age: u64)
-                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, bprune.shared.sys.GitInspect } {
+                       needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks, std.sys.Fs, bprune.shared.sys.GitInspect } {
     let results = s.sizes(plan)
     let size = std.mem.replace(mut s.tree, bprune.shared.sys.Measurement {})
     s.in_tree = false
@@ -41,6 +41,21 @@ fn Scanner.finish_tree(mut s: Scanner, plan: Plan, path: str, opened: std.sys.CS
     let root = path[0..path.len()-name.len()].clone()
     let parent = s.items.len()
     let children = 0u64
+    // An explicit checkout subdirectory may have published builds before
+    // reverse discovery reached their owner. Link them by directory identity,
+    // including case aliases, and restore links deducted by size.total.
+    let id = bprune.shared.sys.file_id(opened)
+    if !s.collect_repos && s.root_ancestors.contains(id) {
+        for (index, credit) in s.standalone {
+            let ancestors = ancestor_ids(s.items[index].root) catch {
+                std.sys.IoError { .. } => { s.incomplete = true; continue },
+            }
+            if !ancestors.contains(id) { continue }
+            s.items[index].parent = .Some(parent)
+            children = children.saturating_add(s.items[index].bytes)
+            bytes = bytes.saturating_add(credit)
+        }
+    }
     for i in first..parent {
         s.items[i].parent = .Some(parent)
         children = children.saturating_add(s.items[i].bytes)

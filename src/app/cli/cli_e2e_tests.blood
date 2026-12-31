@@ -1,15 +1,14 @@
 namespace bprune.app
 
 // Keep the command boundary in app. Feature tests never need to import the CLI.
-priv fn invoke(root: str, flags: [str], status: u8 = 0) -> str needs {
+priv fn invoke(cwd: str, args: [str], status: u8 = 0, production: bool = false) -> str needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
 } fails { std.Malformed } {
     provide { std.sys.Stdio.Capture, std.sys.Random.Fixed } {
-        let args: Vec<str> = ["--root", root.clone(), "--no-default-worktrees"]
-        for flag in flags { args.push(flag.clone()) }
         std.sys.Stdio.Capture.set_tty(false)
-        assert execute(args, root) == status
+        let code = if production { execute(args, cwd) } else { execute(args, cwd, 0) }
+        assert code == status
         std.sys.Stdio.Capture.stdout_text()?
     }
 }
@@ -28,23 +27,12 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
         std.sys.write_text("$sub/Cargo.toml", "")?
         let empty = "$root/empty"
         std.sys.Fs.make_dir_all(empty)?
-        std.sys.Env.Test.set("HOME", root)
-        std.sys.Env.Test.set("BPRUNE_WORKTREES_DIR", sub)
-        assert worktrees_dir(Options {}) == .Some(sub.clone())
-        assert invoke(empty, ["--worktrees-dir", sub.clone(), "--ignore", "Cargo.toml/subdir"])?.contains("items[1]")
+        assert invoke(empty, [sub.clone(), "--ignore", "Cargo.toml/subdir"])?.contains("items[1]")
         assert invoke(empty, [])?.contains("items[0]")
-        let options = parse(["--root", sub.clone(), "--worktrees-dir", empty.clone(), "--no-default-worktrees"])?
-        let plan = prepare(options, root, true)?
-        assert plan.roots[0] == sub && plan.roots[1] == empty
-        assert worktrees_dir(.{ worktrees_dir: .Some(empty.clone()) }) == .Some(empty.clone())
         std.os.symlink("$root/missing", "$root/dangling")?
-        std.sys.Env.Test.set("BPRUNE_WORKTREES_DIR", "$root/dangling")
-        assert directory("$root/dangling").is_none()
-        assert invoke(empty, ["--worktrees-dir", "$root/dangling"], 2)?.contains("invalid_root")
+        assert invoke(empty, ["$root/dangling"], 2)?.contains("invalid_root")
         std.os.symlink(sub, "$root/alias")?
-        for flag in ["--root", "--worktrees-dir"] {
-            assert invoke(empty, ["--yes", flag.clone(), "$root/alias/."], 2)?.contains("invalid_root")
-        }
+        assert invoke(empty, ["--yes", "$root/alias/."], 2)?.contains("invalid_root")
         assert std.sys.Fs.exists("$sub/target")?
         assert cell("a\x08\x0c\\b") == "\"a\\u0008\\u000c\\\\b\""
         let demo = invoke(root, ["--demo"], 2)?
@@ -70,12 +58,12 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
             assert invoke(root, [flag.clone()], 2)?.contains("invalid_args")
         }
         assert invoke(root, ["--ignore", "other", "--ignore", sub.clone()])?.contains("items[0]")
-        let data = std.json.decode<Data>(invoke(root, ["--root=$sub", "--scope=build", "--json", "-x"])?)?
+        let data = std.json.decode<Data>(invoke(root, [sub.clone(), "--scope=build", "--json"])?)?
         assert data.items.len() == 1 && data.items[0].path == "$sub/target"
         assert data.summary.candidates == 1 && data.mode == "dry-run" && !data.summary.incomplete
         for n in data.next { assert n.command.contains("--scope build") && !n.command.contains("--json") }
         std.sys.write_text("$root/.gitignore", "a=b*\n")?
-        assert invoke(sub, ["--root", root.clone()])?.contains("items[0]")
+        assert invoke(sub, [".", root.clone()])?.contains("items[0]")
         std.sys.Fs.remove("$root/.gitignore")?
         let json = invoke(root, ["--format=json", "--full-output"])?
         assert std.json.Cursor.new(json).field("ok")?.as_bool()?
@@ -88,7 +76,7 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
             assert tag == if i == 0 { "summary" } else if i == 1 { "item" } else { "next" }
         }
         assert invoke(root, ["--full-output"])?.starts_with("ok: true\ndata:\n  mode: dry-run")
-        for (flag, code) in [("--root=missing", "invalid_root"), ("--yes=bad", "invalid_args"), ("--bad", "invalid_args")] {
+        for (flag, code) in [("missing", "invalid_root"), ("--yes=bad", "invalid_args"), ("--bad", "invalid_args")] {
             let error = std.json.decode<Problem>(invoke(root, [flag.clone(), "--json"], 2)?)?
             assert error.code == code && !error.message.is_empty()
         }
@@ -116,7 +104,7 @@ test "yes prunes all build outputs across formats and honors preview filters" {
             }
             if flag == "--format=toon" {
                 assert invoke(root, ["--yes", "--dry-run"], 2)?.contains("invalid_args")
-                assert invoke(root, ["--yes", "--root=missing"], 2)?.contains("invalid_root")
+                assert invoke(root, ["--yes", "missing"], 2)?.contains("invalid_root")
                 assert invoke(root, ["--yes", "--older=1y"])?.contains("cleared[0]")
                 assert invoke(root, ["--yes", "--scope=worktrees"])?.contains("cleared[0]")
             }
@@ -247,5 +235,38 @@ test "300 levels scan and drain with bounded descriptors and shared hardlinks co
         assert report.summary.cleared_count == 2 && report.summary.cleared_bytes == preview.summary.reclaimable_bytes
         assert !std.sys.Fs.exists("$root/target")? && !std.sys.Fs.exists("$root/node_modules")?
         assert std.sys.Fs.read_text("$root/keep_me/file")? == "untouched"
+    }
+}
+
+test "positional roots mix with flags and the sentinel protects literal paths and suggested commands" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bprune.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bprune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        for name in ["one", "two='s", "-dash-dir", "--json"] {
+            std.sys.Fs.make_dir_all("$root/$name/target")?
+            std.sys.write_text("$root/$name/Cargo.toml", "")?
+        }
+        assert invoke("$root/one", [])?.contains("items[1]")
+        assert invoke("$root/one", ["../"])?.contains("items[4]")
+        assert invoke("$root/one", [".", "--scope", "build", "../two='s", "$root/one"])?.contains("items[2]")
+        assert invoke(root, ["--", "--json"])?.contains("items[1]")
+        for arg in ["", "--scpoe", "--root", "--worktrees-dir", "--no-default-worktrees", "-x",
+                    "--one-file-system", "-", "--no-worktrees=true"] {
+            assert invoke(root, [arg.clone(), "--", "--json", "--full-output"], 2)?.starts_with("code: invalid_args")
+        }
+        assert invoke(root, ["--json", "--", ""], 2)?.contains("\"code\":\"invalid_args\"")
+        let data = std.json.decode<Data>(invoke(root, ["--ignore=skip", "--no-worktrees", "--json", "--", "-dash-dir"])?)?
+        assert data.items.len() == 1 && data.items[0].path == "$root/-dash-dir/target"
+        let prefix = "bprune --dry-run --ignore=${std.os.shell_quote("skip")} --no-worktrees --scope all"
+        let dash = std.os.shell_quote("-dash-dir")
+        assert data.next[0].command == "$prefix --older 30d -- $dash"
+        assert data.next[1].command == "$prefix --format jsonl -- $dash"
+        let opts = parse(["two='s", "--older=2d", "--", "-dash-dir"])?
+        assert preview_command(opts, "--json") == "bprune --dry-run --scope all --older 48h --json -- ${std.os.shell_quote("two='s")} $dash"
     }
 }

@@ -6,10 +6,14 @@ Blood-native terminal pruner for linked Git worktrees and build artifacts — li
 
 ## Targets
 
-- **Git worktrees**: linked checkouts under scanned roots and `~/.t3/worktrees` (override via `BPRUNE_WORKTREES_DIR` / `--worktrees-dir`, skip with `--no-default-worktrees`).
-- **Build outputs**: JS/TS (`node_modules`, `.next`, `.turbo`), Rust (`target`), Swift (`.build`), Kotlin/Gradle (`build`, `.gradle`).
+`Usage: bprune [options] [PATH...]`
 
-Repeat `--root PATH` to scan multiple trees and `--ignore PATH` to exclude absolute or root-relative paths. Scans stay on each root's filesystem. Inside Git-ignored containers, discovery looks for linked worktrees up to two levels deep. Use a separate scan rooted at a deeper checkout to inspect it.
+Pass one or more relative or absolute paths, or omit them to scan the current directory. Use `--` before a path that starts with a dash. Repeat `--ignore PATH` for absolute or root-relative exclusions. Each scan stays on its root's filesystem. Roots and worktrees cannot be symbolic links.
+
+- **Git worktrees** include linked checkouts inside the supplied paths. For each enclosing or discovered repository, bprune also reads `<common_dir>/worktrees/*/gitdir` to find linked checkouts elsewhere on the same filesystem. This lookup stops after one pass. Use `--no-worktrees` to stay inside the supplied paths. Batch `--scope build` also stays inside those paths. In the live view, `--scope build` selects the initial tab and keeps worktrees available for Tab switching.
+- **Build outputs** cover JS/TS (`node_modules`, `.next`, `.turbo`), Rust (`target`), Swift (`.build`), and Kotlin/Gradle (`build`, `.gradle`). Standalone builds under 1 MB are omitted from the inventory and survive `--yes`. Worktrees appear at every size. Their sizes and removal include small child builds.
+
+Inside Git-ignored containers, the directory walk looks for linked worktrees up to two levels deep. Supply a deeper checkout directly to inspect it. To find orphans in a standalone worktree folder, pass the folder explicitly.
 
 ## Build & run
 
@@ -19,8 +23,10 @@ Requires Blood `0.0.28` and Git.
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 blood build bprune.main --release -o bprune
-./bprune --demo                                # sample data, never deletes
-./bprune --root . --no-default-worktrees       # live scan of current directory
+./bprune --demo                         # sample data, never deletes
+./bprune                                # current directory and linked worktrees
+./bprune --no-worktrees . ../project    # limit discovery to two paths
+./bprune ~/.t3/worktrees                # inspect a standalone folder for orphans
 ```
 
 ## Live TUI
@@ -40,8 +46,8 @@ When stdin or stdout is piped, bprune defaults to a TOON dry run. Only `--yes` d
 
 ```sh
 ./bprune --llms
-./bprune --dry-run --root . --no-default-worktrees --scope build --older 30d --json
-./bprune --yes     --root . --no-default-worktrees --scope build --older 30d --json
+./bprune --dry-run --scope build --older 30d --json .
+./bprune --yes     --scope build --older 30d --json .
 ```
 
 - Flags: `--help`, `-V`/`--version`, `--llms`, `--scope all|worktrees|build`, `--older 12h|14d|2w|3M|1y`, `--format toon|json|jsonl`, `--json`, `--full-output`.
