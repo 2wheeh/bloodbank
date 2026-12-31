@@ -100,10 +100,6 @@ priv fn brect(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, vs: i64,
     c.fill_rect(ox + (x - 9) * vs, oy + (y + 1) * vs, w * vs, h * vs, rgb, 255)
 }
 
-priv fn bag_bottom(x: i64) -> i64 {
-    if x < 41 || x >= 87 { 75 } else if x < 52 || x >= 76 { 78 } else { 80 }
-}
-
 priv fn bag_shade_top(x: i64) -> i64 {
     if x < 41 { 67 } else if x < 49 { 70 } else if x < 79 { 72 } else if x < 86 { 69 } else { 64 }
 }
@@ -140,10 +136,7 @@ fn bag_kitty_key(kitty: bool, s: bloodbank.features.prune.State, t: bloodbank.fe
     ).to_u8()
     let active = t.active > 0
     let busy = active && !s.no_anim
-    let strength = if busy && t.rate > 0.0 {
-        let rem = t.requested.saturating_sub(t.reclaimed).to_f64()
-        s.motion.energy * std.num.min(1.0, rem / (0.4 * t.rate))
-    } else { 0.0 }
+    let strength = if busy { s.bag_wave_strength(t) } else { 0.0 }
     let strength_q = if busy {
         std.num.min(255u64, std.f64.round(strength * 10.0).to_u64()).to_u8()
     } else { 0u8 }
@@ -224,14 +217,13 @@ fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
         let goal_y = key.goal_y.to_i64()
         let surface_y = key.surface_y.to_i64()
         for col_x in 38i64..90 {
-            let bot = bag_bottom(col_x)
+            let bot = bag_interior_bottom(col_x)
             if goal_y < bot {
                 let p_top = std.num.max(24i64, goal_y)
                 brect(mut c, ox, oy, iv, col_x, p_top, 1, bot - p_top, 0x512337)
             }
             let wx = 38 + ((col_x - 38) / 3) * 3
-            let fx = wx.to_f64()
-            let crest = std.f64.round(strength * (0.85 * std.f64.sin((fx - 38.0) * 0.15 - angle) + 0.32 * std.f64.sin(fx * 0.35 + angle))).to_i64()
+            let crest = std.f64.round(bag_wave_crest(wx, strength, angle)).to_i64()
             let top = std.num.max(24i64, surface_y + crest)
             if top < bot {
                 brect(mut c, ox, oy, iv, col_x, top, 1, bot - top, 0xec143c)
@@ -246,17 +238,15 @@ fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
         }
         if strength > 2.0 {
             for (sx, off) in [(46i64, 0.0f64), (79i64, 0.5f64)] {
-                let ph = w_frac + off
-                let f = ph - std.f64.floor(ph)
-                if f >= 0.42 { continue }
-                let lift = std.f64.round(5.0 * (strength - 2.0) * std.f64.sin(3.14159265 * f / 0.42)).to_i64()
+                let .Some(raw_lift) = bag_splash_lift(strength, w_frac + off) else { continue }
+                let lift = std.f64.round(raw_lift).to_i64()
                 if lift > 1 {
-                    let fx = (38 + ((sx - 38) / 3) * 3).to_f64()
-                    let crest = std.f64.round(strength * (0.85 * std.f64.sin((fx - 38.0) * 0.15 - angle) + 0.32 * std.f64.sin(fx * 0.35 + angle))).to_i64()
+                    let wx = 38 + ((sx - 38) / 3) * 3
+                    let crest = std.f64.round(bag_wave_crest(wx, strength, angle)).to_i64()
                     let sy = std.num.max(24i64, surface_y + crest - lift - 1)
                     for dx in 0i64..2 {
                         let px = sx + dx
-                        let bot = bag_bottom(px)
+                        let bot = bag_interior_bottom(px)
                         if sy < bot {
                             brect(mut c, ox, oy, iv, px, sy, 1, std.num.min(2i64, bot - sy), 0xff7785)
                         }

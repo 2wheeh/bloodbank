@@ -94,140 +94,10 @@ priv fn draw_v4_emergency(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i6
     }
 }
 
-priv fn glyph_bold_8x12(ch: std.text.Char) -> (i64, [u8; 12]) {
-    if ch == '0' { (8, [0x3c, 0x7e, 0xe7, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xe7, 0x7e, 0x3c]) }
-    else if ch == '1' { (8, [0x18, 0x38, 0x78, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7e, 0x7e]) }
-    else if ch == '2' { (8, [0x3c, 0x7e, 0xc3, 0x03, 0x06, 0x0c, 0x18, 0x30, 0x60, 0xc0, 0xff, 0xff]) }
-    else if ch == '3' { (8, [0x7c, 0xfe, 0x07, 0x03, 0x06, 0x3c, 0x3c, 0x06, 0x03, 0x07, 0xfe, 0x7c]) }
-    else if ch == '4' { (8, [0x06, 0x0e, 0x1e, 0x36, 0x66, 0xc6, 0xff, 0xff, 0x06, 0x06, 0x06, 0x06]) }
-    else if ch == '5' { (8, [0xff, 0xff, 0xc0, 0xc0, 0xfc, 0xfe, 0x03, 0x03, 0x03, 0xc3, 0xfe, 0x7c]) }
-    else if ch == '6' { (8, [0x3c, 0x7e, 0xc0, 0xc0, 0xfc, 0xfe, 0xc3, 0xc3, 0xc3, 0xc3, 0x7e, 0x3c]) }
-    else if ch == '7' { (8, [0xff, 0xff, 0x03, 0x06, 0x06, 0x0c, 0x0c, 0x18, 0x18, 0x30, 0x30, 0x30]) }
-    else if ch == '8' { (8, [0x3c, 0x7e, 0xc3, 0xc3, 0x7e, 0x3c, 0x7e, 0xc3, 0xc3, 0xc3, 0x7e, 0x3c]) }
-    else if ch == '9' { (8, [0x3c, 0x7e, 0xc3, 0xc3, 0xc3, 0x7f, 0x3f, 0x03, 0x03, 0x06, 0x7c, 0x38]) }
-    else if ch == '.' { (4, [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06]) }
-    else if ch == ' ' { (5, [0; 12]) }
-    else if ch == 'K' { (8, [0xc3, 0xc7, 0xce, 0xdc, 0xf8, 0xf0, 0xf8, 0xdc, 0xce, 0xc7, 0xc3, 0xc3]) }
-    else if ch == 'M' { (8, [0xc3, 0xe7, 0xff, 0xff, 0xdb, 0xdb, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3]) }
-    else if ch == 'G' { (8, [0x3c, 0x7e, 0xe7, 0xc0, 0xc0, 0xcf, 0xcf, 0xc3, 0xc3, 0xe7, 0x7e, 0x3c]) }
-    else if ch == 'T' { (8, [0xff, 0xff, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18]) }
-    else if ch == 'P' { (8, [0xfc, 0xfe, 0xc3, 0xc3, 0xc3, 0xfe, 0xfc, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0]) }
-    else if ch == 'E' { (8, [0xff, 0xff, 0xc0, 0xc0, 0xc0, 0xfe, 0xfe, 0xc0, 0xc0, 0xc0, 0xff, 0xff]) }
-    else if ch == 'B' { (8, [0xfc, 0xfe, 0xc3, 0xc3, 0xfe, 0xfc, 0xfe, 0xc3, 0xc3, 0xc3, 0xfe, 0xfc]) }
-    else { (6, [0; 12]) }
-}
-
-priv fn scale_px(v: i64, num: i64, den: i64) -> i64 {
-    (v * num + den / 2) / den
-}
-
-priv fn measure_8x12_scaled(text: str, num: i64, den: i64) -> i64 {
-    let total = 0i64
-    let first = true
-    for ch in text.chars() {
-        let (gw, _) = glyph_bold_8x12(ch)
-        if !first { total += 2 }
-        total += gw
-        first = false
-    }
-    scale_px(total, num, den)
-}
-
-priv fn draw_text_8x12_scaled(mut c: bloodbank.shared.ui.RgbaCanvas, cx: i64, top: i64, num: i64, den: i64, text: str, rgb: u32, alpha: u8) {
-    let w_px = measure_8x12_scaled(text, num, den)
-    let x0 = cx - w_px / 2
-    let u = 0i64
-    let first = true
-    for ch in text.chars() {
-        if !first { u += 2 }
-        first = false
-        let (gw, rows) = glyph_bold_8x12(ch)
-        for ry in 0u64..12 {
-            let bits = rows[ry]
-            if bits == 0 { continue }
-            let py0 = scale_px(ry.to_i64(), num, den)
-            let py1 = scale_px(ry.to_i64() + 1, num, den)
-            let ph = std.num.max(1i64, py1 - py0)
-            for rx in 0i64..gw {
-                if (bits.to_u64() & (1u64 << (gw - 1 - rx).to_u64())) != 0 {
-                    let px0 = scale_px(u + rx, num, den)
-                    let px1 = scale_px(u + rx + 1, num, den)
-                    let pw = std.num.max(1i64, px1 - px0)
-                    c.fill_rect(x0 + px0, top + py0, pw, ph, rgb, alpha)
-                }
-            }
-        }
-        u += gw
-    }
-}
-
-priv fn glyph_bold_7x10(ch: std.text.Char) -> (i64, [u8; 10]) {
-    if ch == 'R' { (7, [0x7c, 0x7e, 0x63, 0x63, 0x7e, 0x7c, 0x6c, 0x66, 0x63, 0x63]) }
-    else if ch == 'E' { (6, [0x3f, 0x3f, 0x30, 0x30, 0x3e, 0x3e, 0x30, 0x30, 0x3f, 0x3f]) }
-    else if ch == 'A' { (7, [0x1c, 0x3e, 0x63, 0x63, 0x63, 0x7f, 0x7f, 0x63, 0x63, 0x63]) }
-    else if ch == 'D' { (7, [0x78, 0x7c, 0x66, 0x63, 0x63, 0x63, 0x63, 0x66, 0x7c, 0x78]) }
-    else if ch == 'Y' { (7, [0x63, 0x63, 0x63, 0x36, 0x1c, 0x1c, 0x1c, 0x1c, 0x1c, 0x1c]) }
-    else if ch == '[' { (5, [0x1e, 0x1e, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x1e, 0x1e]) }
-    else if ch == ']' { (5, [0x0f, 0x0f, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x0f, 0x0f]) }
-    else if ch == 'n' { (6, [0x00, 0x00, 0x00, 0x3e, 0x3f, 0x33, 0x33, 0x33, 0x33, 0x33]) }
-    else if ch == 't' { (5, [0x0c, 0x0c, 0x1f, 0x1f, 0x0c, 0x0c, 0x0c, 0x0c, 0x0f, 0x07]) }
-    else if ch == 'e' { (6, [0x00, 0x00, 0x00, 0x1e, 0x33, 0x3f, 0x3f, 0x30, 0x33, 0x1e]) }
-    else if ch == 'r' { (5, [0x00, 0x00, 0x00, 0x1b, 0x1f, 0x18, 0x18, 0x18, 0x18, 0x18]) }
-    else { (5, [0; 10]) }
-}
-
-priv fn draw_text_7x10_scaled(mut c: bloodbank.shared.ui.RgbaCanvas, cx: i64, top: i64, num: i64, den: i64, gap: i64, text: str, rgb: u32, alpha: u8) {
-    let total = 0i64
-    let first = true
-    for ch in text.chars() {
-        let (gw, _) = glyph_bold_7x10(ch)
-        if !first { total += gap }
-        total += gw
-        first = false
-    }
-    let w_px = scale_px(total, num, den)
-    let x0 = cx - w_px / 2
-    let u = 0i64
-    first = true
-    for ch in text.chars() {
-        if !first { u += gap }
-        first = false
-        let (gw, rows) = glyph_bold_7x10(ch)
-        for ry in 0u64..10 {
-            let bits = rows[ry]
-            if bits == 0 { continue }
-            let py0 = scale_px(ry.to_i64(), num, den)
-            let py1 = scale_px(ry.to_i64() + 1, num, den)
-            let ph = std.num.max(1i64, py1 - py0)
-            for rx in 0i64..gw {
-                if (bits.to_u64() & (1u64 << (gw - 1 - rx).to_u64())) != 0 {
-                    let px0 = scale_px(u + rx, num, den)
-                    let px1 = scale_px(u + rx + 1, num, den)
-                    let pw = std.num.max(1i64, px1 - px0)
-                    c.fill_rect(x0 + px0, top + py0, pw, ph, rgb, alpha)
-                }
-            }
-        }
-        u += gw
-    }
-}
-
-priv fn kitty_lift_step(s: bloodbank.features.prune.State) -> u8 {
-    if s.no_anim || !s.scan.stop.revealed || s.scan.stop.lift_ms >= 300 { return 7 }
-    std.num.min(6u64, s.scan.stop.lift_ms * 7 / 300).to_u8()
-}
-
 priv fn kitty_slam_step(s: bloodbank.features.prune.State) -> u8 {
     if !s.scan.stop.pressed { return 0 }
     if s.no_anim { return 5 }
-    std.num.min(4u64, s.scan.stop.press_ms * 5 / 160).to_u8()
-}
-
-priv fn kitty_lamp_step(s: bloodbank.features.prune.State) -> u8 {
-    if s.scan.stop.pressed { return 255 }
-    if s.no_anim { return 254 }
-    let phase = (s.scan.anim_ms % 1800) / 150
-    (if phase <= 6 { phase } else { 12 - phase }).to_u8()
+    std.num.min(4u64, s.scan.stop.press_ms * 5 / bloodbank.features.prune.STOP_SLAM_MS).to_u8()
 }
 
 priv fn kitty_lamp_alpha(step: u8) -> u8 {
@@ -354,7 +224,7 @@ priv fn render_stop_hd(s: bloodbank.features.prune.State, compact: bool, box_w: 
     vcut(mut c, ox, hw_oy, iv, 59 + hx, 25, 15, 14, 0x560c24, 2)
 
     // 3. Button cap (with 5-step slam transform anchored at bottom).
-    let lamp_alpha = kitty_lamp_alpha(kitty_lamp_step(s))
+    let lamp_alpha = kitty_lamp_alpha(s.stop_lamp_step())
     let cap = build_cap_canvas(vs, lamp_alpha)
     let (cap_dy_v, cap_sy): (f64, f64) = match kitty_slam_step(s) {
         0 => (0.0, 1.0),
@@ -367,17 +237,7 @@ priv fn render_stop_hd(s: bloodbank.features.prune.State, compact: bool, box_w: 
 
     // 4. Translucent hinged visor drawn over button so glass blends cleanly during lift.
     let visor = build_visor_canvas(vs)
-    let v_scale = match kitty_lift_step(s) {
-        0 => -1.24,
-        1 => -0.75,
-        2 => -0.25,
-        3 => 0.04,
-        4 => 0.45,
-        5 => 0.85,
-        6 => 1.07,
-        _ => 1.0,
-    }
-    c.blit_scaled_y(visor, ox + (52 + hx) * iv, hw_oy + 19 * iv, 19 * iv, v_scale, 0.0)
+    c.blit_scaled_y(visor, ox + (52 + hx) * iv, hw_oy + 19 * iv, 19 * iv, s.stop_lift_scale(), 0.0)
 
     // 5. Three-knuckle mechanical hinge.
     vrect(mut c, ox, hw_oy, iv, 54 + hx, 18, 25, 3, 0x131b24)
@@ -389,13 +249,13 @@ priv fn render_stop_hd(s: bloodbank.features.prune.State, compact: bool, box_w: 
     }
 
     // 6. Proportional Retina [Enter] label (4*vs height, constant 67% of EMERGENCY across all vs).
-    let enter_h = scale_px(10, 2 * iv, 5)
+    let enter_h = bloodbank.shared.ui.scale_px(10, 2 * iv, 5)
     if compact {
         let enter_y = hw_oy + 43 * iv + (7 * iv - enter_h) / 2
-        draw_text_7x10_scaled(mut c, ox + 20 * iv, enter_y, 2 * iv, 5, 1, "[Enter]", 0xfff4dc, 255)
+        c.draw_text_7x10(ox + 20 * iv, enter_y, 2 * iv, 5, 1, "[Enter]", 0xfff4dc, 255)
     } else {
         let enter_y = hw_oy + 33 * iv + iv / 2 - enter_h / 2
-        draw_text_7x10_scaled(mut c, ox + 28 * iv, enter_y, 2 * iv, 5, 1, "[Enter]", 0xfff4dc, 255)
+        c.draw_text_7x10(ox + 28 * iv, enter_y, 2 * iv, 5, 1, "[Enter]", 0xfff4dc, 255)
     }
 
     // 7. Crisp proportional Retina floating callout (size=6*vs, READY=5*vs) with smooth +-bob.
@@ -403,16 +263,16 @@ priv fn render_stop_hd(s: bloodbank.features.prune.State, compact: bool, box_w: 
         let fade_a = ((kitty_fade_step(s).to_u32() * 255) / 16).to_u8()
         let bob = kitty_bob_px(s, vs).to_i64()
         let bytes = bloodbank.shared.size(s.scan.bytes)
-        let size_half = measure_8x12_scaled(bytes, iv, 2) / 2
+        let size_half = bloodbank.shared.ui.measure_text_8x12(bytes, iv, 2) / 2
         let raw_cx = ox + if compact { 20 * iv } else { 67 * iv }
         let ccx = std.num.max(size_half + 1, std.num.min(raw_cx, box_w.to_i64() - 2 - size_half))
         let arrow_y = hw_oy - 5 * iv + bob
-        let ready_h = scale_px(10, iv, 2)
+        let ready_h = bloodbank.shared.ui.scale_px(10, iv, 2)
         let ready_y = arrow_y - 2 * iv - ready_h
-        let size_h = scale_px(12, iv, 2)
+        let size_h = bloodbank.shared.ui.scale_px(12, iv, 2)
         let size_y = ready_y - iv - size_h
-        draw_text_8x12_scaled(mut c, ccx, size_y, iv, 2, bytes, 0xfff7ec, fade_a)
-        draw_text_7x10_scaled(mut c, ccx, ready_y, iv, 2, 2, "READY", 0xffc367, fade_a)
+        c.draw_text_8x12(ccx, size_y, iv, 2, bytes, 0xfff7ec, fade_a)
+        c.draw_text_7x10(ccx, ready_y, iv, 2, 2, "READY", 0xffc367, fade_a)
         c.fill_rect(ccx - (5 * iv) / 2, arrow_y, 5 * iv, iv, 0xffc367, fade_a)
         c.fill_rect(ccx - (3 * iv) / 2, arrow_y + iv, 3 * iv, iv, 0xffc367, fade_a)
         c.fill_rect(ccx - iv / 2, arrow_y + 2 * iv, iv, iv, 0xffc367, fade_a)
@@ -438,9 +298,9 @@ fn stop_kitty_key(s: bloodbank.features.prune.State, l: Layout, cell_w: u32, cel
         box_w,
         box_h,
         bytes_str: bloodbank.shared.size(s.scan.bytes),
-        lift_step: kitty_lift_step(s),
+        lift_step: s.stop_lift_step(),
         slam_step: kitty_slam_step(s),
-        lamp_step: kitty_lamp_step(s),
+        lamp_step: s.stop_lamp_step(),
         bob_px: kitty_bob_px(s, vs),
         fade_step: kitty_fade_step(s),
         pressed: s.scan.stop.pressed,

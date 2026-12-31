@@ -156,42 +156,12 @@ priv const READY_AMBER_LO: u32 = 0xe8a84d
 priv const READY_AMBER_HI: u32 = 0xffd98a
 priv const CALLOUT_AMBER_DIM: u32 = 0x85683d
 
-priv struct Patch {
-    w: u64, h: u64, step: u64, pixels: Vec<u32>,
-}
-
-priv fn Patch.new(cols: u64, rows: u64, step: u64) -> Patch {
-    let w = cols * 2
-    let h = rows * step
-    Patch { w, h, step, pixels: Vec.filled(w * h, 0u32) }
-}
-
-priv fn Patch.fill(mut p: Patch, x: i64, y: i64, w: i64, h: i64, color: u32) {
-    if w <= 0 || h <= 0 { return }
-    let x0 = std.num.max(0i64, x).to_u64()
-    let y0 = std.num.max(0i64, y).to_u64()
-    let x1 = std.num.min(p.w.to_i64(), x + w).to_u64()
-    let y1 = std.num.min(p.h.to_i64(), y + h).to_u64()
-    for j in y0..y1 {
-        let base = j * p.w
-        for i in x0..x1 { p.pixels[base + i] = color }
-    }
-}
-
-priv fn Patch.blit(p: Patch, x0: u64, y0: u64, mut g: terminal.Grid, mono: bool) {
-    let step = p.step
+priv fn blit_patch(p: bloodbank.shared.ui.SubcellCanvas, x0: u64, y0: u64, mut g: terminal.Grid, mono: bool) {
     let cols = p.w / 2
-    let rows = p.h / step
+    let rows = p.h / p.step
     for y in 0..rows {
         for x in 0..cols {
-            let dots: [u32; 8] = [0; 8]
-            let empty = true
-            for k in 0u64..8 {
-                let rgb = p.pixels[(y * step + k * step / 8) * p.w + x * 2 + k % 2]
-                dots[k] = if rgb == 0 { bloodbank.shared.ui.BG_RGB } else { rgb }
-                if dots[k] != bloodbank.shared.ui.BG_RGB { empty = false }
-            }
-            if empty { continue }
+            let .Some(dots) = p.sample_cell(x, y) else { continue }
             let (mask, fg, bg) = if mono {
                 let bits = 0u8
                 for k in 0u64..8 {
@@ -203,7 +173,7 @@ priv fn Patch.blit(p: Patch, x0: u64, y0: u64, mut g: terminal.Grid, mono: bool)
                 }
                 (bits, 0xe6edf3u32, bloodbank.shared.ui.BG_RGB)
             } else {
-                quantize(dots)
+                bloodbank.shared.ui.quantize_subcell(dots)
             }
             let style = terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bg))
             if mono { style.attr = terminal.ATTR_DIM }
@@ -220,15 +190,36 @@ priv fn blend(a: u32, b: u32, pct: u32) -> u32 {
     (r << 16) | (gr << 8) | bl
 }
 
-priv fn lamp_color(s: bloodbank.features.prune.State) -> u32 {
-    if s.scan.stop.pressed { return CAP_RED }
-    let pct = if s.no_anim {
-        24u32
-    } else {
-        let phase = (s.scan.anim_ms % 1800) / 150
-        let tri = if phase <= 6 { phase } else { 12 - phase }
-        6u32 + (tri.to_u32() * 68u32) / 6u32
+// Shared emergency-stop animation curves consumed by both Subcell and Kitty renderers.
+fn bloodbank.features.prune.State.stop_lift_step(s: bloodbank.features.prune.State) -> u8 {
+    if s.no_anim || !s.scan.stop.revealed || s.scan.stop.lift_ms >= bloodbank.features.prune.STOP_LIFT_MS { return 7 }
+    std.num.min(6u64, s.scan.stop.lift_ms * 7 / bloodbank.features.prune.STOP_LIFT_MS).to_u8()
+}
+
+fn bloodbank.features.prune.State.stop_lift_scale(s: bloodbank.features.prune.State) -> f64 {
+    match s.stop_lift_step() {
+        0 => -1.24,
+        1 => -0.75,
+        2 => -0.25,
+        3 => 0.04,
+        4 => 0.45,
+        5 => 0.85,
+        6 => 1.07,
+        _ => 1.0,
     }
+}
+
+fn bloodbank.features.prune.State.stop_lamp_step(s: bloodbank.features.prune.State) -> u8 {
+    if s.scan.stop.pressed { return 255 }
+    if s.no_anim { return 254 }
+    let phase = (s.scan.anim_ms % 1800) / 150
+    (if phase <= 6 { phase } else { 12 - phase }).to_u8()
+}
+
+priv fn lamp_color(s: bloodbank.features.prune.State) -> u32 {
+    let step = s.stop_lamp_step()
+    if step == 255 { return CAP_RED }
+    let pct = if step == 254 { 24u32 } else { 6u32 + (step.to_u32() * 68u32) / 6u32 }
     blend(CAP_RED, CAP_LAMP, pct)
 }
 
@@ -240,22 +231,9 @@ priv fn slam_dots(s: bloodbank.features.prune.State, step: u64) -> i64 {
     1
 }
 
-priv fn lift_scale(s: bloodbank.features.prune.State) -> f64 {
-    if s.no_anim || !s.scan.stop.revealed || s.scan.stop.lift_ms >= 300 { return 1.0 }
-    match std.num.min(6u64, s.scan.stop.lift_ms * 7 / 300) {
-        0 => -1.24,
-        1 => -0.75,
-        2 => -0.25,
-        3 => 0.04,
-        4 => 0.45,
-        5 => 0.85,
-        _ => 1.07,
-    }
-}
-
 // Strict 2-color visor anchored to a single hinge row: compact amber pull tab
 // with dark air above, silver rim, and smoke-blue glass with 45-degree glare.
-priv fn draw_visor_open(mut p: Patch, x0: i64, vw: i64, hinge_top: i64, hinge_bottom: i64, scale: f64, tall: bool) {
+priv fn draw_visor_open(mut p: bloodbank.shared.ui.SubcellCanvas, x0: i64, vw: i64, hinge_top: i64, hinge_bottom: i64, scale: f64, tall: bool) {
     let step = p.step.to_i64()
     if scale >= -0.1 && scale <= 0.12 {
         p.fill(x0, hinge_top - 1, vw, 2, VISOR_RIM)
@@ -350,7 +328,7 @@ priv fn draw_visor_open(mut p: Patch, x0: i64, vw: i64, hinge_top: i64, hinge_bo
     p.fill(tab_x, y1 - 1, tab_w, 1, AMBER_RGB)
 }
 
-priv fn draw_hinge(mut p: Patch, x0: i64, vw: i64, y0: i64, h: i64) {
+priv fn draw_hinge(mut p: bloodbank.shared.ui.SubcellCanvas, x0: i64, vw: i64, y0: i64, h: i64) {
     p.fill(x0 + 1, y0, vw - 2, h, STEEL_INK)
     let kh = std.num.max(1i64, h - 1)
     let k = x0 + 4
@@ -360,7 +338,7 @@ priv fn draw_hinge(mut p: Patch, x0: i64, vw: i64, y0: i64, h: i64) {
     }
 }
 
-priv fn draw_hazard_row(mut p: Patch, x0: i64, width: i64, y0: i64, h: i64) {
+priv fn draw_hazard_row(mut p: bloodbank.shared.ui.SubcellCanvas, x0: i64, width: i64, y0: i64, h: i64) {
     // Sleek thin half-height slanted hazard stripe resting above solid dark steel ink.
     p.fill(x0, y0, width, h, STEEL_INK)
     let stripe_h = h / 2
@@ -419,11 +397,11 @@ priv fn paint_callout_arrow(col_center_x: u64, width: u64, row: u64, dy: i64,
         return
     }
     if g.glyphs == .Octant {
-        let p = Patch.new(4, 1, 4)
+        let p = bloodbank.shared.ui.SubcellCanvas.new(4, 1, 4)
         p.fill(1, dy, 6, 1, fg)
         p.fill(2, dy + 1, 4, 1, fg)
         p.fill(3, dy + 2, 2, 1, fg)
-        p.blit(col_center_x + width.saturating_sub(4) / 2, row, mut g, mono)
+        blit_patch(p, col_center_x + width.saturating_sub(4) / 2, row, mut g, mono)
         return
     }
     // Chunky stepped amber pixel triangle in Block mode; Row 0 top air prevents latch fusion.
@@ -472,7 +450,7 @@ priv fn draw_full_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, s
                           mut g: terminal.Grid, mono: bool) {
     let step = if g.glyphs == .Octant { 4u64 } else { 2u64 }
     let st = step.to_i64()
-    let p = Patch.new(30, 9, step)
+    let p = bloodbank.shared.ui.SubcellCanvas.new(30, 9, step)
     let bg = bloodbank.shared.ui.BG_RGB
     let cap = lamp_color(s)
     let cap_top = blend(cap, CAP_TOP, 60)
@@ -558,9 +536,9 @@ priv fn draw_full_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, s
 
     // Fixed 3-knuckle mechanical hinge at Row 3 + unified single-pivot tall smoke-blue visor.
     draw_hinge(mut p, 36, 24, st * 3, st)
-    draw_visor_open(mut p, 36, 24, st * 3, st * 4, lift_scale(s), true)
+    draw_visor_open(mut p, 36, 24, st * 3, st * 4, s.stop_lift_scale(), true)
 
-    p.blit(gx, sg.hw_y.to_u64(), mut g, mono)
+    blit_patch(p, gx, sg.hw_y.to_u64(), mut g, mono)
     put_nameplate(mut g, gx + 1, 16, sg.hw_y.to_u64() + 5, sg.hw_y.to_u64() + 6, mono)
     let _ = gy
     paint_callout(s, gx + sg.callout_x.to_u64(), sg.hw_y.to_u64().saturating_sub(3), sg.callout_w.to_u64(), 3, sg.can_bob, mut g, mono)
@@ -570,7 +548,7 @@ priv fn draw_medium_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64,
                             mut g: terminal.Grid, mono: bool) {
     let step = if g.glyphs == .Octant { 4u64 } else { 2u64 }
     let st = step.to_i64()
-    let p = Patch.new(26, 6, step)
+    let p = bloodbank.shared.ui.SubcellCanvas.new(26, 6, step)
     let hinge_y = st * 2
     let cap = lamp_color(s)
     let cap_top = blend(cap, CAP_TOP, 60)
@@ -636,8 +614,8 @@ priv fn draw_medium_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64,
     p.fill(48, st * 5, if st == 4 { 1 } else { 2 }, half, STEEL_SILVER)
     p.fill(50, st * 5, 1, st - 1, STEEL_BODY)
 
-    draw_visor_open(mut p, 30, 22, hinge_y, hinge_y, lift_scale(s), false)
-    p.blit(gx, sg.hw_y.to_u64(), mut g, mono)
+    draw_visor_open(mut p, 30, 22, hinge_y, hinge_y, s.stop_lift_scale(), false)
+    blit_patch(p, gx, sg.hw_y.to_u64(), mut g, mono)
     put_nameplate(mut g, gx + 1, 14, sg.hw_y.to_u64() + 3, sg.hw_y.to_u64() + 4, mono)
     let _ = gy
     paint_callout(s, gx + sg.callout_x.to_u64(), sg.hw_y.to_u64().saturating_sub(3), sg.callout_w.to_u64(), 3, false, mut g, mono)
@@ -654,7 +632,7 @@ priv fn draw_full_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg:
     let cap_style = terminal.style_fg_bg(terminal.hex_color(cap_fg), terminal.hex_color(cap_bg))
     cap_style.attr = terminal.ATTR_BOLD
     let visor_closed = !s.no_anim && s.scan.stop.revealed && s.scan.stop.lift_ms < 130
-    let scale = lift_scale(s)
+    let scale = s.stop_lift_scale()
     let hw_y = sg.hw_y.to_u64()
     if sg.tier == .Full {
         if visor_closed {
@@ -739,7 +717,7 @@ priv fn draw_compact(s: bloodbank.features.prune.State, gx: u64, gy: u64, hw_y: 
     } else {
         let step = if g.glyphs == .Octant { 4u64 } else { 2u64 }
         let st = step.to_i64()
-        let p = Patch.new(12, 5, step)
+        let p = bloodbank.shared.ui.SubcellCanvas.new(12, 5, step)
         let hinge_y = st * 2
         let cap = lamp_color(s)
         let slam = slam_dots(s, step)
@@ -755,8 +733,8 @@ priv fn draw_compact(s: bloodbank.features.prune.State, gx: u64, gy: u64, hw_y: 
             p.fill(11, hinge_y + slam, 2, 4, 0xffffff)
             p.fill(9, hinge_y + 1 + slam, 6, 2, 0xffffff)
         }
-        draw_visor_open(mut p, 0, 24, hinge_y, hinge_y, lift_scale(s), false)
-        p.blit(gx, hw_y, mut g, mono)
+        draw_visor_open(mut p, 0, 24, hinge_y, hinge_y, s.stop_lift_scale(), false)
+        blit_patch(p, gx, hw_y, mut g, mono)
         put_centered(mut g, gx, 12, hw_y + 4, "[Enter]", if mono { 0xe6edf3 } else { KEY_TEXT }, bg, true, mono)
     }
     paint_callout(s, gx, gy, 12, hw_y - gy, false, mut g, mono)
@@ -791,7 +769,7 @@ priv fn draw_pill(s: bloodbank.features.prune.State, a: ui.tokens.Area, mut g: t
     }
 }
 
-priv fn draw_large_visor(mut p: Patch, x0: i64, vw: i64, hinge_top: i64, hinge_bottom: i64, scale: f64) {
+priv fn draw_large_visor(mut p: bloodbank.shared.ui.SubcellCanvas, x0: i64, vw: i64, hinge_top: i64, hinge_bottom: i64, scale: f64) {
     let step = p.step.to_i64()
     let tab_w = 10i64
     let tab_x = x0 + (vw - tab_w) / 2
@@ -867,7 +845,7 @@ priv fn draw_large_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, 
                            mut g: terminal.Grid, mono: bool) {
     let step = if g.glyphs == .Octant { 4u64 } else { 2u64 }
     let st = step.to_i64()
-    let p = Patch.new(40, 12, step)
+    let p = bloodbank.shared.ui.SubcellCanvas.new(40, 12, step)
     let bg = bloodbank.shared.ui.BG_RGB
     let cap = lamp_color(s)
     let cap_top = blend(cap, CAP_TOP, 60)
@@ -951,9 +929,9 @@ priv fn draw_large_subcell(s: bloodbank.features.prune.State, gx: u64, gy: u64, 
     for kx in [53i64, 61, 69] {
         p.fill(kx, st * 4, 6, kh, STEEL_SILVER)
     }
-    draw_large_visor(mut p, 48, 32, st * 4, st * 5, lift_scale(s))
+    draw_large_visor(mut p, 48, 32, st * 4, st * 5, s.stop_lift_scale())
 
-    p.blit(gx, sg.hw_y.to_u64(), mut g, mono)
+    blit_patch(p, gx, sg.hw_y.to_u64(), mut g, mono)
     put_nameplate(mut g, gx + 1, 22, sg.hw_y.to_u64() + 7, sg.hw_y.to_u64() + 8, mono)
     let _ = gy
     paint_callout(s, gx + sg.callout_x.to_u64(), sg.hw_y.to_u64().saturating_sub(3), sg.callout_w.to_u64(), 3, sg.can_bob, mut g, mono)
@@ -970,7 +948,7 @@ priv fn draw_large_ascii(s: bloodbank.features.prune.State, gx: u64, gy: u64, sg
     let cap_style = terminal.style_fg_bg(terminal.hex_color(cap_fg), terminal.hex_color(cap_bg))
     cap_style.attr = terminal.ATTR_BOLD
     let visor_closed = !s.no_anim && s.scan.stop.revealed && s.scan.stop.lift_ms < 130
-    let scale = lift_scale(s)
+    let scale = s.stop_lift_scale()
     let hw_y = sg.hw_y.to_u64()
     if visor_closed {
         let _ = terminal.put_str(mut g, gx + 24, hw_y + 3, "================", edge)
