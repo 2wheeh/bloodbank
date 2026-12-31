@@ -411,7 +411,7 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
         }
     }
 
-    // Check v4 callout palette (white size + amber READY/stepped arrow), subpixel hover, and Block-only glyphs.
+    // Check v4 callout palette (white size + amber READY/stepped arrow), 4-phase overlapping hover, and Block-only glyphs.
     a.resize(112, 32)
     a.rt.grid.glyphs = .Octant
     s.scan_ms = 0
@@ -424,41 +424,56 @@ test "emergency stop overlay renders across glyph modes and sizes, guards Space,
     assert a.row(sz_y + 1).contains("READY")
     assert terminal.cell_style(a.rt.grid, cx + 3, sz_y).fg == terminal.hex_color(0xfff7ec)
     assert terminal.cell_style(a.rt.grid, cx + 4, sz_y + 1).fg == terminal.hex_color(0xffc367)
-    assert terminal.cell_style(a.rt.grid, cx + 5, sz_y + 2).fg == terminal.hex_color(0xffc367)
-    let arrow_up = terminal.cell_text(a.rt.grid, cx + 5, sz_y + 2)
+    let arrow_st0 = terminal.cell_style(a.rt.grid, cx + 5, sz_y + 2)
+    assert arrow_st0.fg == terminal.hex_color(0xffc367) || arrow_st0.bg == terminal.hex_color(0xffc367)
+    let arrow_low = terminal.cell_text(a.rt.grid, cx + 5, sz_y + 2)
+    // 500ms: overlapping rise (text floats up 1 row while arrow stays on hw_y - 1).
+    s.scan_ms = 500
+    frame(mut a, mut s)
+    assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY")
+    assert terminal.cell_text(a.rt.grid, cx + 5, sz_y + 2) != arrow_low
+    // 1000ms: fully elevated (text at hw_y - 4, arrow at hw_y - 2).
     s.scan_ms = 1000
     frame(mut a, mut s)
-    assert a.row(sz_y).contains("2.5 GB") && a.row(sz_y + 1).contains("READY")
-    assert terminal.cell_text(a.rt.grid, cx + 5, sz_y + 2) != arrow_up
+    assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY")
+    let arrow_st1 = terminal.cell_style(a.rt.grid, cx + 5, sz_y + 1)
+    assert arrow_st1.fg == terminal.hex_color(0xffc367) || arrow_st1.bg == terminal.hex_color(0xffc367)
     for ms in [0u64, 60, 130, 200, 300] {
         s.stop_lift_ms = ms
         frame(mut a, mut s)
     }
     a.rt.grid.glyphs = .Block
     s.scan_ms = 0
+    s.stop_lift_ms = 300
     frame(mut a, mut s)
-    for y in sg.hw_y.to_u64()..(sg.hw_y + 2).to_u64() {
+    for y in sg.hw_y.to_u64()..(sg.hw_y + 3).to_u64() {
         for x in cx..(sg.x + sg.w).to_u64() {
             for ch in terminal.cell_text(a.rt.grid, x, y).chars() {
                 assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f)
             }
         }
     }
-    assert a.row(sz_y + 2).contains("▾")
+    assert a.row(sz_y).contains("2.5 GB") && a.row(sz_y + 1).contains("READY") && a.row(sz_y + 2).contains("▜▛")
+    s.scan_ms = 500
+    frame(mut a, mut s)
+    assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY") && a.row(sz_y + 2).contains("▜▛")
+    s.scan_ms = 1000
+    frame(mut a, mut s)
+    assert a.row(sz_y - 1).contains("2.5 GB") && a.row(sz_y).contains("READY") && a.row(sz_y + 1).contains("▜▛")
     for x in (cx + 4)..(cx + 8) {
-        for ch in terminal.cell_text(a.rt.grid, x, sz_y + 2).chars() {
-            assert ch < 0x1cd00 || ch > 0x1cde5
+        for ch in terminal.cell_text(a.rt.grid, x, sz_y + 1).chars() {
+            assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f)
         }
     }
-    // Space and clicking the empty top-left notch or blank cutout row are ignored; button click triggers StopScan.
+    // Space and clicking the empty top-left notch are ignored; button click triggers StopScan.
     a.rt.grid.glyphs = .Octant
     frame(mut a, mut s)
     assert !stop_hit(layout(112, 32, false), (sg.x + 2).to_u32(), (sg.y + 1).to_u32())
-    assert !stop_hit(layout(112, 32, false), (sg.x + sg.callout_x + 4).to_u32(), sg.y.to_u32())
+    assert stop_hit(layout(112, 32, false), (sg.x + sg.callout_x + 4).to_u32(), sg.y.to_u32())
     let notch_x = (sg.x + 2).to_u64() + 1
     let notch_y = (sg.y + 1).to_u64() + 1
     let hit_x = (sg.x + sg.callout_x + 4).to_u64() + 1
-    let hit_y = (sg.hw_y + 4).to_u64() + 1
+    let hit_y = (sg.hw_y + 5).to_u64() + 1
     input(mut a, mut s, " \t\x1b[<0;$notch_x;${notch_y}M")
     assert !s.stop_pressed && s.scope == .All
     input(mut a, mut s, "\x1b[<0;$hit_x;${hit_y}M")

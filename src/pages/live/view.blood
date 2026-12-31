@@ -330,7 +330,7 @@ priv fn scanning(s: bloodbank.features.prune.State, l: Layout, mut v: tui.View<b
     let room = width.to_u64().saturating_sub(12 + count.len() + bytes.len())
     let root = fit(single_line(shortened(s.scan_root, s.home), l.ascii), room, l.ascii)
     let content_h = (if l.count >= 8 { 8u16 } else if l.count >= 7 { 7u16 } else { 1u16 })
-    let desired_pad = if l.count >= 16 { 6u16 } else if l.count >= 13 { 5u16 } else if l.count >= 10 { 2u16 } else { 0u16 }
+    let desired_pad = if l.count >= 18 { 8u16 } else if l.count >= 16 { 6u16 } else if l.count >= 13 { 5u16 } else if l.count >= 10 { 2u16 } else { 0u16 }
     let lift_pad = std.num.min(desired_pad, l.count.saturating_sub(content_h.to_u64()).to_u16())
     v.col(width: .Fill, height: .Fill, justify: .Center, align: .Center) { mut v =>
         if l.count >= 7 {
