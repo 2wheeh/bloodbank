@@ -258,6 +258,7 @@ priv fn Sprite.blit(p: Sprite, a: ui.tokens.Area, mut g: terminal.Grid, mono: bo
 }
 
 priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals, a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
+    if s.kitty_graphics { return }
     if a.w < 19 || a.h < 10 { return }
     // The SVG is 110:114 and terminal cells are twice as tall as wide.
     let cols = std.num.min(a.w.to_u64(), (a.h.to_u64()*220 + 57)/114)
@@ -271,7 +272,8 @@ priv fn bag(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Total
     p.blit(a, mut g, mono)
 }
 
-priv fn drop(a: ui.tokens.Area, mut g: terminal.Grid, mono: bool) {
+priv fn drop(a: ui.tokens.Area, mut g: terminal.Grid, mono: bool, kitty: bool = false) {
+    if kitty { return }
     if a.w < 4 || a.h != 3 { return }
     let red = bloodbank.shared.ui.DROP
     let cross = if mono { bloodbank.shared.ui.BG_RGB } else { 0xffefdfu32 }

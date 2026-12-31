@@ -550,7 +550,7 @@ priv fn same_pixels(a: bloodbank.shared.ui.RgbaCanvas, b: bloodbank.shared.ui.Rg
     true
 }
 
-test "kitty graphics stop overlay clears backing cells, renders distinct animation frames, and preserves scan protocol events" {
+test "kitty graphics stop, drop, and bag clear backing cells, render distinct frames, and preserve scan protocol events" {
     let a = tui.TestApp.new<bloodbank.features.prune.Msg>(112, 32)
     let s = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: true }
     s.begin_scan(.Pulse, "/home/dev/code")
@@ -572,6 +572,28 @@ test "kitty graphics stop overlay clears backing cells, renders distinct animati
         a.resize(cols, rows)
         frame(mut a, mut s)
         let l = layout(cols, rows, false)
+        let drop_area = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("drop"))
+        if drop_area is .Some(area) {
+            for y in area.y.to_u64()..area.bottom() {
+                for x in area.x.to_u64()..area.right() {
+                    assert terminal.cell_text(a.rt.grid, x, y) == " "
+                }
+            }
+            assert drop_kitty_key(s, drop_area, 10, 20).is_some()
+        } else {
+            assert drop_kitty_key(s, drop_area, 10, 20).is_none()
+        }
+        let bag_area = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag"))
+        if bag_area is .Some(area) {
+            for y in area.y.to_u64()..area.bottom() {
+                for x in area.x.to_u64()..area.right() {
+                    assert terminal.cell_text(a.rt.grid, x, y) == " "
+                }
+            }
+            assert bag_kitty_key(s, s.totals(), bag_area, 10, 20).is_some()
+        } else {
+            assert bag_kitty_key(s, s.totals(), bag_area, 10, 20).is_none()
+        }
         let sg = stop_geom_for(l, true)
         if sg.tier == .Pill {
             assert stop_kitty_key(s, l, 16, 34).is_none()
@@ -586,6 +608,47 @@ test "kitty graphics stop overlay clears backing cells, renders distinct animati
             }
         }
     }
+
+    // Verify drop and bag Retina logical==physical equality, gating, and state transitions.
+    a.resize(112, 32)
+    frame(mut a, mut s)
+    let drop_112 = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("drop"))
+    let .Some(dk_log) = drop_kitty_key(s, drop_112, 10, 20) else { assert false }
+    let .Some(dk_phy) = drop_kitty_key(s, drop_112, 20, 40) else { assert false }
+    assert dk_log.box_w == 80 && dk_log.box_h == 120 && dk_log == dk_phy
+    assert same_pixels(render_drop_rgba(dk_log), render_drop_rgba(dk_phy))
+    let s_off = bloodbank.features.prune.State { items: [], jobs: [], home: "/home/dev", kitty_graphics: false }
+    assert drop_kitty_key(s_off, drop_112, 20, 40).is_none()
+    assert bag_kitty_key(s_off, s_off.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 20, 40).is_none()
+
+    let bag_112 = tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag"))
+    let .Some(bk_empty) = bag_kitty_key(s, s.totals(), bag_112, 20, 40) else { assert false }
+    let .Some(bk_empty_log) = bag_kitty_key(s, s.totals(), bag_112, 10, 20) else { assert false }
+    assert bk_empty.box_w == 520 && bk_empty.box_h == 560 && bk_empty == bk_empty_log
+    let empty_img = render_bag_rgba(bk_empty)
+    assert same_pixels(empty_img, render_bag_rgba(bk_empty_log))
+
+    let d = bloodbank.features.prune.demo(.{})
+    d.kitty_graphics = true
+    let .Some(bk_act0) = bag_kitty_key(d, d.totals(), bag_112, 20, 40) else { assert false }
+    let act0_img = render_bag_rgba(bk_act0)
+    assert bk_act0.show_contents && bk_act0.busy && !same_pixels(empty_img, act0_img)
+    d.tick(250)
+    let .Some(bk_act1) = bag_kitty_key(d, d.totals(), bag_112, 20, 40) else { assert false }
+    let act1_img = render_bag_rgba(bk_act1)
+    assert bk_act1.wave_step != bk_act0.wave_step || bk_act1.drip_y != bk_act0.drip_y
+    assert !same_pixels(act0_img, act1_img)
+    d.tick(6000)
+    let .Some(bk_idle) = bag_kitty_key(d, d.totals(), bag_112, 20, 40) else { assert false }
+    let idle_img = render_bag_rgba(bk_idle)
+    assert !bk_idle.busy && bk_idle.show_contents && !same_pixels(act1_img, idle_img) && !same_pixels(empty_img, idle_img)
+
+    a.resize(80, 24)
+    frame(mut a, mut s)
+    assert bag_kitty_key(s, s.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 10, 20).is_some()
+    a.resize(60, 18)
+    frame(mut a, mut s)
+    assert bag_kitty_key(s, s.totals(), tui.canvas_area(a.rt.view.decl, a.rt.laid, tui.ROOT_ID.child("bag")), 10, 20).is_none()
 
     let l_full = layout(112, 32, false)
     let sg_full = stop_geom_for(l_full, true)

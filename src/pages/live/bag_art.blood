@@ -1,0 +1,327 @@
+namespace bloodbank.pages.live
+
+@derive(Eq, Copy)
+pub struct DropKittyKey {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub box_w: u64,
+    pub box_h: u64,
+}
+
+@derive(Eq, Copy)
+pub struct BagKittyKey {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub box_w: u64,
+    pub box_h: u64,
+    pub show_contents: bool,
+    pub show_shade: bool,
+    pub goal_y: u8,
+    pub surface_y: u8,
+    pub busy: bool,
+    pub strength_q: u8,
+    pub wave_step: u8,
+    pub drip_y: u8,
+}
+
+priv fn drect(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, vs: i64,
+              x: i64, y: i64, w: i64, h: i64, rgb: u32) {
+    c.fill_rect(ox + x * vs, oy + y * vs, w * vs, h * vs, rgb, 255)
+}
+
+// Header drop logo mapped from assets/icons/bloodbank-mark.svg viewBox="7 3 18 26".
+pub fn drop_kitty_key(s: bloodbank.features.prune.State, area: Option<ui.tokens.Area>,
+                      cell_w: u32, cell_h: u32) -> Option<DropKittyKey> {
+    if !s.kitty_graphics { return .None }
+    let .Some(a) = area else { return .None }
+    if a.w < 4 || a.h != 3 { return .None }
+    let (px_cw, px_ch) = phys_cell(cell_w, cell_h)
+    .Some(DropKittyKey {
+        x: a.x,
+        y: a.y,
+        w: a.w,
+        h: a.h,
+        box_w: a.w.to_u64() * px_cw,
+        box_h: a.h.to_u64() * px_ch,
+    })
+}
+
+pub fn render_drop_rgba(key: DropKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
+    let vs = std.num.max(1u64, std.num.min(key.box_w / 18, key.box_h / 26))
+    let iv = vs.to_i64()
+    let ox = (key.box_w - 18 * vs).to_i64() / 2
+    let oy = (key.box_h - 26 * vs).to_i64() / 2
+    let c = bloodbank.shared.ui.RgbaCanvas.new(key.box_w, key.box_h)
+
+    // 1. Crimson body (0xec143c), shifted by (-7, -3).
+    drect(mut c, ox, oy, iv, 8, 1, 2, 2, 0xec143c)
+    drect(mut c, ox, oy, iv, 7, 3, 4, 2, 0xec143c)
+    drect(mut c, ox, oy, iv, 6, 5, 6, 1, 0xec143c)
+    drect(mut c, ox, oy, iv, 5, 6, 8, 2, 0xec143c)
+    drect(mut c, ox, oy, iv, 4, 8, 10, 1, 0xec143c)
+    drect(mut c, ox, oy, iv, 3, 9, 12, 2, 0xec143c)
+    drect(mut c, ox, oy, iv, 2, 11, 14, 1, 0xec143c)
+    drect(mut c, ox, oy, iv, 1, 12, 16, 2, 0xec143c)
+    drect(mut c, ox, oy, iv, 0, 14, 18, 6, 0xec143c)
+    drect(mut c, ox, oy, iv, 1, 20, 16, 2, 0xec143c)
+    drect(mut c, ox, oy, iv, 2, 22, 14, 1, 0xec143c)
+    drect(mut c, ox, oy, iv, 3, 23, 12, 1, 0xec143c)
+    drect(mut c, ox, oy, iv, 5, 24, 8, 1, 0xec143c)
+
+    // 2. Deep lower shading (0xa50629).
+    drect(mut c, ox, oy, iv, 0, 18, 1, 2, 0xa50629)
+    drect(mut c, ox, oy, iv, 17, 18, 1, 2, 0xa50629)
+    drect(mut c, ox, oy, iv, 1, 20, 1, 2, 0xa50629)
+    drect(mut c, ox, oy, iv, 16, 20, 1, 2, 0xa50629)
+    drect(mut c, ox, oy, iv, 2, 22, 2, 1, 0xa50629)
+    drect(mut c, ox, oy, iv, 14, 22, 2, 1, 0xa50629)
+    drect(mut c, ox, oy, iv, 3, 23, 12, 1, 0xa50629)
+    drect(mut c, ox, oy, iv, 5, 24, 8, 1, 0xa50629)
+
+    // 3. Left specular glint (0xff6976).
+    drect(mut c, ox, oy, iv, 8, 3, 1, 2, 0xff6976)
+    drect(mut c, ox, oy, iv, 6, 6, 1, 2, 0xff6976)
+    drect(mut c, ox, oy, iv, 4, 9, 1, 2, 0xff6976)
+    drect(mut c, ox, oy, iv, 2, 12, 1, 6, 0xff6976)
+
+    // 4. Signature 10x10 cream cross (0xffefdf).
+    drect(mut c, ox, oy, iv, 7, 11, 4, 10, 0xffefdf)
+    drect(mut c, ox, oy, iv, 4, 14, 10, 4, 0xffefdf)
+    c
+}
+
+priv fn brect(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, vs: i64,
+              x: i64, y: i64, w: i64, h: i64, rgb: u32) {
+    c.fill_rect(ox + (x - 9) * vs, oy + (y + 1) * vs, w * vs, h * vs, rgb, 255)
+}
+
+priv fn bag_bottom(x: i64) -> i64 {
+    if x < 41 || x >= 87 { 75 } else if x < 52 || x >= 76 { 78 } else { 80 }
+}
+
+priv fn bag_shade_top(x: i64) -> i64 {
+    if x < 41 { 67 } else if x < 49 { 70 } else if x < 79 { 72 } else if x < 86 { 69 } else { 64 }
+}
+
+// Collection blood bag mapped verbatim from v4.html viewBox="9 -1 110 114".
+pub fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals,
+                     area: Option<ui.tokens.Area>, cell_w: u32, cell_h: u32) -> Option<BagKittyKey> {
+    if !s.kitty_graphics { return .None }
+    let .Some(a) = area else { return .None }
+    if a.w < 19 || a.h < 10 { return .None }
+    let (px_cw, px_ch) = phys_cell(cell_w, cell_h)
+    let bw = std.num.max(1u64, std.num.min(a.w.to_u64(),
+        (a.h.to_u64() * px_ch * 110 + px_cw * 114 - 1) / (px_cw * 114)))
+    let bh = std.num.max(1u64, std.num.min(a.h.to_u64(),
+        (bw * px_cw * 114 + px_ch * 110 - 1) / (px_ch * 110)))
+    let bx = a.x + ((a.w.to_u64() - bw) / 2).to_u16()
+    let by = a.y + ((a.h.to_u64() - bh) / 2).to_u16()
+    let box_w = bw * px_cw
+    let box_h = bh * px_ch
+    while (box_w > 580 || box_h > 600) && box_w / 2 >= 220 && box_h / 2 >= 228 {
+        box_w /= 2
+        box_h /= 2
+    }
+    let show_contents = s.capacity > 0 && t.requested > 0
+    let cap_f = if s.capacity > 0 { s.capacity.to_f64() } else { 1.0 }
+    let show_shade = show_contents && t.reclaimed.to_f64() > cap_f * 0.22
+    let goal_y = std.num.clamp(
+        std.f64.round(80.0 - 54.0 * std.num.min(t.requested, s.capacity).to_f64() / cap_f).to_u64(),
+        24u64, 80u64,
+    ).to_u8()
+    let surface_y = std.num.clamp(
+        std.f64.round(80.0 - 54.0 * std.num.min(t.reclaimed, s.capacity).to_f64() / cap_f).to_u64(),
+        24u64, 80u64,
+    ).to_u8()
+    let busy = t.active > 0 && !s.no_anim
+    let strength = if busy && t.rate > 0.0 {
+        let rem = t.requested.saturating_sub(t.reclaimed).to_f64()
+        s.energy * std.num.min(1.0, rem / (0.4 * t.rate))
+    } else { 0.0 }
+    let strength_q = if busy {
+        std.num.min(255u64, std.f64.round(strength * 10.0).to_u64()).to_u8()
+    } else { 0u8 }
+    let wave_step = if !busy || strength_q == 0 {
+        0u8
+    } else {
+        (std.f64.floor(s.wave_phase * 24.0).to_u64() % 24).to_u8()
+    }
+    let drip_y = if busy {
+        std.num.min(6u64, std.f64.floor(6.0 * s.drip_phase).to_u64()).to_u8()
+    } else { 255u8 }
+    .Some(BagKittyKey {
+        x: bx,
+        y: by,
+        w: bw.to_u16(),
+        h: bh.to_u16(),
+        box_w,
+        box_h,
+        show_contents,
+        show_shade,
+        goal_y,
+        surface_y,
+        busy,
+        strength_q,
+        wave_step,
+        drip_y,
+    })
+}
+
+pub fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
+    let vs = std.num.max(1u64, std.num.min(key.box_w / 110, key.box_h / 114))
+    let iv = vs.to_i64()
+    let ox = (key.box_w - 110 * vs).to_i64() / 2
+    let oy = (key.box_h - 114 * vs).to_i64() / 2
+    let c = bloodbank.shared.ui.RgbaCanvas.new(key.box_w, key.box_h)
+
+    // 1. Top rail, hanger collar, and hanger hook.
+    brect(mut c, ox, oy, iv, 10, 4, 108, 1, 0x33404b)
+    brect(mut c, ox, oy, iv, 61, 0, 6, 4, 0x8699af)
+    brect(mut c, ox, oy, iv, 63, 4, 3, 7, 0xc5d8e0)
+    brect(mut c, ox, oy, iv, 58, 11, 6, 3, 0xc5d8e0)
+    brect(mut c, ox, oy, iv, 56, 8, 3, 4, 0xc5d8e0)
+    brect(mut c, ox, oy, iv, 58, 6, 3, 3, 0xc5d8e0)
+
+    // 2. Outer weld (0xacbdcb).
+    brect(mut c, ox, oy, iv, 60, 10, 8, 3, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 54, 13, 20, 2, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 45, 15, 38, 2, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 38, 17, 52, 3, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 35, 20, 58, 4, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 33, 24, 62, 52, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 35, 76, 58, 4, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 39, 80, 50, 3, 0xacbdcb)
+    brect(mut c, ox, oy, iv, 51, 83, 26, 3, 0xacbdcb)
+
+    // 3. Inner shell (0x354252).
+    brect(mut c, ox, oy, iv, 61, 12, 6, 3, 0x354252)
+    brect(mut c, ox, oy, iv, 55, 15, 18, 2, 0x354252)
+    brect(mut c, ox, oy, iv, 45, 17, 38, 2, 0x354252)
+    brect(mut c, ox, oy, iv, 39, 19, 50, 3, 0x354252)
+    brect(mut c, ox, oy, iv, 37, 22, 54, 4, 0x354252)
+    brect(mut c, ox, oy, iv, 35, 26, 58, 48, 0x354252)
+    brect(mut c, ox, oy, iv, 37, 74, 54, 5, 0x354252)
+    brect(mut c, ox, oy, iv, 42, 79, 44, 2, 0x354252)
+    brect(mut c, ox, oy, iv, 53, 81, 22, 3, 0x354252)
+
+    // 4. Eyelet and interior cavity.
+    brect(mut c, ox, oy, iv, 61, 13, 6, 2, 0x101620)
+    brect(mut c, ox, oy, iv, 39, 24, 50, 51, 0x536477)
+    brect(mut c, ox, oy, iv, 41, 25, 46, 49, 0x233142)
+
+    // 5. Liquid clipped to #bag-interior (x in [38, 90), y in [24, bottom(x))).
+    if key.show_contents {
+        let w_frac = key.wave_step.to_f64() / 24.0
+        let angle = w_frac * 6.283185307
+        let strength = key.strength_q.to_f64() / 10.0
+        let goal_y = key.goal_y.to_i64()
+        let surface_y = key.surface_y.to_i64()
+        for col_x in 38i64..90 {
+            let bot = bag_bottom(col_x)
+            if goal_y < bot {
+                let p_top = std.num.max(24i64, goal_y)
+                brect(mut c, ox, oy, iv, col_x, p_top, 1, bot - p_top, 0x512337)
+            }
+            let wx = 38 + ((col_x - 38) / 3) * 3
+            let fx = wx.to_f64()
+            let crest = std.f64.round(strength * (0.85 * std.f64.sin((fx - 38.0) * 0.15 - angle) + 0.32 * std.f64.sin(fx * 0.35 + angle))).to_i64()
+            let top = std.num.max(24i64, surface_y + crest)
+            if top < bot {
+                brect(mut c, ox, oy, iv, col_x, top, 1, bot - top, 0xec143c)
+                brect(mut c, ox, oy, iv, col_x, top, 1, std.num.min(2i64, bot - top), 0xff6976)
+            }
+            if key.show_shade {
+                let shade_top = std.num.max(top, bag_shade_top(col_x))
+                if shade_top < bot {
+                    brect(mut c, ox, oy, iv, col_x, shade_top, 1, bot - shade_top, 0xa50629)
+                }
+            }
+        }
+        if strength > 2.0 {
+            for (sx, off) in [(46i64, 0.0f64), (79i64, 0.5f64)] {
+                let ph = w_frac + off
+                let f = ph - std.f64.floor(ph)
+                if f >= 0.42 { continue }
+                let lift = std.f64.round(5.0 * (strength - 2.0) * std.f64.sin(3.14159265 * f / 0.42)).to_i64()
+                if lift > 1 {
+                    let fx = (38 + ((sx - 38) / 3) * 3).to_f64()
+                    let crest = std.f64.round(strength * (0.85 * std.f64.sin((fx - 38.0) * 0.15 - angle) + 0.32 * std.f64.sin(fx * 0.35 + angle))).to_i64()
+                    let sy = std.num.max(24i64, surface_y + crest - lift - 1)
+                    for dx in 0i64..2 {
+                        let px = sx + dx
+                        let bot = bag_bottom(px)
+                        if sy < bot {
+                            brect(mut c, ox, oy, iv, px, sy, 1, std.num.min(2i64, bot - sy), 0xff7785)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Dashed goal line when actively draining.
+    if key.busy {
+        let gx = 28i64
+        while gx < 100 {
+            let gw = std.num.min(3i64, 100 - gx)
+            brect(mut c, ox, oy, iv, gx, key.goal_y.to_i64(), gw, 1, 0xff96a3)
+            gx += 5
+        }
+    }
+
+    // 7. Glass reflections.
+    brect(mut c, ox, oy, iv, 37, 26, 2, 44, 0xedfbff)
+    brect(mut c, ox, oy, iv, 41, 28, 2, 28, 0xffaeb6)
+    brect(mut c, ox, oy, iv, 41, 59, 2, 5, 0xff889c)
+    brect(mut c, ox, oy, iv, 90, 26, 1, 48, 0xf9abb3)
+
+    // 8. Twelve inner measurement ticks.
+    for i in 0i64..12 {
+        let ty = 29 + i * 4
+        if i % 2 == 0 {
+            brect(mut c, ox, oy, iv, 81, ty, 6, 1, 0xfcdce3)
+        } else {
+            brect(mut c, ox, oy, iv, 84, ty, 3, 1, 0xfcdce3)
+        }
+    }
+
+    // 9. Cream label, drop shadow, red cross, and 11-bar barcode.
+    brect(mut c, ox, oy, iv, 50, 45, 27, 24, 0x960824)
+    brect(mut c, ox, oy, iv, 49, 44, 27, 23, 0xffefdf)
+    brect(mut c, ox, oy, iv, 60, 47, 5, 13, 0xdc1030)
+    brect(mut c, ox, oy, iv, 56, 51, 13, 5, 0xdc1030)
+    for (bx, bw) in [
+        (52i64, 1i64), (54, 1), (56, 2), (58, 1), (60, 1), (62, 1),
+        (64, 2), (66, 2), (68, 2), (70, 1), (72, 1),
+    ] {
+        brect(mut c, ox, oy, iv, bx, 62, bw, 3, 0x383240)
+    }
+
+    // 10. Bottom ports, drip chamber, and active falling drop.
+    let tip = if key.busy { 0xff3859u32 } else { 0x8399acu32 }
+    brect(mut c, ox, oy, iv, 49, 84, 6, 5, 0x97acc1)
+    brect(mut c, ox, oy, iv, 48, 88, 8, 2, 0xe2495e)
+    brect(mut c, ox, oy, iv, 61, 85, 6, 5, 0xbdcddd)
+    brect(mut c, ox, oy, iv, 59, 89, 10, 15, 0x8c9eb1)
+    brect(mut c, ox, oy, iv, 60, 91, 8, 11, 0x182031)
+    brect(mut c, ox, oy, iv, 60, 100, 8, 3, tip)
+    brect(mut c, ox, oy, iv, 62, 104, 4, 3, 0x93a5b9)
+    brect(mut c, ox, oy, iv, 63, 107, 2, 5, tip)
+    if key.busy && key.drip_y <= 6 {
+        let dy = key.drip_y.to_i64()
+        brect(mut c, ox, oy, iv, 63, 92 + dy, 2, 3, 0xff3859)
+        brect(mut c, ox, oy, iv, 62, 94 + dy, 4, 2, 0xff3859)
+    }
+
+    // 11. Twenty outer side ticks.
+    for i in 0i64..10 {
+        let ty = 24 + i * 6
+        brect(mut c, ox, oy, iv, 16, ty, 4, 1, 0x435665)
+        brect(mut c, ox, oy, iv, 109, ty, 4, 1, 0x435665)
+    }
+    c
+}

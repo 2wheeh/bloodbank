@@ -503,7 +503,7 @@ fn after_paint(s: bloodbank.features.prune.State, t: bloodbank.features.prune.To
         bag(s, t, area, mut grid, mono)
     }
     tui.paint_canvas(d, laid, tui.ROOT_ID.child("drop"), mut g) { area, mut grid =>
-        drop(area, mut grid, mono)
+        drop(area, mut grid, mono, s.kitty_graphics)
     }
     if s.scanning && s.stop_visible() {
         tui.paint_canvas(d, laid, tui.ROOT_ID.child("stop_ov").child("stop"), mut g) { area, mut grid =>

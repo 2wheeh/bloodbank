@@ -214,12 +214,15 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pru
     }
 }
 
-priv fn kitty_cleanup(mut host: terminal.Host, mut buf: std.bytes.Bytes, id: u32) needs {
+priv fn kitty_cleanup(mut host: terminal.Host, mut buf: std.bytes.Bytes,
+                      drop_id: u32, bag_id: u32, stop_id: u32) needs {
     terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
 } {
-    if id == 0 { return }
+    if drop_id == 0 && bag_id == 0 && stop_id == 0 { return }
     buf.clear()
-    bloodbank.shared.ui.kitty_write_delete(mut buf, id, false)
+    if drop_id != 0 { bloodbank.shared.ui.kitty_write_delete(mut buf, drop_id, false) }
+    if bag_id != 0 { bloodbank.shared.ui.kitty_write_delete(mut buf, bag_id, false) }
+    if stop_id != 0 { bloodbank.shared.ui.kitty_write_delete(mut buf, stop_id, false) }
     let _ = host.write(buf.view_of())
 }
 
@@ -234,9 +237,15 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
     let last = host.now()
     let last_progress: terminal.ProgressState = .Hidden
     let scan_cancelled_sent = false
-    let kitty_active_id = 0u32
-    let kitty_next_id = 9001u32
-    let kitty_last_key: Option<bloodbank.pages.live.StopKittyKey> = .None
+    let drop_active_id = 0u32
+    let drop_next_id = 9101u32
+    let drop_last_key: Option<bloodbank.pages.live.DropKittyKey> = .None
+    let bag_active_id = 0u32
+    let bag_next_id = 9201u32
+    let bag_last_key: Option<bloodbank.pages.live.BagKittyKey> = .None
+    let stop_active_id = 0u32
+    let stop_next_id = 9001u32
+    let stop_last_key: Option<bloodbank.pages.live.StopKittyKey> = .None
     let kitty_force_place = false
     let kitty_buf = std.bytes.Bytes.new()
     let ws0 = host.size()
@@ -278,7 +287,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
         }
         state.dispatch(mail.commands)
         if rt.modes.want != 0 && !host.apply(mut rt.modes) {
-            kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+            kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
             return 2
         }
         if rt.is_dirty() {
@@ -291,41 +300,76 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             if last_progress != progress {
                 // Host owns exit/suspend cleanup and replays progress on resume.
                 if !host.set_progress(progress) {
-                    kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+                    kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
                     return 2
                 }
                 last_progress = progress
             }
             bloodbank.pages.live.render(mut rt, mut state, host.now())
             if !rt.flush(mut host) {
-                kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+                kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
                 return 2
             }
             let l = bloodbank.pages.live.layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
-            let next_key = bloodbank.pages.live.stop_kitty_key(state, l, cell_w, cell_h)
-            if next_key.is_some() {
-                if kitty_force_place || kitty_last_key != next_key {
-                    let sg = bloodbank.pages.live.stop_geom_for(l, true)
-                    let canvas = bloodbank.pages.live.render_stop_rgba(state, sg, cell_w, cell_h)
-                    let sync = rt.caps.should_sync_output(.Plain)
-                    kitty_buf.clear()
-                    bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, kitty_next_id, kitty_active_id, sg.x, sg.y, sg.w, sg.h, sync)
-                    if !host.write(kitty_buf.view_of()) { return 2 }
-                    terminal.encoder_forget(mut rt.enc)
-                    kitty_active_id = kitty_next_id
-                    kitty_next_id = if kitty_next_id == 9001 { 9002 } else { 9001 }
-                    kitty_last_key = move next_key
-                    kitty_force_place = false
-                }
-            } else if kitty_active_id != 0 {
+            let drop_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("drop"))
+            let bag_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("bag"))
+            let next_drop = bloodbank.pages.live.drop_kitty_key(state, drop_area, cell_w, cell_h)
+            let next_bag = bloodbank.pages.live.bag_kitty_key(state, totals, bag_area, cell_w, cell_h)
+            let next_stop = bloodbank.pages.live.stop_kitty_key(state, l, cell_w, cell_h)
+
+            let update_drop = if next_drop.is_some() { kitty_force_place || drop_last_key != next_drop } else { drop_active_id != 0 }
+            let update_bag = if next_bag.is_some() { kitty_force_place || bag_last_key != next_bag } else { bag_active_id != 0 }
+            let update_stop = if next_stop.is_some() { kitty_force_place || stop_last_key != next_stop } else { stop_active_id != 0 }
+
+            if update_drop || update_bag || update_stop {
                 let sync = rt.caps.should_sync_output(.Plain)
                 kitty_buf.clear()
-                bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, kitty_active_id, sync)
+                if sync { kitty_buf.push_str("\u{1b}[?2026h") }
+                if update_drop {
+                    if next_drop is .Some(dk) {
+                        let canvas = bloodbank.pages.live.render_drop_rgba(dk)
+                        bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, drop_next_id, drop_active_id, dk.x, dk.y, dk.w, dk.h, false)
+                        drop_active_id = drop_next_id
+                        drop_next_id = if drop_next_id == 9101 { 9102 } else { 9101 }
+                        drop_last_key = .Some(dk)
+                    } else {
+                        bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, drop_active_id, false)
+                        drop_active_id = 0
+                        drop_last_key = .None
+                    }
+                }
+                if update_bag {
+                    if next_bag is .Some(bk) {
+                        let canvas = bloodbank.pages.live.render_bag_rgba(bk)
+                        bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, bag_next_id, bag_active_id, bk.x, bk.y, bk.w, bk.h, false)
+                        bag_active_id = bag_next_id
+                        bag_next_id = if bag_next_id == 9201 { 9202 } else { 9201 }
+                        bag_last_key = .Some(bk)
+                    } else {
+                        bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, bag_active_id, false)
+                        bag_active_id = 0
+                        bag_last_key = .None
+                    }
+                }
+                if update_stop {
+                    if next_stop.is_some() {
+                        let sg = bloodbank.pages.live.stop_geom_for(l, true)
+                        let canvas = bloodbank.pages.live.render_stop_rgba(state, sg, cell_w, cell_h)
+                        bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, stop_next_id, stop_active_id, sg.x, sg.y, sg.w, sg.h, false)
+                        stop_active_id = stop_next_id
+                        stop_next_id = if stop_next_id == 9001 { 9002 } else { 9001 }
+                        stop_last_key = move next_stop
+                    } else {
+                        bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, stop_active_id, false)
+                        stop_active_id = 0
+                        stop_last_key = .None
+                    }
+                }
+                if sync { kitty_buf.push_str("\u{1b}[?2026l") }
                 if !host.write(kitty_buf.view_of()) { return 2 }
                 terminal.encoder_forget(mut rt.enc)
-                kitty_active_id = 0
-                kitty_last_key = .None
             }
+            kitty_force_place = false
         }
         let counters_only = state.scanning && state.no_anim
         let next = if state.stop_animating() { last.saturating_add(STOP_FRAME_NS) }
@@ -335,7 +379,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
         let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now().saturating_add(1_000_000) } else { next })
         rt.compact_rx()
         if rt.poll_host(mut host, wake, until, mut scratch) < 0 {
-            kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+            kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
             return 2
         }
         let now = host.now()
@@ -380,12 +424,12 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             // Keep decoding keys and host reports, then repaint before polling.
             if rt.layout_dirty && ev is .Mouse { continue }
             if bloodbank.pages.live.route(mut rt, mut state, ev) {
-                kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+                kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
                 return if state.totals().failed > 0 { 1 } else { 0 }
             }
         }
         if progressed { rt.mark_dirty() }
     }
-    kitty_cleanup(mut host, mut kitty_buf, kitty_active_id)
+    kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
     2
 }
