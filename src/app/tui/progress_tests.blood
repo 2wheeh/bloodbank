@@ -57,3 +57,77 @@ test "quitting during a scan clears OSC progress on the terminal" {
         assert scan < raw.len && std.bytes.find(raw, scan, raw.len, b"\x1b]9;4;0;0\x1b\\") < raw.len
     }
 }
+
+test "t3code embedded terminal defaults to block glyphs without affecting external terminals or overrides" {
+    let t3 = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "t3code")
+        resolve_caps(.{})
+    }
+    assert t3.glyphs == .Block && t3.glyph_override
+    let _ = t3.apply_event(.TermVersion { kind: .Libghostty, major: 0, minor: 1, patch: 0 })
+    assert t3.glyphs == .Block
+    let _ = t3.apply_event(.TermVersion { kind: .Ghostty, major: 1, minor: 3, patch: 0 })
+    assert t3.glyphs == .Block
+
+    let desktop = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("__CFBundleIdentifier", "com.t3tools.t3code")
+        resolve_caps(.{})
+    }
+    assert desktop.glyphs == .Block && desktop.glyph_override
+
+    let forced_octant = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "t3code")
+        std.sys.Env.Test.set("BLOOD_TERM_GLYPHS", "octant")
+        resolve_caps(.{})
+    }
+    assert forced_octant.glyphs == .Octant && forced_octant.glyph_override
+
+    let forced_ascii = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "t3code")
+        std.sys.Env.Test.set("BLOOD_TERM_GLYPHS", "octant")
+        resolve_caps(.{ ascii: true })
+    }
+    assert forced_ascii.glyphs == .Ascii && forced_ascii.glyph_override
+
+    let ext_ghostty = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-ghostty")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("T3CODE_CLI_PATH", "/usr/bin/t3")
+        std.sys.Env.Test.set("__CFBundleIdentifier", "com.t3tools.t3code")
+        resolve_caps(.{})
+    }
+    assert ext_ghostty.glyphs == .Octant && !ext_ghostty.glyph_override
+
+    let ext_ghostty_term = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "ghostty")
+        std.sys.Env.Test.set("__CFBundleIdentifier", "com.mitchellh.ghostty")
+        std.sys.Env.Test.set("T3CODE_CLI_PATH", "/usr/bin/t3")
+        resolve_caps(.{})
+    }
+    assert ext_ghostty_term.glyphs == .Octant && !ext_ghostty_term.glyph_override
+
+    let ext_kitty = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-kitty")
+        std.sys.Env.Test.set("KITTY_WINDOW_ID", "1")
+        std.sys.Env.Test.set("TERM_PROGRAM", "t3code")
+        std.sys.Env.Test.set("T3CODE_CLI_PATH", "/usr/bin/t3")
+        resolve_caps(.{})
+    }
+    assert !ext_kitty.glyph_override
+    let _ = ext_kitty.apply_event(.TermVersion { kind: .Kitty, major: 0, minor: 40, patch: 0 })
+    assert ext_kitty.glyphs == .Octant
+
+    let ext_wezterm = provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        std.sys.Env.Test.set("TERM_PROGRAM", "WezTerm")
+        std.sys.Env.Test.set("T3CODE_CLI_PATH", "/usr/bin/t3")
+        resolve_caps(.{})
+    }
+    assert ext_wezterm.glyphs == .Octant && !ext_wezterm.glyph_override
+}

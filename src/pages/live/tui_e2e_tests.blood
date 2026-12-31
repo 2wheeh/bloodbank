@@ -101,6 +101,15 @@ test "canvas follows the worker clock, settles at idle and respects glyph and mo
             if glyphs == .Ascii { assert ch < 128 }
             if glyphs == .Block { assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f) }
         }
+        if glyphs != .Ascii {
+            let drop = sprite(a, "drop")
+            assert !drop.trim().is_empty()
+            if glyphs == .Block {
+                for ch in drop.chars() {
+                    assert ch == 32 || (ch >= 0x2580 && ch <= 0x259f)
+                }
+            }
+        }
         advance(mut a, mut s, 250)
         assert s.energy == 1.0 && s.wave_phase > 0.1 && s.drip_phase > 0.25
         input(mut a, mut s, b" jjj ")
@@ -244,6 +253,14 @@ test "scan animates one trace across resizes, streams counts and locks actions u
             assert a.contains("+0.0 GB") && !sprite(a).trim().is_empty()
             let first = sprite(a, "scan")
             assert !first.trim().is_empty() && first.str_width() == 42*6
+            a.rt.grid.glyphs = .Block
+            frame(mut a, mut s)
+            let block_scan = sprite(a, "scan")
+            assert block_scan == first
+            for ch in block_scan.chars() {
+                assert ch == 32 || (ch >= 0x2800 && ch <= 0x28ff)
+            }
+            a.rt.grid.glyphs = .Octant
             input(mut a, mut s, b"j\t/as \x1b[<0;12;4M")
             assert s.scope == .All && !s.editing && s.order == .Size && s.older_hours == 0
             s.scan_found = 7

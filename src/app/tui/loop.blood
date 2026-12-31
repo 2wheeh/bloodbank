@@ -42,6 +42,46 @@ priv fn finish(move host: terminal.Host, status: u8) -> u8 needs {
     2
 }
 
+priv fn env_nonempty(name: str) -> bool needs { std.sys.Env } {
+    std.sys.Env.var(name) is .Some(value) && !value.is_empty()
+}
+
+priv fn native_octant_terminal(term: str, program: str, has_kitty: bool) -> bool {
+    has_kitty
+        || term.starts_with("xterm-kitty") || term.starts_with("kitty")
+        || term.starts_with("xterm-ghostty") || term.starts_with("ghostty")
+        || term.starts_with("wezterm") || program.eq_ignore_ascii_case("wezterm")
+}
+
+priv fn t3code_embedded_terminal() -> bool needs { std.sys.Env } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    if native_octant_terminal(term, program, env_nonempty("KITTY_WINDOW_ID")) {
+        return false
+    }
+    if program.eq_ignore_ascii_case("t3code") || program.eq_ignore_ascii_case("t3 code") {
+        return true
+    }
+    let bundle = std.sys.Env.var("__CFBundleIdentifier") ?? ""
+    if bundle == "com.t3tools.t3code" { return true }
+    let has_t3 = env_nonempty("T3CODE_DESKTOP_HOST_SCOPE")
+        || env_nonempty("T3CODE_CLI_PATH")
+        || env_nonempty("T3CODE_THREAD_ID")
+    has_t3 && program.is_empty()
+}
+
+fn resolve_caps(options: Options) -> terminal.Caps needs { std.sys.Env } {
+    let caps = terminal.caps_from_env()
+    if options.ascii {
+        caps.glyphs = .Ascii
+        caps.glyph_override = true
+    } else if !caps.glyph_override && t3code_embedded_terminal() {
+        caps.glyphs = .Block
+        caps.glyph_override = true
+    }
+    caps
+}
+
 fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bprune.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio, std.sys.Random,
@@ -61,8 +101,7 @@ fn run(options: Options, move plan: Option<bprune.features.scan.Plan>) -> u8 nee
     defer std.sync.Channel.release(move stop)
     let mail = Mailbox { reports, commands, events, disk, stop }
     let cfg = tui.RunConfig { title: "bprune" }
-    let caps = terminal.caps_from_env()
-    if options.ascii { caps.glyphs = .Ascii; caps.glyph_override = true }
+    let caps = resolve_caps(options)
     let host = tui.open_host(cfg)
     if !host.is_tty() { return finish(move host, 2) }
     let size = host.size()

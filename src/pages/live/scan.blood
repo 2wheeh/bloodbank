@@ -95,7 +95,12 @@ fn trace(s: bprune.features.prune.State, a: ui.tokens.Area, mut g: terminal.Grid
             let style = terminal.style_fg_bg(terminal.hex_color(colors[ink.to_u64()]), terminal.hex_color(bprune.shared.ui.BG_RGB))
             if mono && ink <= 2 { style.attr = terminal.ATTR_DIM }
             if mono && ink >= 5 { style.attr = terminal.ATTR_BOLD }
-            terminal.put_braille(mut g, a.x.to_u64()+x, a.y.to_u64()+y, p.dots[i], style)
+            if g.glyphs == .Ascii {
+                terminal.put_braille(mut g, a.x.to_u64()+x, a.y.to_u64()+y, p.dots[i], style)
+            } else {
+                terminal.put_char(mut g, a.x.to_u64()+x, a.y.to_u64()+y,
+                    std.text.Char(terminal.braille_char(p.dots[i])), style)
+            }
         }
     }
 }
