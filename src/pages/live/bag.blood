@@ -127,7 +127,7 @@ priv fn bag_details(mut p: bloodbank.shared.ui.SubcellCanvas, busy: bool, drip: 
 }
 
 // Keep the barcode in its own terminal row. Its dark bars and the red
-// cross would otherwise compete for the same ink against the cream paper.
+// drop mark would otherwise compete for the same ink against the cream paper.
 priv fn bag_label(mut p: bloodbank.shared.ui.SubcellCanvas) {
     let left = bag_x(p, 49)/2*2
     let right = (bag_x(p, 76)+1)/2*2
@@ -138,13 +138,66 @@ priv fn bag_label(mut p: bloodbank.shared.ui.SubcellCanvas) {
     p.fill_u(left, top, right-left, height, 0xffefdf)
     let first = (top+p.step-1)/p.step*p.step
     let bars = if bottom-first >= p.step+3 { p.step } else { 0u64 }
-    let arm = (bottom-bars-first-1)/2
-    let half = arm/3
+    let sym_bot = bottom - bars
+    let sym_h = sym_bot.saturating_sub(first)
+    let sym_w = right.saturating_sub(left)
     let cx = (left+right)/2
-    let cy = first+arm
-    let wide = std.num.min(if p.step == 2 { arm*2 } else { arm }, (right-left)/2-1)
-    p.fill_u(cx-half, cy-arm, 2*half+1, 2*arm+1, 0xdc1030)
-    p.fill_u(cx-wide, cy-half, 2*wide+1, 2*half+1, 0xdc1030)
+    let red = 0xdc1030u32
+    let cream = 0xffefdfu32
+    if sym_h >= 12 && sym_w >= 14 {
+        // Large Octant (10x12 drop with symmetrical 6x6 cream cross).
+        let y0 = first + (sym_h - 12)/2
+        p.fill_u(cx-1, y0, 2, 1, red)
+        p.fill_u(cx-2, y0+1, 4, 1, red)
+        p.fill_u(cx-3, y0+2, 6, 1, red)
+        p.fill_u(cx-4, y0+3, 8, 1, red)
+        p.fill_u(cx-5, y0+4, 10, 6, red)
+        p.fill_u(cx-4, y0+10, 8, 1, red)
+        p.fill_u(cx-2, y0+11, 4, 1, red)
+        p.fill_u(cx-1, y0+4, 2, 6, cream)
+        p.fill_u(cx-3, y0+6, 6, 2, cream)
+    } else if sym_h >= 8 && sym_w >= 10 {
+        // Standard Octant (8x8 drop with crisp 4x4 cream cross).
+        let y0 = first + (sym_h - 8)/2
+        p.fill_u(cx-1, y0, 2, 1, red)
+        p.fill_u(cx-2, y0+1, 4, 1, red)
+        p.fill_u(cx-3, y0+2, 6, 1, red)
+        p.fill_u(cx-4, y0+3, 8, 3, red)
+        p.fill_u(cx-3, y0+6, 6, 1, red)
+        p.fill_u(cx-2, y0+7, 4, 1, red)
+        p.fill_u(cx-1, y0+2, 2, 4, cream)
+        p.fill_u(cx-2, y0+3, 4, 2, cream)
+    } else if sym_h >= 6 && sym_w >= 10 {
+        // Large Block (8x6 drop matching the header Block mark with 4x3 cream cross).
+        let y0 = first + (sym_h - 6)/2
+        p.fill_u(cx-1, y0, 2, 1, red)
+        p.fill_u(cx-2, y0+1, 4, 1, red)
+        p.fill_u(cx-3, y0+2, 6, 1, red)
+        p.fill_u(cx-4, y0+3, 8, 2, red)
+        p.fill_u(cx-3, y0+5, 6, 1, red)
+        p.fill_u(cx-1, y0+2, 2, 3, cream)
+        p.fill_u(cx-2, y0+3, 4, 1, cream)
+    } else if sym_h >= 4 && sym_w >= 12 {
+        // Standard Block (8x4 enclosed drop with cream center).
+        let y0 = first + (sym_h - 4)/2
+        p.fill_u(cx-1, y0, 2, 1, red)
+        p.fill_u(cx-3, y0+1, 6, 1, red)
+        p.fill_u(cx-4, y0+2, 8, 1, red)
+        p.fill_u(cx-3, y0+3, 6, 1, red)
+        p.fill_u(cx-1, y0+1, 2, 2, cream)
+    } else if sym_h >= 4 && sym_w >= 8 {
+        // Compact Octant (6x4 enclosed drop with cream center).
+        let y0 = first + (sym_h - 4)/2
+        p.fill_u(cx-1, y0, 2, 1, red)
+        p.fill_u(cx-3, y0+1, 6, 2, red)
+        p.fill_u(cx-2, y0+3, 4, 1, red)
+        p.fill_u(cx-1, y0+1, 2, 2, cream)
+    } else if sym_h >= 2 && sym_w >= 6 {
+        // Compact Block (4x2 drop silhouette).
+        let y0 = first + (sym_h - 2)/2
+        p.fill_u(cx-1, y0, 2, 1, red)
+        p.fill_u(cx-2, y0+1, 4, 1, red)
+    }
     if bars > 0 {
         let x = left+1
         while x < right-1 {
@@ -203,7 +256,7 @@ priv fn blit_sprite(p: bloodbank.shared.ui.SubcellCanvas, a: ui.tokens.Area, mut
             let row = a.y.to_u64()+y
             if g.glyphs == .Ascii && x == (cols-1)/2 && y == cross_row {
                 terminal.put_char(mut g, x0+x, row, std.text.Char('+'),
-                    terminal.style_fg_bg(terminal.hex_color(0xdc1030), terminal.hex_color(0xffefdf)))
+                    terminal.style_fg_bg(terminal.hex_color(0xffefdf), terminal.hex_color(0xdc1030)))
                 continue
             }
             let (mask, fg, bg) = if mono || g.glyphs == .Ascii { silhouette(dots) }
