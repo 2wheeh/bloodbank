@@ -1,0 +1,342 @@
+namespace bloodbank.features.scan
+
+// Work-stealing DirFd sizing pool. Each output's root and any stolen
+// subdirectories share one bounded worker pool while preserving descriptor-
+// relative O_NOFOLLOW traversal and full ancestor identity verification.
+
+struct OutputSlot {
+    path: str,
+    entry: bloodbank.shared.EntryId,
+    base_depth: u64,
+    candidate: Option<bloodbank.shared.Candidate> = .None,
+    tree_id: Option<u64> = .None,
+    m: bloodbank.shared.sys.Measurement = .{},
+    pending_tasks: u64 = 1,
+    donated_parents: Vec<(str, bloodbank.shared.EntryId)> = [],
+    protected: bool = false,
+    cancelled: bool = false,
+    failed: bool = false,
+    stop: bool = false,
+    discard: bool = false,
+    scope_resolved: bool = true,
+    age_hours: u64 = 0,
+}
+
+enum ScanTask {
+    SizeRoot { out_idx: u64 },
+    SizeSubdir {
+        out_idx: u64,
+        dir: std.os.DirFd,
+        path: str,
+        entry: bloodbank.shared.EntryId,
+        depth: u64,
+        base_depth: u64,
+        ancestors: Vec<std.sys.FileId>,
+    },
+}
+
+priv fn close_scan_task(move task: ScanTask) needs { std.os.Libc } {
+    match move task {
+        .SizeRoot { .. } => (),
+        .SizeSubdir { dir, .. } => std.os.DirFd.close_quiet(move dir),
+    }
+}
+
+priv fn close_scan_send_err(move e: std.sync.SendError<ScanTask>) needs { std.os.Libc } {
+    let item = match move e {
+        std.sync.SendError.Closed { item } => item,
+        std.sync.SendError.Full { item } => item,
+    }
+    close_scan_task(move item)
+}
+
+priv fn reserve_queued_fd(queued_fds: std.sync.Atomic<u64>, max_queued: u64) -> bool {
+    if max_queued == 0 { return false }
+    let prev = queued_fds.fetch_add(1, .AcqRel)
+    if prev >= max_queued {
+        let _ = queued_fds.fetch_sub(1, .AcqRel)
+        return false
+    }
+    true
+}
+
+priv fn donate_size_subdir(
+    budget: bloodbank.shared.sys.SizeBudget, outputs: std.sync.Mutex<Vec<OutputSlot>>,
+    dir: std.os.DirFd, parent_path: str, parent_entry: bloodbank.shared.EntryId, parent_already_recorded: bool,
+    child: bloodbank.shared.sys.Child, out_idx: u64, depth: u64, base_depth: u64,
+    ancestors: [std.sys.FileId], stack: [bloodbank.shared.sys.Frame],
+    ch: std.sync.Channel<ScanTask>, outstanding: std.sync.Atomic<u64>,
+    queued_fds: std.sync.Atomic<u64>,
+) -> bool needs { std.os.Libc } fails { std.os.Errno, bloodbank.shared.sys.Stop } {
+    if !reserve_queued_fd(queued_fds, budget.queued_fds) { return false }
+    let next = dir.open_dir_at_nofollow(child.name) catch {
+        std.os.Errno { code } => {
+            let _ = queued_fds.fetch_sub(1, .AcqRel)
+            fail std.os.Errno { code }
+        },
+    }
+    let st = next.borrow().fstat() catch {
+        std.os.Errno { code } => {
+            std.os.DirFd.close_quiet(move next)
+            let _ = queued_fds.fetch_sub(1, .AcqRel)
+            fail std.os.Errno { code }
+        },
+    }
+    if bloodbank.shared.sys.file_id(st) != child.id || !bloodbank.shared.sys.resident(st, child.id.dev) {
+        std.os.DirFd.close_quiet(move next)
+        let _ = queued_fds.fetch_sub(1, .AcqRel)
+        fail bloodbank.shared.sys.Stop.Changed
+    }
+    let mounted = bloodbank.shared.sys.mount_root(next) catch {
+        std.os.Errno { code } => {
+            std.os.DirFd.close_quiet(move next)
+            let _ = queued_fds.fetch_sub(1, .AcqRel)
+            fail std.os.Errno { code }
+        },
+    }
+    if mounted {
+        std.os.DirFd.close_quiet(move next)
+        let _ = queued_fds.fetch_sub(1, .AcqRel)
+        fail bloodbank.shared.sys.Stop.Protected
+    }
+    let sub_ancestors = Vec.new<std.sys.FileId>()
+    for a in ancestors { sub_ancestors.push(a) }
+    for f in stack { sub_ancestors.push(.{ dev: f.entry.dev, low: f.entry.ino }) }
+    outputs.with { mut outs =>
+        outs[out_idx].pending_tasks += 1
+        if !parent_already_recorded {
+            outs[out_idx].donated_parents.push((parent_path.clone(), parent_entry))
+        }
+    }
+    let _ = outstanding.fetch_add(1, .AcqRel)
+    let task = ScanTask.SizeSubdir {
+        out_idx, dir: move next, path: std.path.join(parent_path, child.name),
+        entry: bloodbank.shared.sys.identity(st), depth, base_depth, ancestors: move sub_ancestors,
+    }
+    if ch.send(move task) is .Err(e) {
+        close_scan_send_err(move e)
+        let _ = queued_fds.fetch_sub(1, .AcqRel)
+        let _ = outstanding.fetch_sub(1, .AcqRel)
+        outputs.with { mut outs => outs[out_idx].pending_tasks = outs[out_idx].pending_tasks.saturating_sub(1) }
+        fail bloodbank.shared.sys.Stop.Cancelled
+    }
+    true
+}
+
+priv fn walk_size_in_pool(
+    ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>, budget: bloodbank.shared.sys.SizeBudget,
+    outputs: std.sync.Mutex<Vec<OutputSlot>>,
+    mut m: bloodbank.shared.sys.Measurement, mut dir: std.os.DirFd, start_path: str, entry: bloodbank.shared.EntryId,
+    out_idx: u64, start_depth: u64, base_depth: u64, ancestors: [std.sys.FileId],
+    ch: std.sync.Channel<ScanTask>, outstanding: std.sync.Atomic<u64>,
+    idle: std.sync.Atomic<u64>, queued_fds: std.sync.Atomic<u64>,
+    mut scratch: std.bytes.Bytes,
+) needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, bloodbank.shared.sys.Stop } {
+    let inspect_ignore = base_depth > 0
+    let stack = Vec.new<bloodbank.shared.sys.Frame>()
+    let paths = Vec.new<str>()
+    let donated = Vec.new<bool>()
+    let parents = Vec.new<std.os.DirFd>()
+    defer bloodbank.shared.sys.close_fds(move parents)
+    stack.push(bloodbank.shared.sys.frame(dir, .{ dev: entry.dev, low: entry.ino }, mut scratch, cancel, .Size)?)
+    paths.push(start_path.clone())
+    donated.push(false)
+    if stack[0].entry != entry { fail bloodbank.shared.sys.Stop.Changed }
+    if stack[0].children.is_empty() { m.fallback = true }
+    loop {
+        if cancel.load(.Relaxed) { fail bloodbank.shared.sys.Stop.Cancelled }
+        let top = stack.len() - 1
+        let .Ok(child) = try stack[top].children.pop() else {
+            if !bloodbank.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top].entry, true) {
+                fail bloodbank.shared.sys.Stop.Changed
+            }
+            if top == 0 { return }
+            let kept = stack[top].saved
+            stack.truncate(top)
+            paths.truncate(top)
+            donated.truncate(top)
+            if kept {
+                let .Ok(up) = try parents.pop() else { fail bloodbank.shared.sys.Stop.Changed }
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+            } else {
+                let up = dir.open_dir_at_nofollow("..")?
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+                if !bloodbank.shared.sys.matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) {
+                    fail bloodbank.shared.sys.Stop.Changed
+                }
+            }
+            continue
+        }
+        if child.protected || (child.kind == .Dir && ignored.contains(child.id)) {
+            fail bloodbank.shared.sys.Stop.Protected
+        }
+        if bloodbank.shared.sys.env_name(child.name) {
+            for a in ancestors { let _ = m.env_dirs.insert(a) }
+            for f in stack { let _ = m.env_dirs.insert(.{ dev: f.entry.dev, low: f.entry.ino }) }
+        }
+        if std.text.eq_ignore_ascii_case(child.name, ".git") { m.nested = true }
+        if inspect_ignore && !m.negation && child.kind == .File && child.name == ".gitignore" {
+            let data = bloodbank.shared.sys.read_ignore(dir)?
+            m.negation = bloodbank.shared.sys.has_negation(data.view_of())
+        }
+        if bloodbank.shared.sys.needs_porcelain(child) || base_depth + start_depth + top >= 127 { m.fallback = true }
+        m.add(child)
+        if child.kind == .Dir {
+            if !stack[top].children.is_empty() && idle.load(.Relaxed) > 0 &&
+               donate_size_subdir(budget, outputs, dir, paths[top], stack[top].entry, donated[top], child,
+                                  out_idx, start_depth + top + 1, base_depth, ancestors, stack,
+                                  ch, outstanding, queued_fds)? {
+                donated[top] = true
+                continue
+            }
+            let next = dir.open_dir_at_nofollow(child.name)?
+            let keep = parents.len() < budget.stack_fds
+            if keep {
+                parents.push(std.mem.replace(mut dir, move next))
+            } else {
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
+            }
+            stack.push(bloodbank.shared.sys.frame(dir, child.id, mut scratch, cancel, .Size, keep)?)
+            paths.push(std.path.join(paths[top], child.name))
+            donated.push(false)
+            if stack[top + 1].children.is_empty() { m.fallback = true }
+        }
+    }
+}
+
+@derive(Copy)
+priv enum SliceOutcome { Ok, Protected, Cancelled, Failed }
+
+priv fn finish_size_slot(
+    outputs: std.sync.Mutex<Vec<OutputSlot>>, out_idx: u64,
+    m: bloodbank.shared.sys.Measurement, outcome: SliceOutcome,
+) needs { std.os.Libc } {
+    let verify: Option<(str, bloodbank.shared.EntryId, Vec<(str, bloodbank.shared.EntryId)>)> = .None
+    outputs.with { mut outs =>
+        match outcome {
+            .Ok => outs[out_idx].m.include(m),
+            .Protected => { outs[out_idx].protected = true; outs[out_idx].stop = true },
+            .Cancelled => { outs[out_idx].cancelled = true; outs[out_idx].stop = true },
+            .Failed => { outs[out_idx].failed = true; outs[out_idx].stop = true },
+        }
+        outs[out_idx].pending_tasks = outs[out_idx].pending_tasks.saturating_sub(1)
+        if outs[out_idx].pending_tasks == 0 && !outs[out_idx].protected && !outs[out_idx].cancelled &&
+           !outs[out_idx].failed && !outs[out_idx].discard {
+            let parents = std.mem.replace(mut outs[out_idx].donated_parents, Vec.new<(str, bloodbank.shared.EntryId)>())
+            verify = .Some((outs[out_idx].path.clone(), outs[out_idx].entry, move parents))
+        }
+    }
+    if verify is .Some((path, entry, parents)) {
+        let valid = bloodbank.shared.sys.same_entry(path, entry, true)
+        if valid {
+            for (p_path, p_entry) in parents {
+                if !bloodbank.shared.sys.same_entry(p_path, p_entry, true) { valid = false; break }
+            }
+        }
+        if !valid {
+            outputs.with { mut outs => outs[out_idx].failed = true }
+        }
+    }
+}
+
+priv fn skip_size_slot(outputs: std.sync.Mutex<Vec<OutputSlot>>, out_idx: u64) {
+    outputs.with { mut outs =>
+        outs[out_idx].pending_tasks = outs[out_idx].pending_tasks.saturating_sub(1)
+    }
+}
+
+fn size_wave(
+    jobs: [Output], ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>, budget: bloodbank.shared.sys.SizeBudget,
+) -> Vec<ResultSize> needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
+    if jobs.is_empty() { return [] }
+    let init = Vec.new<OutputSlot>()
+    for job in jobs {
+        init.push(.{ path: job.path.clone(), entry: job.entry, base_depth: job.base_depth })
+    }
+    let outputs = std.sync.Mutex.new(move init)
+    let ch = std.sync.Channel.unbounded<ScanTask>()
+    defer std.sync.Channel.close_drain(move ch) { move t => close_scan_task(move t) }
+    let sent = 0u64
+    for i in 0..jobs.len {
+        if ch.send(.SizeRoot { out_idx: i }) is .Err(e) { close_scan_send_err(move e) }
+        else { sent += 1 }
+    }
+    if sent > 0 {
+        let outstanding = std.sync.Atomic.new(sent)
+        let idle = std.sync.Atomic.new(0u64)
+        let queued_fds = std.sync.Atomic.new(0u64)
+        let workers = std.num.max(budget.workers, 1u64)
+        let _ = std.tasks.for_n_bounded(workers, workers) { _ =>
+            let scratch = std.bytes.Bytes.new()
+            loop {
+                let _ = idle.fetch_add(1, .AcqRel)
+                let next: Option<ScanTask> = try { .Some(ch.recv()?) } catch { std.sync.ChannelClosed {} => .None }
+                let _ = idle.fetch_sub(1, .AcqRel)
+                let .Some(task) = move next else { break }
+                match move task {
+                    .SizeRoot { out_idx } => {
+                        let info: Option<(str, bloodbank.shared.EntryId, u64)> = outputs.with { outs =>
+                            let o = outs[out_idx]
+                            if cancel.load(.Relaxed) || o.stop || o.discard { .None }
+                            else { .Some((o.path.clone(), o.entry, o.base_depth)) }
+                        }
+                        let .Some((path, entry, base_depth)) = move info else {
+                            if cancel.load(.Relaxed) { finish_size_slot(outputs, out_idx, .{}, .Cancelled) }
+                            else { skip_size_slot(outputs, out_idx) }
+                            if outstanding.fetch_sub(1, .AcqRel) == 1 { ch.close() }
+                            continue
+                        }
+                        let m = bloodbank.shared.sys.Measurement {}
+                        let outcome = SliceOutcome.Ok
+                        try {
+                            let dir = bloodbank.shared.sys.open_output(path)?
+                            defer std.os.DirFd.close_quiet(move dir)
+                            m.bytes = bloodbank.shared.sys.allocated(dir.borrow().fstat()?)
+                            walk_size_in_pool(ignored, cancel, budget, outputs, mut m, mut dir, path, entry, out_idx, 0,
+                                              base_depth, [], ch, outstanding, idle, queued_fds, mut scratch)?
+                        } catch {
+                            bloodbank.shared.sys.Stop.Cancelled => outcome = .Cancelled,
+                            bloodbank.shared.sys.Stop.Protected => outcome = .Protected,
+                            std.os.Errno { code } => outcome = if code == std.os.ECANCELED && cancel.load(.Relaxed) { .Cancelled } else { .Failed },
+                            std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => outcome = .Failed,
+                        }
+                        finish_size_slot(outputs, out_idx, m, outcome)
+                    },
+                    .SizeSubdir { out_idx, dir, path, entry, depth, base_depth, ancestors } => {
+                        defer std.os.DirFd.close_quiet(move dir)
+                        let _ = queued_fds.fetch_sub(1, .AcqRel)
+                        let stopped = cancel.load(.Relaxed) || outputs.with { outs => outs[out_idx].stop || outs[out_idx].discard }
+                        if stopped {
+                            if cancel.load(.Relaxed) { finish_size_slot(outputs, out_idx, .{}, .Cancelled) }
+                            else { skip_size_slot(outputs, out_idx) }
+                            if outstanding.fetch_sub(1, .AcqRel) == 1 { ch.close() }
+                            continue
+                        }
+                        let m = bloodbank.shared.sys.Measurement {}
+                        let outcome = SliceOutcome.Ok
+                        try {
+                            walk_size_in_pool(ignored, cancel, budget, outputs, mut m, mut dir, path, entry, out_idx, depth,
+                                              base_depth, ancestors, ch, outstanding, idle, queued_fds, mut scratch)?
+                        } catch {
+                            bloodbank.shared.sys.Stop.Cancelled => outcome = .Cancelled,
+                            bloodbank.shared.sys.Stop.Protected => outcome = .Protected,
+                            std.os.Errno { code } => outcome = if code == std.os.ECANCELED && cancel.load(.Relaxed) { .Cancelled } else { .Failed },
+                            std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => outcome = .Failed,
+                        }
+                        finish_size_slot(outputs, out_idx, m, outcome)
+                    },
+                }
+                if outstanding.fetch_sub(1, .AcqRel) == 1 { ch.close() }
+            }
+        }
+    }
+    let slots = std.sync.Mutex.into_inner(move outputs)
+    let results = Vec.new<ResultSize>()
+    for slot in move slots {
+        if slot.cancelled { results.push(.Cancelled) }
+        else if slot.protected { results.push(.Protected) }
+        else if slot.failed || slot.pending_tasks != 0 { results.push(.Failed) }
+        else { results.push(.Sized(move slot.m)) }
+    }
+    move results
+}

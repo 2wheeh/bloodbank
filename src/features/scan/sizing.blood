@@ -45,24 +45,13 @@ fn Scanner.queue(mut s: Scanner, plan: Plan, dir: std.os.DirFd, path: str, child
     true
 }
 
-priv fn size_output(job: Output, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>, fd_budget: u64) -> ResultSize
-                    needs { std.os.Libc, walk.DarwinBulkSys } {
-    let size = bloodbank.shared.sys.measure(job.path, job.entry, ignored, cancel, job.base_depth, fd_budget) catch {
-        bloodbank.shared.sys.Stop.Cancelled => return .Cancelled,
-        bloodbank.shared.sys.Stop.Protected => return .Protected,
-        std.os.Errno { code } => return if code == std.os.ECANCELED && cancel.load(.Relaxed) { .Cancelled } else { .Failed },
-        std.Malformed { .. } | bloodbank.shared.sys.Stop.Changed => return .Failed,
-    }
-    .Sized(move size)
-}
-
 // Reserve room for the source stack, TUI, and transient Git/ignore handles.
+// Share a work-stealing DirFd pool across all queued outputs so even a single
+// large build saturates every worker.
 fn Scanner.sizes(s: Scanner, plan: Plan) -> Vec<ResultSize> needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
-    let jobs = s.jobs
-    let ignored = s.ignored
     let limit = std.num.min(std.tasks.Tasks.width(), 12u64)
     let budget = bloodbank.shared.sys.size_fd_budget(limit, 16)
-    std.tasks.for_n_bounded(jobs.len(), budget.workers) { i => size_output(jobs[i], ignored, plan.cancelled, budget.stack_fds) }
+    size_wave(s.jobs, s.ignored, plan.cancelled, budget)
 }
 
 fn Scanner.publish(mut s: Scanner, plan: Plan, results: [ResultSize]) needs { std.os.Libc } {

@@ -212,13 +212,3 @@ pub fn open_output(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.
     if mount_at(parent, leaf)? { fail .Protected }
     parent.open_dir_at_nofollow(leaf)?
 }
-
-pub fn measure(path: str, entry: bloodbank.shared.EntryId, ignored: Set<std.sys.FileId>, cancel: std.sync.Atomic<bool>,
-               base_depth: u64, fd_budget: u64 = 0) -> Measurement needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno, std.Malformed, Stop } {
-    let dir = open_output(path)?
-    defer std.os.DirFd.close_quiet(move dir)
-    let m = Measurement { bytes: allocated(dir.borrow().fstat()?) }
-    m.walk_tree(mut dir, entry, ignored, cancel, .Size, base_depth, fd_budget)?
-    if !same_entry(path, entry, true) { fail .Changed }
-    move m
-}
