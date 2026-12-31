@@ -1,19 +1,23 @@
 namespace bloodbank.app
 
+@derive(std.Json)
+priv struct Problem { code: str, message: str }
+
 // Keep the command boundary in app. Feature tests never need to import the CLI.
-priv fn invoke(cwd: str, args: [str], status: u8 = 0, production: bool = false) -> str needs {
+priv fn invoke(cwd: str, args: [str], status: u8 = 0, production: bool = false, input: str = "") -> str needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
 } fails { std.Malformed } {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Random.Fixed, incur.Fetch.None, incur.Updater.None } {
         std.sys.Stdio.Capture.set_tty(false)
+        if !input.is_empty() { std.sys.Stdio.Capture.feed_text(input) }
         let code = if production { execute(args, cwd) } else { execute(args, cwd, 0) }
         assert code == status
         std.sys.Stdio.Capture.stdout_text()?
     }
 }
 
-test "non-TTY previews, formats, envelopes and errors run against an isolated root" {
+test "root requires a terminal in non-TTY mode while scan previews formats, envelopes, MCP and errors" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
         std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
@@ -27,63 +31,83 @@ test "non-TTY previews, formats, envelopes and errors run against an isolated ro
         std.sys.write_text("$sub/Cargo.toml", "")?
         let empty = "$root/empty"
         std.sys.Fs.make_dir_all(empty)?
-        assert invoke(empty, [sub.clone(), "--ignore", "Cargo.toml/subdir"])?.contains("items[1]")
-        assert invoke(empty, [])?.contains("items[0]")
-        std.os.symlink("$root/missing", "$root/dangling")?
-        assert invoke(empty, ["$root/dangling"], 2)?.contains("invalid_root")
-        std.os.symlink(sub, "$root/alias")?
-        assert invoke(empty, ["--yes", "$root/alias/."], 2)?.contains("invalid_root")
-        assert std.sys.Fs.exists("$sub/target")?
-        assert cell("a\x08\x0c\\b") == "\"a\\u0008\\u000c\\\\b\""
+
+        // Root command is TUI-only and guides non-TTY callers to scan/prune.
+        let non_tty = invoke(root, [], 2)?
+        assert non_tty.contains("TTY_REQUIRED") && non_tty.contains("bloodbank scan") && non_tty.contains("bloodbank prune")
+        let non_tty_json = invoke(root, [sub.clone(), "--scope", "build", "--json"], 2)?
+        assert non_tty_json.contains("\"code\": \"TTY_REQUIRED\"") && non_tty_json.contains("bloodbank scan --scope build")
         let demo = invoke(root, ["--demo"], 2)?
-        assert demo.contains("tty_required") && demo.contains("message: \"--demo requires an interactive terminal\"")
-        for flag in ["--format=toon", "--yes", "--json", "--full-output"] {
-            assert invoke(root, ["--demo", flag.clone()], 2)?.contains("invalid_args")
-        }
-        for flag in ["-V", "--version"] {
-            assert invoke(root, [flag.clone()])? == "bloodbank 0.1.0\n"
-        }
+        assert demo.contains("TTY_REQUIRED") && demo.contains("--demo requires an interactive terminal")
+
+        // Built-in metadata and agent discovery.
+        assert invoke(root, ["--version"])? == "0.1.0\n"
         let help = invoke(root, ["--help"])?
+        assert help.contains("Usage: bloodbank [paths...] [options] | <command>")
+        assert help.contains("scan") && help.contains("prune") && help.contains("skills") && help.contains("mcp")
         let manifest = invoke(root, ["--llms"])?
-        assert help.contains("Usage: bloodbank") && help.contains("--version")
-        assert manifest.contains("# bloodbank") && manifest.contains("--version")
-        let auto = invoke(root, [])?
-        assert auto.starts_with("mode: dry-run\n") && auto.contains("next[2]")
-        assert auto.contains(std.json.encode("$sub/target"))
-        assert invoke(root, ["--dry-run"])?.contains("items[1]")
-        assert invoke(root, ["--scope=worktrees"])?.contains("items[0]")
-        assert invoke(root, ["--older=30d"])?.contains("items[0]")
-        assert invoke(root, ["--older=768614336404564650d"])?.contains("items[0]")
+        assert manifest.contains("bloodbank scan") && manifest.contains("bloodbank prune")
+        let full_manifest = invoke(root, ["--llms-full"])?
+        assert full_manifest.contains("Confirm with the user before executing this destructive command.")
+
+        // MCP exposes only scan (read-only) and prune (destructive), not the root TUI.
+        let mcp_list = invoke(root, ["--mcp"], 0, false, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n")?
+        assert mcp_list.contains("search_tools") && mcp_list.contains("call_read_tool") && mcp_list.contains("call_write_tool")
+        let mcp_search = invoke(root, ["--mcp"], 0, false, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search_tools\",\"arguments\":{\"query\":\"\"}}}\n")?
+        assert mcp_search.contains("scan") && mcp_search.contains("prune")
+
+        // Scan previews, filters, symlinks and validation.
+        assert invoke(empty, ["scan", sub.clone(), "--ignore", "Cargo.toml/subdir"])?.contains("items[1]")
+        assert invoke(empty, ["scan"])?.contains("items: []")
+        std.os.symlink("$root/missing", "$root/dangling")?
+        assert invoke(empty, ["scan", "$root/dangling"], 2)?.contains("INVALID_ROOT")
+        std.os.symlink(sub, "$root/alias")?
+        assert invoke(empty, ["prune", "$root/alias/."], 2)?.contains("INVALID_ROOT")
+        assert std.sys.Fs.exists("$sub/target")?
+
+        let auto = invoke(root, ["scan"])?
+        assert auto.contains("items[1]") && auto.contains("cta:") && auto.contains(std.json.encode("$sub/target"))
+        assert invoke(root, ["scan", "--scope=worktrees"])?.contains("items: []")
+        assert invoke(root, ["scan", "--older=30d"])?.contains("items: []")
+        assert invoke(root, ["scan", "--older=768614336404564650d"])?.contains("items: []")
         for flag in ["--older=768614336404564651d", "--older=18446744073709551615d", "--older="] {
-            assert invoke(root, [flag.clone()], 2)?.contains("invalid_args")
+            assert invoke(root, ["scan", flag.clone()], 2)?.contains("INVALID_ARGS")
         }
-        assert invoke(root, ["--ignore", "other", "--ignore", sub.clone()])?.contains("items[0]")
-        let data = std.json.decode<Data>(invoke(root, [sub.clone(), "--scope=build", "--json"])?)?
+        assert invoke(root, ["scan", "--ignore", "other", "--ignore", sub.clone()])?.contains("items: []")
+
+        let raw_json = invoke(root, ["scan", sub.clone(), "--scope=build", "--json"])?
+        let data = std.json.decode<Data>(raw_json)?
         assert data.items.len() == 1 && data.items[0].path == "$sub/target"
-        assert data.summary.candidates == 1 && data.mode == "dry-run" && !data.summary.incomplete
-        for n in data.next { assert n.command.contains("--scope build") && !n.command.contains("--json") }
+        assert data.summary.candidates == 1 && !data.summary.incomplete
+        let cta_cursor = std.json.Cursor.new(raw_json).field("cta")?.field("commands")?
+        assert cta_cursor.index(0)?.field("command")?.as_str()?.contains("bloodbank scan --scope build --older 30d")
+        assert cta_cursor.index(1)?.field("command")?.as_str()?.contains("bloodbank prune --scope build")
+        assert (try cta_cursor.index(2)).is_err()
+
         std.sys.write_text("$root/.gitignore", "a=b*\n")?
-        assert invoke(sub, [".", root.clone()])?.contains("items[0]")
+        assert invoke(sub, ["scan", ".", root.clone()])?.contains("items: []")
         std.sys.Fs.remove("$root/.gitignore")?
-        let json = invoke(root, ["--format=json", "--full-output"])?
-        assert std.json.Cursor.new(json).field("ok")?.as_bool()?
-        assert std.json.Cursor.new(json).field("data")?.field("summary")?.field("candidates")?.as_u64()? == 1
-        let records = invoke(root, ["--format", "jsonl", "--full-output"])?.lines()
-        assert records.len() == 4
-        for i in 0..records.len() {
-            let record = std.json.Cursor.new(records[i])
-            let tag = record.field("data")?.field("type")?.as_str()?
-            assert tag == if i == 0 { "summary" } else if i == 1 { "item" } else { "next" }
-        }
-        assert invoke(root, ["--full-output"])?.starts_with("ok: true\ndata:\n  mode: dry-run")
-        for (flag, code) in [("missing", "invalid_root"), ("--yes=bad", "invalid_args"), ("--bad", "invalid_args")] {
-            let error = std.json.decode<Problem>(invoke(root, [flag.clone(), "--json"], 2)?)?
-            assert error.code == code && !error.message.is_empty()
-        }
+
+        let full_json = invoke(root, ["scan", "--format", "json", "--full-output"])?
+        assert std.json.Cursor.new(full_json).field("ok")?.as_bool()?
+        assert std.json.Cursor.new(full_json).field("data")?.field("summary")?.field("candidates")?.as_u64()? == 1
+        assert std.json.Cursor.new(full_json).field("meta")?.field("command")?.as_str()? == "scan"
+
+        let jsonl = invoke(root, ["scan", "--format", "jsonl", "--full-output"])?
+        let lines = jsonl.lines()
+        assert lines.len() == 1 && std.json.Cursor.new(lines[0]).field("ok")?.as_bool()?
+
+        assert invoke(root, ["scan", "--full-output"])?.starts_with("ok: true\ndata:\n")
+        assert invoke(root, ["scan", "--filter-output", "summary.candidates"])?.contains("candidates: 1")
+
+        let bad_root = std.json.decode<Problem>(invoke(root, ["scan", "missing", "--json"], 2)?)?
+        assert bad_root.code == "INVALID_ROOT" && !bad_root.message.is_empty()
+        let bad_flag = std.json.decode<Problem>(invoke(root, ["scan", "--bad", "--json"], 1)?)?
+        assert !bad_flag.message.is_empty()
     }
 }
 
-test "yes prunes all build outputs across formats and honors preview filters" {
+test "prune deletes all build outputs across formats and honors preview filters" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
         std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
@@ -97,38 +121,38 @@ test "yes prunes all build outputs across formats and honors preview filters" {
         let outputs = ["node_modules", "target", ".build", "build", ".turbo", ".next", ".gradle"]
         std.sys.Fs.make_dir_all("$root/excluded/target")?
         std.sys.write_text("$root/excluded/Cargo.toml", "keep")?
-        for flag in ["--format=toon", "--json", "--format=jsonl", "--full-output"] {
+        for mode in ["toon", "json", "jsonl", "full"] {
             for dir in outputs {
                 std.sys.Fs.make_dir_all("$root/$dir/sub")?
                 std.sys.write_text("$root/$dir/sub/cache", "cached")?
             }
-            if flag == "--format=toon" {
-                assert invoke(root, ["--yes", "--dry-run"], 2)?.contains("invalid_args")
-                assert invoke(root, ["--yes", "missing"], 2)?.contains("invalid_root")
-                assert invoke(root, ["--yes", "--older=1y"])?.contains("cleared[0]")
-                assert invoke(root, ["--yes", "--scope=worktrees"])?.contains("cleared[0]")
+            if mode == "toon" {
+                assert invoke(root, ["prune", "missing"], 2)?.contains("INVALID_ROOT")
+                assert invoke(root, ["prune", "--older=1y"])?.contains("cleared: []")
+                assert invoke(root, ["prune", "--scope=worktrees"])?.contains("cleared: []")
             }
-            let args: Vec<str> = ["--yes", "--scope=build", "--ignore=excluded", flag.clone()]
-            if flag == "--full-output" { args.push("--json") }
+            let args: Vec<str> = ["prune", "--scope=build", "--ignore=excluded"]
+            match mode {
+                "toon" => { args.push("--format"); args.push("toon") },
+                "json" => args.push("--json"),
+                "jsonl" => { args.push("--format"); args.push("jsonl") },
+                _ => { args.push("--full-output"); args.push("--json") },
+            }
             let out = invoke(root, args)?
             assert out.contains("disk_before") && out.contains("disk_after")
-            if flag == "--format=toon" {
-                assert out.starts_with("mode: prune\n") && out.contains("cleared[7]") && out.contains("failed_count: 0")
-            } else if flag == "--format=jsonl" {
+            if mode == "toon" {
+                assert out.contains("cleared[7]") && out.contains("failed_count: 0")
+            } else if mode == "jsonl" {
                 let lines = out.lines()
-                assert lines.len() == 8
-                for i in 0..lines.len() {
-                    let tag = std.json.Cursor.new(lines[i]).field("type")?.as_str()?
-                    assert tag == if i == 0 { "summary" } else { "cleared" }
-                }
-            } else if flag == "--full-output" {
+                assert lines.len() == 1
+                assert std.json.Cursor.new(lines[0]).field("summary")?.field("cleared_count")?.as_u64()? == 7
+            } else if mode == "full" {
                 let env = std.json.Cursor.new(out)
-                assert env.field("ok")?.as_bool()? && env.field("meta")?.field("mode")?.as_str()? == "prune"
+                assert env.field("ok")?.as_bool()? && env.field("meta")?.field("command")?.as_str()? == "prune"
                 assert env.field("data")?.field("summary")?.field("cleared_count")?.as_u64()? == 7
             } else {
                 let data = std.json.decode<Pruned>(out)?
-                assert data.mode == "prune" && data.cleared.len() == 7 && data.next.is_empty()
-                assert data.summary.cleared_bytes > 0 && data.summary.failed_count == 0
+                assert data.cleared.len() == 7 && data.summary.cleared_bytes > 0 && data.summary.failed_count == 0
                 assert data.disk_before.total_bytes > 0 && data.disk_after.total_bytes > 0
             }
             for dir in outputs { assert !std.sys.Fs.exists("$root/$dir")? }
@@ -138,7 +162,7 @@ test "yes prunes all build outputs across formats and honors preview filters" {
     }
 }
 
-test "yes reports permission failures without stopping sibling drains" {
+test "prune reports permission failures without stopping sibling drains" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
         std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
@@ -158,10 +182,11 @@ test "yes reports permission failures without stopping sibling drains" {
         defer std.os.DirFd.close_quiet(move locked)
         std.os.fchmod(locked.raw_fd(), 0o555)?
         defer std.os.fchmod(locked.raw_fd(), 0o755)?
-        let data = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"], 1)?)?
+        let out = invoke(root, ["prune", "--json"], 1)?
+        let data = std.json.decode<Pruned>(out)?
         assert data.summary.failed_count == 1 && data.summary.cleared_count == 2
         assert data.failed[0].path == "$root/target" && data.failed[0].code is "EACCES" | "EPERM"
-        assert data.skipped.is_empty() && data.next.len() == 1
+        assert data.skipped.is_empty() && out.contains("bloodbank scan")
         assert data.failed[0].cleared_bytes > 0 && !std.sys.Fs.exists("$root/target/file")?
         assert std.sys.Fs.read_text("$root/target/sub/keep")? == "protected"
         assert !std.sys.Fs.exists("$root/.gradle")? && !std.sys.Fs.exists("$root/node_modules")?
@@ -188,12 +213,12 @@ test "incomplete discovery blocks all pruning and tracked Gradle caches remain p
         }
         std.os.rename("$repo/.git/index", "$repo/.git/saved")?
         std.sys.write_text("$repo/.git/index", "invalid index")?
-        let preview = std.json.decode<Data>(invoke(root, ["--dry-run", "--json"])?)?
+        let preview = std.json.decode<Data>(invoke(root, ["scan", "--json"])?)?
         assert preview.summary.incomplete && preview.summary.candidates == 1
-        let error = std.json.decode<Problem>(invoke(root, ["--yes", "--json"], 1)?)?
-        assert error.code == "incomplete_scan" && std.sys.Fs.exists("$root/target")?
+        let error = std.json.decode<Problem>(invoke(root, ["prune", "--json"], 1)?)?
+        assert error.code == "INCOMPLETE_SCAN" && std.sys.Fs.exists("$root/target")?
         std.os.rename("$repo/.git/saved", "$repo/.git/index")?
-        assert invoke(root, ["--yes"])?.contains("cleared[1]")
+        assert invoke(root, ["prune"])?.contains("cleared[1]")
         assert !std.sys.Fs.exists("$root/target")? && std.sys.Fs.read_text("$repo/.gradle/tracked")? == "keep"
     }
 }
@@ -226,19 +251,19 @@ test "300 levels scan and drain with bounded descriptors and shared hardlinks co
             defer std.os.DirFd.close_quiet(move fd)
             fd.mkdir_at_bytes([0xffu8], 0o755)?
             defer fd.unlink_at_bytes([0xffu8], std.os.AT_REMOVEDIR)?
-            assert invoke(root, ["--yes"], 1)?.contains("incomplete_scan")
+            assert invoke(root, ["prune"], 1)?.contains("INCOMPLETE_SCAN")
             assert std.sys.Fs.exists("$root/target/0")?
         }
-        let preview = std.json.decode<Data>(invoke(root, ["--dry-run", "--json"])?)?
+        let preview = std.json.decode<Data>(invoke(root, ["scan", "--json"])?)?
         assert !preview.summary.incomplete && preview.items.len() == 2
-        let report = std.json.decode<Pruned>(invoke(root, ["--yes", "--json"])?)?
+        let report = std.json.decode<Pruned>(invoke(root, ["prune", "--json"])?)?
         assert report.summary.cleared_count == 2 && report.summary.cleared_bytes == preview.summary.reclaimable_bytes
         assert !std.sys.Fs.exists("$root/target")? && !std.sys.Fs.exists("$root/node_modules")?
         assert std.sys.Fs.read_text("$root/keep_me/file")? == "untouched"
     }
 }
 
-test "positional roots mix with flags and the sentinel protects literal paths and suggested commands" {
+test "positional roots mix with flags and the sentinel protects dash paths and suggested commands" {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
         std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
@@ -247,26 +272,24 @@ test "positional roots mix with flags and the sentinel protects literal paths an
         let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
-        for name in ["one", "two='s", "-dash-dir", "--json"] {
+        for name in ["one", "two='s", "-dash-dir"] {
             std.sys.Fs.make_dir_all("$root/$name/target")?
             std.sys.write_text("$root/$name/Cargo.toml", "")?
         }
-        assert invoke("$root/one", [])?.contains("items[1]")
-        assert invoke("$root/one", ["../"])?.contains("items[4]")
-        assert invoke("$root/one", [".", "--scope", "build", "../two='s", "$root/one"])?.contains("items[2]")
-        assert invoke(root, ["--", "--json"])?.contains("items[1]")
-        for arg in ["", "--scpoe", "--root", "--worktrees-dir", "--no-default-worktrees", "-x",
-                    "--one-file-system", "-", "--no-worktrees=true"] {
-            assert invoke(root, [arg.clone(), "--", "--json", "--full-output"], 2)?.starts_with("code: invalid_args")
-        }
-        assert invoke(root, ["--json", "--", ""], 2)?.contains("\"code\":\"invalid_args\"")
-        let data = std.json.decode<Data>(invoke(root, ["--ignore=skip", "--no-worktrees", "--json", "--", "-dash-dir"])?)?
+        assert invoke("$root/one", ["scan"])?.contains("items[1]")
+        assert invoke("$root/one", ["scan", "../"])?.contains("items[3]")
+        assert invoke("$root/one", ["scan", ".", "--scope", "build", "../two='s", "$root/one"])?.contains("items[2]")
+        assert invoke(root, ["scan", "--json", "--", ""], 2)?.contains("\"code\": \"INVALID_ARGS\"")
+        let raw = invoke(root, ["scan", "--ignore=skip", "--no-worktrees", "--json", "--", "-dash-dir"])?
+        let data = std.json.decode<Data>(raw)?
         assert data.items.len() == 1 && data.items[0].path == "$root/-dash-dir/target"
-        let prefix = "bloodbank --dry-run --ignore=${std.os.shell_quote("skip")} --no-worktrees --scope all"
+        let prefix = "bloodbank scan --ignore=${std.os.shell_quote("skip")} --no-worktrees --scope all"
+        let prune_prefix = "bloodbank prune --ignore=${std.os.shell_quote("skip")} --no-worktrees --scope all"
         let dash = std.os.shell_quote("-dash-dir")
-        assert data.next[0].command == "$prefix --older 30d -- $dash"
-        assert data.next[1].command == "$prefix --format jsonl -- $dash"
-        let opts = parse(["two='s", "--older=2d", "--", "-dash-dir"])?
-        assert preview_command(opts, "--json") == "bloodbank --dry-run --scope all --older 48h --json -- ${std.os.shell_quote("two='s")} $dash"
+        let cmds = std.json.Cursor.new(raw).field("cta")?.field("commands")?
+        assert cmds.index(0)?.field("command")?.as_str()? == "$prefix --older 30d -- $dash"
+        assert cmds.index(1)?.field("command")?.as_str()? == "$prune_prefix -- $dash"
+        let opts = ScanCmd { paths: .Some(["two='s", "-dash-dir"]), older: .Some("2d") }.to_options()?
+        assert subcommand_line("scan", opts, "--json") == "scan --scope all --older 48h --json -- ${std.os.shell_quote("two='s")} $dash"
     }
 }

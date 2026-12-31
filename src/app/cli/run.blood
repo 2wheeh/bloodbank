@@ -2,22 +2,40 @@ namespace bloodbank.app
 
 priv const VERSION: str = "0.1.0"
 
-@derive(Copy, std.Json)
-priv struct Disk { free_bytes: u64, total_bytes: u64 }
-@derive(Copy, std.Json)
-priv struct Summary { candidates: u64, reclaimable_bytes: u64, incomplete: bool }
-@derive(std.Json)
-priv struct Item { path: str, kind: str, state: str, size_bytes: u64, age_hours: u64 }
-@derive(std.Json)
-priv struct Next { command: str, description: str }
-@derive(std.Json)
-priv struct Data { mode: str, disk: Disk, summary: Summary, items: Vec<Item>, next: Vec<Next> }
-@derive(std.Json)
-priv struct Problem { code: str, message: str }
+@derive(Copy, std.Json, incur.Schema)
+priv struct Disk { pub free_bytes: u64, pub total_bytes: u64 }
 
-priv fn preview_command(o: Options, extra: str = "") -> str {
-    // Keep suggested previews confined to the same roots and exclusions.
-    let command = "bloodbank --dry-run"
+@derive(Copy, std.Json, incur.Schema)
+priv struct Summary { pub candidates: u64, pub reclaimable_bytes: u64, pub incomplete: bool }
+
+@derive(std.Json, incur.Schema)
+priv struct Item { pub path: str, pub kind: str, pub state: str, pub size_bytes: u64, pub age_hours: u64 }
+
+@derive(std.Json, incur.Schema)
+priv struct Data { pub disk: Disk, pub summary: Summary, pub items: Vec<Item> }
+
+@derive(Copy, std.Json, incur.Schema)
+priv struct PruneSummary {
+    pub cleared_count: u64, pub cleared_bytes: u64, pub skipped_count: u64, pub failed_count: u64,
+}
+
+@derive(std.Json, incur.Schema)
+priv struct ClearedItem { pub path: str, pub cleared_bytes: u64 }
+
+@derive(std.Json, incur.Schema)
+priv struct SkippedItem { pub path: str, pub reason: str }
+
+@derive(std.Json, incur.Schema)
+priv struct FailedItem { pub path: str, pub code: str, pub message: str, pub cleared_bytes: u64 }
+
+@derive(std.Json, incur.Schema)
+priv struct Pruned {
+    pub disk_before: Disk, pub disk_after: Disk, pub elapsed_ms: u64, pub summary: PruneSummary,
+    pub cleared: Vec<ClearedItem>, pub skipped: Vec<SkippedItem>, pub failed: Vec<FailedItem>,
+}
+
+priv fn subcommand_line(sub: str, o: Options, extra: str = "") -> str {
+    let command = sub.clone()
     for skip in o.ignore { command.push(" --ignore=${std.os.shell_quote(skip)}") }
     if o.no_worktrees { command.push(" --no-worktrees") }
     let scope = match o.scope { .All => "all", .Build => "build", .Worktrees => "worktrees" }
@@ -31,16 +49,11 @@ priv fn preview_command(o: Options, extra: str = "") -> str {
     command
 }
 
-priv fn preview(o: Options, report: bloodbank.shared.ScanReport) -> Data {
-    let next = Vec.new<Next>()
-    if o.older_hours == 0 {
-        next.push(.{ command: preview_command(o, "--older 30d"), description: "Preview candidates inactive for 30 days" })
-    }
-    if o.format != .Json {
-        next.push(.{ command: preview_command(o, "--json"), description: "Inspect candidates as JSON" })
-    } else {
-        next.push(.{ command: preview_command(o, "--format jsonl"), description: "Inspect individual records as JSONL" })
-    }
+priv fn disk(stats: bloodbank.shared.DiskStats) -> Disk {
+    .{ free_bytes: stats.free, total_bytes: stats.total }
+}
+
+priv fn preview(report: bloodbank.shared.ScanReport) -> Data {
     let items = Vec.new<Item>()
     let bytes = bloodbank.features.prune.reclaimable(report.items, false)
     for c in report.items {
@@ -49,119 +62,50 @@ priv fn preview(o: Options, report: bloodbank.shared.ScanReport) -> Data {
         items.push(.{ path: "${c.root}${c.name}", kind, state, size_bytes: c.bytes, age_hours: c.age_hours })
     }
     Data {
-        mode: "dry-run", disk: .{ free_bytes: report.disk.free, total_bytes: report.disk.total },
+        disk: disk(report.disk),
         summary: .{ candidates: items.len(), reclaimable_bytes: bytes, incomplete: report.incomplete || report.partial },
-        items: move items, next: move next,
+        items: move items,
     }
 }
 
-// TOON §7.1 permits short control escapes only for LF, CR and TAB.
-// Encode from the original text so literal backslashes stay unambiguous.
-priv fn quoted(value: [u8]) -> str {
-    let out = std.bytes.Bytes.new()
-    out.push_byte('"')
-    for ch in value {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ if ch < 32 => { out.push_str("\\u"); out.push_hex(ch.to_u64(), 4, .Lower) },
-            _ => out.push_byte(ch),
-        }
+priv fn preview_cta(o: Options, format: incur.Format) -> incur.CtaBlock {
+    let commands = Vec.new<incur.Cta>()
+    if o.older_hours == 0 {
+        commands.push(incur.Cta.new(subcommand_line("scan", o, "--older 30d"), .Some("Preview candidates inactive for 30 days")))
     }
-    out.push_byte('"')
-    std.bytes.Bytes.into_str_lossy(move out)
+    if format != .Json {
+        commands.push(incur.Cta.new(subcommand_line("scan", o, "--json"), .Some("Inspect candidates as JSON")))
+    } else {
+        commands.push(incur.Cta.new(subcommand_line("prune", o), .Some("Delete eligible Tier 1 targets")))
+    }
+    incur.CtaBlock { commands }
 }
 
-priv fn cell(value: str) -> str {
-    if value.is_empty() || value.trim() != value || value.starts_with("-") || value.starts_with("#") ||
-       value is "true" | "false" | "null" || (try std.num.parse_f64(value)).is_ok() {
-        return quoted(value)
+priv fn prune_data(move report: bloodbank.features.prune.PruneReport) -> Pruned {
+    let bytes = 0u64
+    let cleared = Vec.new<ClearedItem>()
+    for item in report.cleared {
+        bytes = bytes.saturating_add(item.cleared_bytes)
+        cleared.push(.{ path: item.path.clone(), cleared_bytes: item.cleared_bytes })
     }
-    for ch in value.chars() {
-        if ch < 32 || (ch >= 127 && ch <= 159) || ch is ',' | '"' | '\\' | ':' | '[' | ']' | '{' | '}' { return quoted(value) }
+    let skipped = Vec.new<SkippedItem>()
+    for item in report.skipped {
+        skipped.push(.{ path: item.path.clone(), reason: item.reason.clone() })
     }
-    value.clone()
-}
-
-priv fn toon(data: Data) -> str {
-    let out = "mode: ${data.mode}\ndisk:\n  free_bytes: ${data.disk.free_bytes}\n  total_bytes: ${data.disk.total_bytes}\n"
-    out.push("summary:\n  candidates: ${data.summary.candidates}\n  reclaimable_bytes: ${data.summary.reclaimable_bytes}\n  incomplete: ${data.summary.incomplete}\n")
-    out.push("items[${data.items.len()}]{path,kind,state,size_bytes,age_hours}:\n")
-    for i in data.items {
-        out.push("  ${cell(i.path)},${i.kind},${i.state},${i.size_bytes},${i.age_hours}\n")
+    let failed = Vec.new<FailedItem>()
+    for item in report.failed {
+        bytes = bytes.saturating_add(item.cleared_bytes)
+        failed.push(.{ path: item.path.clone(), code: item.code.clone(), message: item.message.clone(), cleared_bytes: item.cleared_bytes })
     }
-    out.push("next[${data.next.len()}]{command,description}:\n")
-    for n in data.next { out.push("  ${cell(n.command)},${cell(n.description)}\n") }
-    out
-}
-
-priv fn wrap(o: Options, body: str, ok: bool, prune: bool = false) -> str {
-    if !o.full_output { return body.clone() }
-    let mode = if prune { "prune" } else if ok { "dry-run" } else { "error" }
-    if o.format == .Toon {
-        let out = "ok: $ok\ndata:\n"
-        for line in body.lines() { out.push("  $line\n") }
-        out.push("meta:\n  version: $VERSION\n  mode: $mode\n  format: toon\n")
-        return out
+    let summary = PruneSummary {
+        cleared_count: cleared.len(), cleared_bytes: bytes,
+        skipped_count: skipped.len(), failed_count: failed.len(),
     }
-    let format = if o.format == .Json { "json" } else { "jsonl" }
-    "{\"ok\":$ok,\"data\":$body,\"meta\":{\"version\":\"$VERSION\",\"mode\":\"$mode\",\"format\":\"$format\"}}"
-}
-
-priv fn record(o: Options, tag: str, object: str, prune: bool = false, ok: bool = true) -> str {
-    let body = "{\"type\":\"$tag\",${object[1..object.len()]}"
-    "${wrap(o, body, ok && tag != "error", prune)}\n"
-}
-
-priv fn render(o: Options, data: Data) -> str {
-    match o.format {
-        .Toon => wrap(o, toon(data), true),
-        .Json => "${wrap(o, std.json.encode(data), true)}\n",
-        .Jsonl => {
-            let summary = "{\"mode\":\"dry-run\",\"disk\":${std.json.encode(data.disk)},\"summary\":${std.json.encode(data.summary)}}"
-            let out = record(o, "summary", summary)
-            for item in data.items { out.push(record(o, "item", std.json.encode(item))) }
-            for n in data.next { out.push(record(o, "next", std.json.encode(n))) }
-            out
-        },
+    Pruned {
+        disk_before: disk(report.disk_before), disk_after: disk(report.disk_after),
+        elapsed_ms: report.elapsed_ms, summary: move summary,
+        cleared: move cleared, skipped: move skipped, failed: move failed,
     }
-}
-
-priv fn write(text: str, status: u8) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out_no_sigpipe(text) catch { std.sys.IoError { .. } => return 2 }
-    status
-}
-
-priv fn problem(o: Options, code: str, message: str, status: u8 = 2) -> u8 needs { std.sys.Stdio } {
-    let error = Problem { code: code.clone(), message: message.clone() }
-    let text = match o.format {
-        .Toon => wrap(o, "code: $code\nmessage: ${cell(message)}\n", false),
-        .Json => "${wrap(o, std.json.encode(error), false)}\n",
-        .Jsonl => record(o, "error", std.json.encode(error)),
-    }
-    write(text, status)
-}
-
-// Preserve the requested error format even when parsing stopped at an earlier flag.
-priv fn error_options(args: [str]) -> Options {
-    let o = Options {}
-    for i in 0..args.len {
-        let flag = args[i]
-        if flag == "--" { break }
-        if flag == "--full-output" { o.full_output = true }
-        if flag == "--json" || flag == "--format=json" { o.format = .Json }
-        if flag == "--format=jsonl" { o.format = .Jsonl }
-        if flag == "--format=toon" { o.format = .Toon }
-        if flag == "--format" && i + 1 < args.len {
-            if args[i+1] == "json" { o.format = .Json }
-            if args[i+1] == "jsonl" { o.format = .Jsonl }
-            if args[i+1] == "toon" { o.format = .Toon }
-        }
-    }
-    o
 }
 
 priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -220,112 +164,169 @@ priv fn prepare(o: Options, cwd: str, interactive: bool, min_build_bytes: u64 = 
     plan
 }
 
-fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000) -> u8 needs {
-    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
+priv fn build_cli() -> incur.Cli fails { std.NotFound } {
+    let cli = incur.Cli.new("bloodbank", incur.Options {
+        version: .Some(VERSION),
+        description: .Some("Inspect and prune linked Git worktrees and local build artifacts."),
+        sync: .Some(incur.Sync {
+            suggestions: [
+                "scan this workspace for reclaimable build outputs and merged worktrees",
+                "prune stale build outputs older than 30 days",
+            ],
+        }),
+        update: .None,
+    })
+    incur.Commands.declare<TuiCmd>(mut cli)
+    incur.Commands.declare<Subcommand>(mut cli)
+    if cli.options.root is .Some(existing) {
+        let root = existing.clone()
+        root.examples = [
+            incur.Example.new("", "Open live TUI for current directory"),
+            incur.Example.new("..", "Open live TUI for parent directory"),
+            incur.Example.new("--demo", "Simulate cleanup with sample data"),
+        ]
+        root.hint = .Some("Opens an interactive terminal UI. For non-TTY scripts or agents, use `bloodbank scan` or `bloodbank prune`.")
+        cli.options.root = .Some(root)
+    }
+    cli.configure("scan", { mut command =>
+        command.output = .Some(incur.schema_of<Data>())
+        command.mcp = .Some(incur.Tool {
+            annotations: .Some(incur.Annotations {
+                read_only_hint: .Some(true),
+                destructive_hint: .Some(false),
+                idempotent_hint: .Some(true),
+                open_world_hint: .Some(false),
+            }),
+        })
+        command.examples = [
+            incur.Example.new(".", "Preview worktrees and builds in current directory"),
+            incur.Example.new("--scope build --older 30d --json .", "Preview build outputs older than 30 days as JSON"),
+        ]
+        command.hint = .Some("Read-only preview. Standalone builds under 1 MB are omitted; worktrees include all child builds.")
+    })?
+    cli.configure("prune", { mut command =>
+        command.output = .Some(incur.schema_of<Pruned>())
+        command.mcp = .Some(incur.Tool {
+            annotations: .Some(incur.Annotations {
+                read_only_hint: .Some(false),
+                destructive_hint: .Some(true),
+                idempotent_hint: .Some(false),
+                open_world_hint: .Some(false),
+            }),
+        })
+        command.examples = [
+            incur.Example.new("--scope build --older 30d .", "Delete build outputs inactive for 30 days"),
+            incur.Example.new("--scope worktrees .", "Delete clean merged linked Git worktrees"),
+        ]
+        command.hint = .Some("Deletes only eligible Tier 1 builds and clean merged linked worktrees. Caution and blocked worktrees are skipped; incomplete scans abort before deleting.")
+    })?
+    cli
+}
+
+priv fn invalid_args(message: str) -> incur.Outcome {
+    .Failure(incur.Error { code: "INVALID_ARGS", message: message.clone(), exit_code: .Some(2) })
+}
+
+priv fn invalid_root(message: str) -> incur.Outcome {
+    .Failure(incur.Error { code: "INVALID_ROOT", message: message.clone(), exit_code: .Some(2) })
+}
+
+priv fn tty_required(o: Options, demo: bool) -> incur.Outcome {
+    let message = if demo {
+        "--demo requires an interactive terminal"
+    } else {
+        "Interactive TUI requires a terminal. Use `bloodbank scan` to preview or `bloodbank prune` to delete."
+    }
+    let cta: Option<incur.CtaBlock> = if demo {
+        .None
+    } else {
+        .Some(incur.CtaBlock {
+            commands: [
+                incur.Cta.new(subcommand_line("scan", o), .Some("Preview worktrees and build outputs")),
+                incur.Cta.new(subcommand_line("prune", o), .Some("Delete eligible Tier 1 targets")),
+            ],
+        })
+    }
+    .Failure(incur.Error { code: "TTY_REQUIRED", message, exit_code: .Some(2), cta })
+}
+
+fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = false, program: Option<str> = .None) -> u8 needs {
+    incur.Host, std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
+    terminal.HostSys, terminal.TermWakeCtlSys, bloodbank.shared.sys.DiskSpace,
 } {
-    let o = parse(args) catch { Error.Invalid(message) => return problem(error_options(args), "invalid_args", message) }
-    if o.help || o.llms { return write(if o.llms { MANIFEST } else { HELP }, 0) }
-    if o.version { return write("bloodbank $VERSION\n", 0) }
-    let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
-    if o.demo {
-        if !tty { return problem(o, "tty_required", "--demo requires an interactive terminal") }
-        return run(o, .None)
+    let cli = build_cli() catch {
+        std.NotFound {} => {
+            incur.cli.write_line("bloodbank: internal CLI configuration error")
+            return 2
+        },
     }
-    let interactive = tty && !o.dry_run && !o.batch
-    let plan = prepare(o, cwd, interactive, min_build_bytes) catch { Error.Invalid(message) => return problem(o, "invalid_root", message) }
-    if !interactive {
-        let report = provide { bloodbank.shared.sys.LiveGitInspect } { bloodbank.features.scan.scan(plan) }
-        if o.yes {
-            if report.incomplete || report.partial { return problem(o, "incomplete_scan", "Scan incomplete. Nothing was deleted.", 1) }
-            let result = provide { bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitInspect, bloodbank.shared.sys.LiveGitRemove } {
-                bloodbank.features.prune.batch(report, plan.roots[0])
+    let exit_override: Option<u8> = .None
+    let code = provide { bloodbank.shared.sys.LiveGitInspect, bloodbank.features.prune.LiveFsDrainer, bloodbank.shared.sys.LiveGitRemove } {
+        cli.serve_with(incur.cli.Invocation { argv: args.to_vec(), program: program.clone(), tty }, { mut c => {
+            if c.route.is_empty() {
+                let cmd = incur.Commands.read<TuiCmd>(c, "")
+                let o = cmd.to_options() catch {
+                    Error.Invalid(message) => return invalid_args(message),
+                }
+                if c.agent || c.format_explicit { return tty_required(o, o.demo) }
+                if o.demo {
+                    exit_override = .Some(run(o, .None))
+                    return incur.Outcome.none()
+                }
+                let plan = prepare(o, cwd, true, min_build_bytes) catch { Error.Invalid(message) => return invalid_root(message) }
+                exit_override = .Some(run(o, .Some(move plan)))
+                return incur.Outcome.none()
             }
-            let status = result.status()
-            return write(render_prune(o, move result), status)
-        }
-        return write(render(o, preview(o, report)), 0)
+            match incur.Commands.read<Subcommand>(c, c.route) {
+                .Scan(cmd) => {
+                    let o = cmd.to_options() catch {
+                        Error.Invalid(message) => return invalid_args(message),
+                    }
+                    let plan = prepare(o, cwd, false, min_build_bytes) catch { Error.Invalid(message) => return invalid_root(message) }
+                    let report = bloodbank.features.scan.scan(plan)
+                    c.ok(preview(report)).with_cta(preview_cta(o, c.format))
+                },
+                .Prune(cmd) => {
+                    let o = cmd.to_options() catch {
+                        Error.Invalid(message) => return invalid_args(message),
+                    }
+                    let plan = prepare(o, cwd, false, min_build_bytes) catch { Error.Invalid(message) => return invalid_root(message) }
+                    let report = bloodbank.features.scan.scan(plan)
+                    if report.incomplete || report.partial {
+                        return .Failure(incur.Error { code: "INCOMPLETE_SCAN", message: "Scan incomplete. Nothing was deleted.", exit_code: .Some(1) })
+                    }
+                    let result = bloodbank.features.prune.batch(report, plan.roots[0])
+                    let status = result.status()
+                    if status != 0 { exit_override = .Some(status) }
+                    let has_skipped = !result.skipped.is_empty()
+                    let outcome = c.ok(prune_data(move result))
+                    if status != 0 || has_skipped {
+                        outcome.with_cta(incur.CtaBlock {
+                            commands: [incur.Cta.new(subcommand_line("scan", o), .Some("Inspect remaining outputs"))],
+                        })
+                    } else {
+                        outcome
+                    }
+                },
+            }
+        } })
     }
-    run(o, .Some(move plan))
+    exit_override ?? code
 }
 
 pub fn start() -> u8 needs {
-    std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Env, std.sys.Stdio, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
+    incur.Host, std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
+    terminal.HostSys, terminal.TermWakeCtlSys, bloodbank.shared.sys.DiskSpace,
 } {
-    let args = std.os.args()
+    let args: Vec<str> = []
+    while std.sys.Env.arg_bytes(args.len()) is .Some(arg) { args.push(std.text.from_utf8_lossy(arg.view_of())) }
+    let program: Option<str> = if std.sys.Env.arg0_bytes() is .Some(path) { .Some(std.text.from_utf8_lossy(path.view_of())) } else { .None }
     let cwd = std.sys.Fs.resolve(".") catch {
-        std.sys.IoError { .. } => return problem(error_options(args), "invalid_cwd", "Cannot resolve working directory"),
-    }
-    execute(args, cwd)
-}
-
-@derive(Copy, std.Json)
-priv struct PruneSummary {
-    cleared_count: u64, cleared_bytes: u64, skipped_count: u64, failed_count: u64,
-}
-
-@derive(std.Json)
-priv struct Pruned {
-    mode: str, disk_before: Disk, disk_after: Disk, elapsed_ms: u64, summary: PruneSummary,
-    cleared: Vec<bloodbank.features.prune.Cleared>, skipped: Vec<bloodbank.features.prune.Skipped>,
-    failed: Vec<bloodbank.features.prune.Failed>, next: Vec<Next>,
-}
-
-priv fn disk(stats: bloodbank.shared.DiskStats) -> Disk {
-    .{ free_bytes: stats.free, total_bytes: stats.total }
-}
-
-priv fn prune_toon(data: Pruned) -> str {
-    let out = "mode: prune\n"
-    for (name, stats) in [("disk_before", data.disk_before), ("disk_after", data.disk_after)] {
-        out.push("$name:\n  free_bytes: ${stats.free_bytes}\n  total_bytes: ${stats.total_bytes}\n")
-    }
-    let s = data.summary
-    out.push("elapsed_ms: ${data.elapsed_ms}\nsummary:\n  cleared_count: ${s.cleared_count}\n  cleared_bytes: ${s.cleared_bytes}\n")
-    out.push("  skipped_count: ${s.skipped_count}\n  failed_count: ${s.failed_count}\n")
-    out.push("cleared[${s.cleared_count}]{path,cleared_bytes}:\n")
-    for item in data.cleared { out.push("  ${cell(item.path)},${item.cleared_bytes}\n") }
-    out.push("skipped[${s.skipped_count}]{path,reason}:\n")
-    for item in data.skipped { out.push("  ${cell(item.path)},${cell(item.reason)}\n") }
-    out.push("failed[${s.failed_count}]{path,code,message,cleared_bytes}:\n")
-    for item in data.failed {
-        out.push("  ${cell(item.path)},${cell(item.code)},${cell(item.message)},${item.cleared_bytes}\n")
-    }
-    out.push("next[${data.next.len()}]{command,description}:\n")
-    for n in data.next { out.push("  ${cell(n.command)},${cell(n.description)}\n") }
-    out
-}
-
-priv fn render_prune(o: Options, move report: bloodbank.features.prune.PruneReport) -> str {
-    let ok = report.status() == 0
-    let next = Vec.new<Next>()
-    if !ok || !report.skipped.is_empty() {
-        next.push(.{ command: preview_command(o), description: "Inspect remaining outputs" })
-    }
-    let bytes = 0u64
-    for item in report.cleared { bytes = bytes.saturating_add(item.cleared_bytes) }
-    for item in report.failed { bytes = bytes.saturating_add(item.cleared_bytes) }
-    let summary = PruneSummary {
-        cleared_count: report.cleared.len(), cleared_bytes: bytes,
-        skipped_count: report.skipped.len(), failed_count: report.failed.len(),
-    }
-    let data = Pruned {
-        mode: "prune", disk_before: disk(report.disk_before), disk_after: disk(report.disk_after),
-        elapsed_ms: report.elapsed_ms, summary: move summary, cleared: move report.cleared,
-        skipped: move report.skipped, failed: move report.failed, next: move next,
-    }
-    match o.format {
-        .Toon => wrap(o, prune_toon(data), ok, true),
-        .Json => "${wrap(o, std.json.encode(data), ok, true)}\n",
-        .Jsonl => {
-            let header = "{\"mode\":\"prune\",\"disk_before\":${std.json.encode(data.disk_before)},\"disk_after\":${std.json.encode(data.disk_after)},\"elapsed_ms\":${data.elapsed_ms},\"summary\":${std.json.encode(data.summary)}}"
-            let out = record(o, "summary", header, true, ok)
-            for item in data.cleared { out.push(record(o, "cleared", std.json.encode(item), true, ok)) }
-            for item in data.skipped { out.push(record(o, "skipped", std.json.encode(item), true, ok)) }
-            for item in data.failed { out.push(record(o, "failed", std.json.encode(item), true, ok)) }
-            for n in data.next { out.push(record(o, "next", std.json.encode(n), true, ok)) }
-            out
+        std.sys.IoError { .. } => {
+            incur.cli.write_line(incur.Error { code: "INVALID_CWD", message: "Cannot resolve working directory" }.to_human())
+            return 2
         },
     }
+    let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    execute(args, cwd, 1_000_000, tty, program)
 }
