@@ -3,6 +3,58 @@ namespace bloodbank.shared.ui
 pub const KITTY_PROBE_ID: u32 = 31337
 pub const KITTY_PROBE_SEQ: str = "\u{1b}_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\"
 
+// macOS Retina TIOCGWINSZ commonly reports logical points (~10x20) instead of 2x physical pixels.
+pub fn phys_cell(cell_w: u32, cell_h: u32) -> (u64, u64) {
+    if cell_w == 0 || cell_h == 0 {
+        (20u64, 40u64)
+    } else if cell_w <= 13 && cell_h <= 28 {
+        (cell_w.to_u64() * 2, cell_h.to_u64() * 2)
+    } else {
+        (cell_w.to_u64(), cell_h.to_u64())
+    }
+}
+
+// Double-buffered Kitty image slot that atomically swaps between two image IDs.
+@derive(Copy)
+pub struct KittySlot<K> {
+    base_id: u32,
+    active_id: u32 = 0,
+    next_id: u32,
+    last: Option<K> = .None,
+}
+
+pub fn KittySlot.new<K>(base_id: u32) -> KittySlot<K> {
+    .{ base_id, active_id: 0, next_id: base_id, last: .None }
+}
+
+pub fn KittySlot.is_active<K>(slot: KittySlot<K>) -> bool {
+    slot.active_id != 0
+}
+
+pub fn KittySlot.needs_update<K: Eq>(slot: KittySlot<K>, next: Option<K>, force: bool) -> bool {
+    if next.is_some() { force || slot.last != next } else { slot.active_id != 0 }
+}
+
+pub fn KittySlot.place<K>(mut slot: KittySlot<K>, mut out: std.bytes.Bytes, canvas: RgbaCanvas,
+                          col: u16, row: u16, cols: u16, rows: u16, move key: K) {
+    let id = slot.next_id
+    kitty_write_place(mut out, canvas, id, slot.active_id, col, row, cols, rows, false)
+    slot.active_id = id
+    slot.next_id = if id == slot.base_id { slot.base_id + 1 } else { slot.base_id }
+    slot.last = .Some(move key)
+}
+
+pub fn KittySlot.clear<K>(mut slot: KittySlot<K>, mut out: std.bytes.Bytes) -> bool {
+    if slot.active_id == 0 {
+        slot.last = .None
+        return false
+    }
+    kitty_write_delete(mut out, slot.active_id, false)
+    slot.active_id = 0
+    slot.last = .None
+    true
+}
+
 pub struct RgbaCanvas {
     pub w: u64,
     pub h: u64,

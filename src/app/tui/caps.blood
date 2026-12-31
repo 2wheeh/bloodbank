@@ -1,0 +1,77 @@
+namespace bloodbank.app
+
+priv fn env_nonempty(name: str) -> bool needs { std.sys.Env } {
+    std.sys.Env.var(name) is .Some(value) && !value.is_empty()
+}
+
+// Excludes bare TERM_PROGRAM=ghostty because T3 Code Desktop's embedded
+// libghostty sets it alongside __CFBundleIdentifier=com.t3tools.t3code.
+priv fn external_native_terminal(term: str, program: str, has_kitty: bool, has_ghostty: bool) -> bool {
+    has_kitty || has_ghostty
+        || term.starts_with("xterm-kitty") || term.starts_with("kitty")
+        || term.starts_with("xterm-ghostty") || term.starts_with("ghostty")
+        || term.starts_with("wezterm")
+        || program.eq_ignore_ascii_case("WarpTerminal")
+        || program.eq_ignore_ascii_case("wezterm")
+}
+
+priv fn t3code_embedded_terminal() -> bool needs { std.sys.Env } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    if external_native_terminal(term, program, env_nonempty("KITTY_WINDOW_ID"), env_nonempty("GHOSTTY_RESOURCES_DIR")) {
+        return false
+    }
+    if program.eq_ignore_ascii_case("t3code") || program.eq_ignore_ascii_case("t3 code") {
+        return true
+    }
+    let bundle = std.sys.Env.var("__CFBundleIdentifier") ?? ""
+    if bundle == "com.t3tools.t3code" { return true }
+    let has_t3 = env_nonempty("T3CODE_DESKTOP_HOST_SCOPE")
+        || env_nonempty("T3CODE_CLI_PATH")
+        || env_nonempty("T3CODE_THREAD_ID")
+    has_t3 && program.is_empty()
+}
+
+fn kitty_allowed(options: Options, caps: terminal.Caps) -> bool needs { std.sys.Env } {
+    if options.ascii || caps.color == .Mono || caps.graphics_disabled
+        || caps.image_protocol == .Blocks || !(caps.mux is .None)
+        || caps.in_screen || t3code_embedded_terminal() {
+        return false
+    }
+    if std.sys.Env.var("BLOOD_TERM_GLYPHS") is .Some(g) {
+        if g.eq_ignore_ascii_case("block") || g.eq_ignore_ascii_case("ascii") {
+            return false
+        }
+    }
+    true
+}
+
+fn supports_kitty_graphics(options: Options, caps: terminal.Caps) -> bool needs { std.sys.Env } {
+    if !kitty_allowed(options, caps) { return false }
+    if caps.kitty_graphics || caps.image_protocol == .Kitty || caps.kind is .Ghostty | .Kitty | .WezTerm {
+        return true
+    }
+    let term = std.sys.Env.var("TERM") ?? ""
+    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
+    external_native_terminal(term, program, env_nonempty("KITTY_WINDOW_ID"), env_nonempty("GHOSTTY_RESOURCES_DIR"))
+        || program.eq_ignore_ascii_case("ghostty")
+        || program.eq_ignore_ascii_case("kitty")
+}
+
+fn resolve_caps(options: Options) -> terminal.Caps needs { std.sys.Env } {
+    let caps = terminal.caps_from_env()
+    if options.ascii {
+        caps.glyphs = .Ascii
+        caps.glyph_override = true
+    } else if !caps.glyph_override && t3code_embedded_terminal() {
+        caps.glyphs = .Block
+        caps.glyph_override = true
+    }
+    caps
+}
+
+fn cell_pixels(ws: terminal.Winsize) -> (u32, u32) {
+    let w = if ws.ws_col > 0 && ws.ws_xpixel > 0 { ws.ws_xpixel.to_u32() / ws.ws_col.to_u32() } else { 0u32 }
+    let h = if ws.ws_row > 0 && ws.ws_ypixel > 0 { ws.ws_ypixel.to_u32() / ws.ws_row.to_u32() } else { 0u32 }
+    (w, h)
+}

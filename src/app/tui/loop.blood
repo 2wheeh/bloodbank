@@ -50,83 +50,6 @@ priv fn finish(move host: terminal.Host, status: u8) -> u8 needs {
     2
 }
 
-priv fn env_nonempty(name: str) -> bool needs { std.sys.Env } {
-    std.sys.Env.var(name) is .Some(value) && !value.is_empty()
-}
-
-priv fn external_native_terminal(term: str, program: str, has_kitty: bool, has_ghostty: bool) -> bool {
-    has_kitty || has_ghostty
-        || term.starts_with("xterm-kitty") || term.starts_with("kitty")
-        || term.starts_with("xterm-ghostty") || term.starts_with("ghostty")
-        || term.starts_with("wezterm")
-        || program.eq_ignore_ascii_case("WarpTerminal")
-        || program.eq_ignore_ascii_case("wezterm")
-}
-
-priv fn t3code_embedded_terminal() -> bool needs { std.sys.Env } {
-    let term = std.sys.Env.var("TERM") ?? ""
-    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
-    if external_native_terminal(term, program, env_nonempty("KITTY_WINDOW_ID"), env_nonempty("GHOSTTY_RESOURCES_DIR")) {
-        return false
-    }
-    if program.eq_ignore_ascii_case("t3code") || program.eq_ignore_ascii_case("t3 code") {
-        return true
-    }
-    let bundle = std.sys.Env.var("__CFBundleIdentifier") ?? ""
-    if bundle == "com.t3tools.t3code" { return true }
-    let has_t3 = env_nonempty("T3CODE_DESKTOP_HOST_SCOPE")
-        || env_nonempty("T3CODE_CLI_PATH")
-        || env_nonempty("T3CODE_THREAD_ID")
-    has_t3 && program.is_empty()
-}
-
-priv fn kitty_allowed(options: Options, caps: terminal.Caps) -> bool needs { std.sys.Env } {
-    if options.ascii || caps.color == .Mono || caps.graphics_disabled
-        || caps.image_protocol == .Blocks || !(caps.mux is .None)
-        || caps.in_screen || t3code_embedded_terminal() {
-        return false
-    }
-    if std.sys.Env.var("BLOOD_TERM_GLYPHS") is .Some(g) {
-        if g.eq_ignore_ascii_case("block") || g.eq_ignore_ascii_case("ascii") {
-            return false
-        }
-    }
-    true
-}
-
-fn supports_kitty_graphics(options: Options, caps: terminal.Caps) -> bool needs { std.sys.Env } {
-    if !kitty_allowed(options, caps) { return false }
-    if caps.kitty_graphics || caps.image_protocol == .Kitty || caps.kind is .Ghostty | .Kitty | .WezTerm {
-        return true
-    }
-    let term = std.sys.Env.var("TERM") ?? ""
-    let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
-    if program.eq_ignore_ascii_case("ghostty")
-        || program.eq_ignore_ascii_case("WarpTerminal")
-        || program.eq_ignore_ascii_case("WezTerm")
-        || program.eq_ignore_ascii_case("kitty") {
-        return true
-    }
-    if term.starts_with("xterm-ghostty") || term.starts_with("ghostty")
-        || term.starts_with("xterm-kitty") || term.starts_with("kitty")
-        || term.starts_with("wezterm") {
-        return true
-    }
-    env_nonempty("KITTY_WINDOW_ID") || env_nonempty("GHOSTTY_RESOURCES_DIR")
-}
-
-fn resolve_caps(options: Options) -> terminal.Caps needs { std.sys.Env } {
-    let caps = terminal.caps_from_env()
-    if options.ascii {
-        caps.glyphs = .Ascii
-        caps.glyph_override = true
-    } else if !caps.glyph_override && t3code_embedded_terminal() {
-        caps.glyphs = .Block
-        caps.glyph_override = true
-    }
-    caps
-}
-
 fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 needs {
     std.tasks.Tasks, walk.DarwinBulkSys, terminal.TermWakeSys, std.sys.Fs, std.sys.Process, std.sys.Clock, bloodbank.shared.sys.DiskSpace,
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio,
@@ -168,7 +91,7 @@ fn run(options: Options, move plan: Option<bloodbank.features.scan.Plan>) -> u8 
     let allow_kitty = kitty_allowed(options, caps)
     state.kitty_graphics = supports_kitty_graphics(options, caps)
     if !state.kitty_graphics && allow_kitty {
-        let _ = host.write(b"\x1b_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+        let _ = host.write(bloodbank.shared.ui.KITTY_PROBE_SEQ)
     }
     let result = if options.demo {
         drive(mut host, mut rt, mut state, wake, mail, .{ roots: [], cwd: "" }, allow_kitty)
@@ -209,18 +132,6 @@ priv fn live(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pru
     }
 }
 
-priv fn kitty_cleanup(mut host: terminal.Host, mut buf: std.bytes.Bytes,
-                      drop_id: u32, bag_id: u32, stop_id: u32) needs {
-    terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
-} {
-    if drop_id == 0 && bag_id == 0 && stop_id == 0 { return }
-    buf.clear()
-    if drop_id != 0 { bloodbank.shared.ui.kitty_write_delete(mut buf, drop_id, false) }
-    if bag_id != 0 { bloodbank.shared.ui.kitty_write_delete(mut buf, bag_id, false) }
-    if stop_id != 0 { bloodbank.shared.ui.kitty_write_delete(mut buf, stop_id, false) }
-    let _ = host.write(buf.view_of())
-}
-
 priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.prune.Msg>,
               mut state: bloodbank.features.prune.State, wake: terminal.WakeChannel,
               mail: Mailbox, request: bloodbank.features.scan.Plan = .{ roots: [], cwd: "" },
@@ -232,20 +143,12 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
     let last = host.now()
     let last_progress: terminal.ProgressState = .Hidden
     let scan_cancelled_sent = false
-    let drop_active_id = 0u32
-    let drop_next_id = 9101u32
-    let drop_last_key: Option<bloodbank.pages.live.DropKittyKey> = .None
-    let bag_active_id = 0u32
-    let bag_next_id = 9201u32
-    let bag_last_key: Option<bloodbank.pages.live.BagKittyKey> = .None
-    let stop_active_id = 0u32
-    let stop_next_id = 9001u32
-    let stop_last_key: Option<bloodbank.pages.live.StopKittyKey> = .None
-    let kitty_force_place = false
+    let (cell_w, cell_h) = cell_pixels(host.size())
+    let surface = bloodbank.pages.live.KittySurface.new(cell_w, cell_h)
     let kitty_buf = std.bytes.Bytes.new()
-    let ws0 = host.size()
-    let cell_w = if ws0.ws_col > 0 && ws0.ws_xpixel > 0 { ws0.ws_xpixel.to_u32() / ws0.ws_col.to_u32() } else { 0u32 }
-    let cell_h = if ws0.ws_row > 0 && ws0.ws_ypixel > 0 { ws0.ws_ypixel.to_u32() / ws0.ws_row.to_u32() } else { 0u32 }
+    defer {
+        if surface.clear(mut kitty_buf) { let _ = host.write(kitty_buf.view_of()) }
+    }
     while host.is_tty() {
         if state.rescan_requested {
             state.rescan_requested = false
@@ -281,10 +184,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             rt.mark_dirty()
         }
         state.dispatch(mail.commands)
-        if rt.modes.want != 0 && !host.apply(mut rt.modes) {
-            kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
-            return 2
-        }
+        if rt.modes.want != 0 && !host.apply(mut rt.modes) { return 2 }
         if rt.is_dirty() {
             let totals = state.totals()
             let progress: terminal.ProgressState = if state.scanning { .Indeterminate }
@@ -294,77 +194,15 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
                 } else { .Hidden }
             if last_progress != progress {
                 // Host owns exit/suspend cleanup and replays progress on resume.
-                if !host.set_progress(progress) {
-                    kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
-                    return 2
-                }
+                if !host.set_progress(progress) { return 2 }
                 last_progress = progress
             }
             bloodbank.pages.live.render(mut rt, mut state, host.now())
-            if !rt.flush(mut host) {
-                kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
-                return 2
-            }
-            let l = bloodbank.pages.live.layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
-            let drop_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("drop"))
-            let bag_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("bag"))
-            let next_drop = bloodbank.pages.live.drop_kitty_key(state, drop_area, cell_w, cell_h)
-            let next_bag = bloodbank.pages.live.bag_kitty_key(state, totals, bag_area, cell_w, cell_h)
-            let next_stop = bloodbank.pages.live.stop_kitty_key(state, l, cell_w, cell_h)
-
-            let update_drop = if next_drop.is_some() { kitty_force_place || drop_last_key != next_drop } else { drop_active_id != 0 }
-            let update_bag = if next_bag.is_some() { kitty_force_place || bag_last_key != next_bag } else { bag_active_id != 0 }
-            let update_stop = if next_stop.is_some() { kitty_force_place || stop_last_key != next_stop } else { stop_active_id != 0 }
-
-            if update_drop || update_bag || update_stop {
-                let sync = rt.caps.should_sync_output(.Plain)
-                kitty_buf.clear()
-                if sync { kitty_buf.push_str("\u{1b}[?2026h") }
-                if update_drop {
-                    if next_drop is .Some(dk) {
-                        let canvas = bloodbank.pages.live.render_drop_rgba(dk)
-                        bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, drop_next_id, drop_active_id, dk.x, dk.y, dk.w, dk.h, false)
-                        drop_active_id = drop_next_id
-                        drop_next_id = if drop_next_id == 9101 { 9102 } else { 9101 }
-                        drop_last_key = .Some(dk)
-                    } else {
-                        bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, drop_active_id, false)
-                        drop_active_id = 0
-                        drop_last_key = .None
-                    }
-                }
-                if update_bag {
-                    if next_bag is .Some(bk) {
-                        let canvas = bloodbank.pages.live.render_bag_rgba(bk)
-                        bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, bag_next_id, bag_active_id, bk.x, bk.y, bk.w, bk.h, false)
-                        bag_active_id = bag_next_id
-                        bag_next_id = if bag_next_id == 9201 { 9202 } else { 9201 }
-                        bag_last_key = .Some(bk)
-                    } else {
-                        bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, bag_active_id, false)
-                        bag_active_id = 0
-                        bag_last_key = .None
-                    }
-                }
-                if update_stop {
-                    if next_stop.is_some() {
-                        let sg = bloodbank.pages.live.stop_geom_for(l, true)
-                        let canvas = bloodbank.pages.live.render_stop_rgba(state, sg, cell_w, cell_h)
-                        bloodbank.shared.ui.kitty_write_place(mut kitty_buf, canvas, stop_next_id, stop_active_id, sg.x, sg.y, sg.w, sg.h, false)
-                        stop_active_id = stop_next_id
-                        stop_next_id = if stop_next_id == 9001 { 9002 } else { 9001 }
-                        stop_last_key = move next_stop
-                    } else {
-                        bloodbank.shared.ui.kitty_write_delete(mut kitty_buf, stop_active_id, false)
-                        stop_active_id = 0
-                        stop_last_key = .None
-                    }
-                }
-                if sync { kitty_buf.push_str("\u{1b}[?2026l") }
+            if !rt.flush(mut host) { return 2 }
+            if surface.sync(rt, state, totals, mut kitty_buf) {
                 if !host.write(kitty_buf.view_of()) { return 2 }
                 terminal.encoder_forget(mut rt.enc)
             }
-            kitty_force_place = false
         }
         let counters_only = state.scanning && state.no_anim
         let next = if state.stop_animating() { last.saturating_add(STOP_FRAME_NS) }
@@ -373,10 +211,7 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
             else { 0u64 }
         let until = rt.keys.wait_deadline(if rt.is_dirty() { host.now().saturating_add(1_000_000) } else { next })
         rt.compact_rx()
-        if rt.poll_host(mut host, wake, until, mut scratch) < 0 {
-            kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
-            return 2
-        }
+        if rt.poll_host(mut host, wake, until, mut scratch) < 0 { return 2 }
         let now = host.now()
         events.clear()
         rt.step_bytes(b"", now, mut events)
@@ -409,22 +244,20 @@ priv fn drive(mut host: terminal.Host, mut rt: tui.Runtime<bloodbank.features.pr
                 if cols > 0 && width > 0 { cell_w = width / cols }
                 if rows > 0 && height > 0 { cell_h = height / rows }
                 if cell_w == 0 || cell_h == 0 {
-                    let ws = host.size()
-                    if ws.ws_col > 0 && ws.ws_xpixel > 0 { cell_w = ws.ws_xpixel.to_u32() / ws.ws_col.to_u32() }
-                    if ws.ws_row > 0 && ws.ws_ypixel > 0 { cell_h = ws.ws_ypixel.to_u32() / ws.ws_row.to_u32() }
+                    let (w, h) = cell_pixels(host.size())
+                    if w > 0 { cell_w = w }
+                    if h > 0 { cell_h = h }
                 }
-                kitty_force_place = true
+                surface.set_cell_size(cell_w, cell_h)
             }
             // Stop hit-testing this batch when the displayed targets change.
             // Keep decoding keys and host reports, then repaint before polling.
             if rt.layout_dirty && ev is .Mouse { continue }
             if bloodbank.pages.live.route(mut rt, mut state, ev) {
-                kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
                 return if state.totals().failed > 0 { 1 } else { 0 }
             }
         }
         if progressed { rt.mark_dirty() }
     }
-    kitty_cleanup(mut host, mut kitty_buf, drop_active_id, bag_active_id, stop_active_id)
     2
 }

@@ -1,0 +1,90 @@
+namespace bloodbank.pages.live
+
+priv const STOP_IMAGE_BASE: u32 = 9001
+priv const DROP_IMAGE_BASE: u32 = 9101
+priv const BAG_IMAGE_BASE: u32 = 9201
+
+// Coordinates Kitty Graphics placements for the live page so the TUI loop
+// does not depend on individual widget keys, canvas IDs, or image ID ranges.
+pub struct KittySurface {
+    drop: bloodbank.shared.ui.KittySlot<DropKittyKey>,
+    bag: bloodbank.shared.ui.KittySlot<BagKittyKey>,
+    stop: bloodbank.shared.ui.KittySlot<StopKittyKey>,
+    cell_w: u32,
+    cell_h: u32,
+    force_place: bool = false,
+}
+
+pub fn KittySurface.new(cell_w: u32, cell_h: u32) -> KittySurface {
+    .{
+        drop: bloodbank.shared.ui.KittySlot.new<DropKittyKey>(DROP_IMAGE_BASE),
+        bag: bloodbank.shared.ui.KittySlot.new<BagKittyKey>(BAG_IMAGE_BASE),
+        stop: bloodbank.shared.ui.KittySlot.new<StopKittyKey>(STOP_IMAGE_BASE),
+        cell_w,
+        cell_h,
+    }
+}
+
+pub fn KittySurface.set_cell_size(mut k: KittySurface, cell_w: u32, cell_h: u32) {
+    k.cell_w = cell_w
+    k.cell_h = cell_h
+    k.force_place = true
+}
+
+pub fn KittySurface.sync(mut k: KittySurface, rt: tui.Runtime<bloodbank.features.prune.Msg>,
+                         state: bloodbank.features.prune.State, totals: bloodbank.features.prune.Totals,
+                         mut buf: std.bytes.Bytes) -> bool {
+    let l = layout(rt.cols, rt.rows, rt.grid.glyphs == .Ascii)
+    let drop_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("drop"))
+    let bag_area = tui.canvas_area(rt.view.decl, rt.laid, tui.ROOT_ID.child("bag"))
+    let next_drop = drop_kitty_key(state, drop_area, k.cell_w, k.cell_h)
+    let next_bag = bag_kitty_key(state, totals, bag_area, k.cell_w, k.cell_h)
+    let next_stop = stop_kitty_key(state, l, k.cell_w, k.cell_h)
+
+    let update_drop = k.drop.needs_update(next_drop, k.force_place)
+    let update_bag = k.bag.needs_update(next_bag, k.force_place)
+    let update_stop = k.stop.needs_update(next_stop, k.force_place)
+    k.force_place = false
+
+    if !update_drop && !update_bag && !update_stop { return false }
+
+    let sync = rt.caps.should_sync_output(.Plain)
+    buf.clear()
+    if sync { buf.push_str("\u{1b}[?2026h") }
+    if update_drop {
+        if next_drop is .Some(dk) {
+            let canvas = render_drop_rgba(dk)
+            k.drop.place(mut buf, canvas, dk.x, dk.y, dk.w, dk.h, dk)
+        } else {
+            let _ = k.drop.clear(mut buf)
+        }
+    }
+    if update_bag {
+        if next_bag is .Some(bk) {
+            let canvas = render_bag_rgba(bk)
+            k.bag.place(mut buf, canvas, bk.x, bk.y, bk.w, bk.h, bk)
+        } else {
+            let _ = k.bag.clear(mut buf)
+        }
+    }
+    if update_stop {
+        if next_stop is .Some(sk) {
+            let sg = stop_geom_for(l, true)
+            let canvas = render_stop_rgba(state, sg, k.cell_w, k.cell_h)
+            k.stop.place(mut buf, canvas, sg.x, sg.y, sg.w, sg.h, move sk)
+        } else {
+            let _ = k.stop.clear(mut buf)
+        }
+    }
+    if sync { buf.push_str("\u{1b}[?2026l") }
+    true
+}
+
+pub fn KittySurface.clear(mut k: KittySurface, mut buf: std.bytes.Bytes) -> bool {
+    if !k.drop.is_active() && !k.bag.is_active() && !k.stop.is_active() { return false }
+    buf.clear()
+    let _ = k.drop.clear(mut buf)
+    let _ = k.bag.clear(mut buf)
+    let _ = k.stop.clear(mut buf)
+    true
+}

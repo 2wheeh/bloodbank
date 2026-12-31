@@ -1,36 +1,25 @@
 namespace bloodbank.pages.live
 
 @derive(Eq)
-pub struct StopKittyKey {
-    pub tier: StopTier,
-    pub x: u16,
-    pub y: u16,
-    pub w: u16,
-    pub h: u16,
-    pub box_w: u64,
-    pub box_h: u64,
-    pub bytes_str: str,
-    pub lift_step: u8,
-    pub slam_step: u8,
-    pub lamp_step: u8,
-    pub bob_px: i8,
-    pub fade_step: u8,
-    pub pressed: bool,
-}
-
-// macOS Retina TIOCGWINSZ commonly reports logical points (~10x20) instead of 2x physical pixels.
-fn phys_cell(cell_w: u32, cell_h: u32) -> (u64, u64) {
-    if cell_w == 0 || cell_h == 0 {
-        (20u64, 40u64)
-    } else if cell_w <= 13 && cell_h <= 28 {
-        (cell_w.to_u64() * 2, cell_h.to_u64() * 2)
-    } else {
-        (cell_w.to_u64(), cell_h.to_u64())
-    }
+struct StopKittyKey {
+    tier: StopTier,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    box_w: u64,
+    box_h: u64,
+    bytes_str: str,
+    lift_step: u8,
+    slam_step: u8,
+    lamp_step: u8,
+    bob_px: i8,
+    fade_step: u8,
+    pressed: bool,
 }
 
 priv fn phys_box(sg: StopGeom, cell_w: u32, cell_h: u32) -> (u64, u64) {
-    let (px_cw, px_ch) = phys_cell(cell_w, cell_h)
+    let (px_cw, px_ch) = bloodbank.shared.ui.phys_cell(cell_w, cell_h)
     let bw = sg.w.to_u64() * px_cw
     let bh = sg.h.to_u64() * px_ch
     while (bw > 760 || bh > 640) && bw / 2 >= 172 && bh / 2 >= 148 {
@@ -431,7 +420,7 @@ priv fn render_stop_hd(s: bloodbank.features.prune.State, compact: bool, box_w: 
     c
 }
 
-pub fn stop_kitty_key(s: bloodbank.features.prune.State, l: Layout, cell_w: u32, cell_h: u32) -> Option<StopKittyKey> {
+fn stop_kitty_key(s: bloodbank.features.prune.State, l: Layout, cell_w: u32, cell_h: u32) -> Option<StopKittyKey> {
     if !s.scanning || !s.stop_visible() || !s.kitty_graphics { return .None }
     let sg = stop_geom_for(l, true)
     if sg.tier == .Pill { return .None }
@@ -458,7 +447,7 @@ pub fn stop_kitty_key(s: bloodbank.features.prune.State, l: Layout, cell_w: u32,
     })
 }
 
-pub fn render_stop_rgba(s: bloodbank.features.prune.State, sg: StopGeom, cell_w: u32, cell_h: u32) -> bloodbank.shared.ui.RgbaCanvas {
+fn render_stop_rgba(s: bloodbank.features.prune.State, sg: StopGeom, cell_w: u32, cell_h: u32) -> bloodbank.shared.ui.RgbaCanvas {
     let (box_w, box_h) = phys_box(sg, cell_w, cell_h)
     render_stop_hd(s, sg.tier == .Compact, box_w, box_h)
 }

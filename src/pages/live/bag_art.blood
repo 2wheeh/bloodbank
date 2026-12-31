@@ -1,32 +1,32 @@
 namespace bloodbank.pages.live
 
 @derive(Eq, Copy)
-pub struct DropKittyKey {
-    pub x: u16,
-    pub y: u16,
-    pub w: u16,
-    pub h: u16,
-    pub box_w: u64,
-    pub box_h: u64,
+struct DropKittyKey {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    box_w: u64,
+    box_h: u64,
 }
 
 @derive(Eq, Copy)
-pub struct BagKittyKey {
-    pub x: u16,
-    pub y: u16,
-    pub w: u16,
-    pub h: u16,
-    pub box_w: u64,
-    pub box_h: u64,
-    pub show_contents: bool,
-    pub show_shade: bool,
-    pub goal_y: u8,
-    pub surface_y: u8,
-    pub active: bool,
-    pub busy: bool,
-    pub strength_q: u8,
-    pub wave_step: u8,
-    pub drip_y: u8,
+struct BagKittyKey {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    box_w: u64,
+    box_h: u64,
+    show_contents: bool,
+    show_shade: bool,
+    goal_y: u8,
+    surface_y: u8,
+    active: bool,
+    busy: bool,
+    strength_q: u8,
+    wave_step: u8,
+    drip_y: u8,
 }
 
 priv fn drect(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, vs: i64,
@@ -35,12 +35,12 @@ priv fn drect(mut c: bloodbank.shared.ui.RgbaCanvas, ox: i64, oy: i64, vs: i64,
 }
 
 // Header drop logo mapped from assets/icons/bloodbank-mark.svg viewBox="7 3 18 26".
-pub fn drop_kitty_key(s: bloodbank.features.prune.State, area: Option<ui.tokens.Area>,
-                      cell_w: u32, cell_h: u32) -> Option<DropKittyKey> {
+fn drop_kitty_key(s: bloodbank.features.prune.State, area: Option<ui.tokens.Area>,
+                  cell_w: u32, cell_h: u32) -> Option<DropKittyKey> {
     if !s.kitty_graphics { return .None }
     let .Some(a) = area else { return .None }
     if a.w < 4 || a.h != 3 { return .None }
-    let (px_cw, px_ch) = phys_cell(cell_w, cell_h)
+    let (px_cw, px_ch) = bloodbank.shared.ui.phys_cell(cell_w, cell_h)
     .Some(DropKittyKey {
         x: a.x,
         y: a.y,
@@ -51,7 +51,7 @@ pub fn drop_kitty_key(s: bloodbank.features.prune.State, area: Option<ui.tokens.
     })
 }
 
-pub fn render_drop_rgba(key: DropKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
+fn render_drop_rgba(key: DropKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
     let vs = std.num.max(1u64, std.num.min(key.box_w / 18, key.box_h / 26))
     let iv = vs.to_i64()
     let ox = (key.box_w - 18 * vs).to_i64() / 2
@@ -109,12 +109,12 @@ priv fn bag_shade_top(x: i64) -> i64 {
 }
 
 // Collection blood bag mapped verbatim from v4.html viewBox="9 -1 110 114".
-pub fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals,
-                     area: Option<ui.tokens.Area>, cell_w: u32, cell_h: u32) -> Option<BagKittyKey> {
+fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.prune.Totals,
+                 area: Option<ui.tokens.Area>, cell_w: u32, cell_h: u32) -> Option<BagKittyKey> {
     if !s.kitty_graphics { return .None }
     let .Some(a) = area else { return .None }
     if a.w < 19 || a.h < 10 { return .None }
-    let (px_cw, px_ch) = phys_cell(cell_w, cell_h)
+    let (px_cw, px_ch) = bloodbank.shared.ui.phys_cell(cell_w, cell_h)
     let bw = std.num.max(1u64, std.num.min(a.w.to_u64(),
         (a.h.to_u64() * px_ch * 110 + px_cw * 114 - 1) / (px_cw * 114)))
     let bh = std.num.max(1u64, std.num.min(a.h.to_u64(),
@@ -174,7 +174,7 @@ pub fn bag_kitty_key(s: bloodbank.features.prune.State, t: bloodbank.features.pr
     })
 }
 
-pub fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
+fn render_bag_rgba(key: BagKittyKey) -> bloodbank.shared.ui.RgbaCanvas {
     let vs = std.num.max(1u64, std.num.min(key.box_w / 110, key.box_h / 114))
     let iv = vs.to_i64()
     let ox = (key.box_w - 110 * vs).to_i64() / 2
