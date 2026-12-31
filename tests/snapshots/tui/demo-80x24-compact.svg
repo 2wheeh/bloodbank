@@ -32,7 +32,6 @@
 <rect x="488" y="128" width="8" height="16" fill="#ffaeb6"/>
 <rect x="496" y="128" width="8" height="16" fill="#ff8795"/>
 <rect x="512" y="128" width="8" height="16" fill="#dc1030"/>
-<rect x="520" y="128" width="8" height="16" fill="#ffefdf"/>
 <rect x="528" y="128" width="8" height="16" fill="#dc1030"/>
 <rect x="544" y="128" width="8" height="16" fill="#960824"/>
 <rect x="552" y="128" width="8" height="16" fill="#fcdce3"/>
@@ -120,9 +119,9 @@
 <path fill="#acbdcb" d="M480 128h4v12h-4zM480 140h8v4h-8z"/>
 <path fill="#edfbff" d="M488 128h4v16h-4z"/>
 <path fill="#233142" d="M496 128h8v12h-8zM496 140h4v4h-4z"/>
-<path fill="#ffefdf" d="M504 128h8v16h-8zM512 128h8v4h-8zM512 140h4v4h-4z"/>
-<path fill="#dc1030" d="M520 128h8v4h-8zM520 140h8v4h-8z"/>
-<path fill="#ffefdf" d="M528 128h8v4h-8zM532 140h4v4h-4zM536 128h8v16h-8z"/>
+<path fill="#ffefdf" d="M504 128h8v16h-8zM512 128h8v4h-8zM512 132h4v4h-4zM512 140h4v4h-4z"/>
+<path fill="#dc1030" d="M520 128h8v16h-8z"/>
+<path fill="#ffefdf" d="M528 128h8v4h-8zM532 132h4v4h-4zM532 140h4v4h-4zM536 128h8v16h-8z"/>
 <path fill="#233142" d="M544 128h8v4h-8zM548 132h4v8h-4z"/>
 <path fill="#536477" d="M552 128h8v4h-8zM556 132h4v4h-4zM552 136h8v4h-8z"/>
 <path fill="#f9abb3" d="M560 128h4v12h-4zM560 140h8v4h-8z"/>
