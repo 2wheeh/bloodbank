@@ -13,6 +13,31 @@ priv fn directory(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(move resolved)
 }
 
+priv fn is_mcp(args: [str]) -> bool {
+    let i = 0u64
+    while i < args.len() {
+        let token = args[i]
+        if token == "--mcp" { return true }
+        if token is "--format" | "--filter-output" | "--token-limit" | "--token-offset" && i + 1 < args.len() && !args[i + 1].is_empty() {
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn require_explicit_absolute_roots(roots: [str]) fails { Error } {
+    if roots.is_empty() {
+        fail .Invalid("MCP prune requires at least one explicit absolute path in `paths`")
+    }
+    for input in roots {
+        if !std.path.is_abs(input) {
+            fail .Invalid("MCP prune requires absolute paths; '$input' is relative")
+        }
+    }
+}
+
 priv fn prepare(o: Options, cwd: str, interactive: bool, min_build_bytes: u64 = 1_000_000)
                 -> bloodbank.features.scan.Plan needs { std.sys.Fs } fails { Error } {
     let plan = bloodbank.features.scan.Plan {
@@ -105,6 +130,7 @@ priv fn build_cli() -> incur.Cli fails { std.NotFound } {
                 idempotent_hint: .Some(false),
                 open_world_hint: .Some(false),
             }),
+            instructions: .Some("Always pass explicit absolute paths in `paths`; omitted or relative paths are rejected over MCP."),
         })
         command.examples = [
             incur.Example.new("--scope build --older 30d .", "Delete build outputs inactive for 30 days"),
@@ -123,6 +149,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
             return 2
         },
     }
+    let mcp = is_mcp(args)
     let exit_override: Option<u8> = .None
     let code = provide { bloodbank.features.prune.LivePrune } {
         cli.serve_with(incur.cli.Invocation { argv: args.to_vec(), program: program.clone(), tty }, { mut c => {
@@ -152,6 +179,11 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
                 .Prune(cmd) => {
                     let o = cmd.to_options() catch {
                         Error.Invalid(message) => return invalid_args(message),
+                    }
+                    if mcp {
+                        require_explicit_absolute_roots(o.roots) catch {
+                            Error.Invalid(message) => return invalid_args(message),
+                        }
                     }
                     let plan = prepare(o, cwd, false, min_build_bytes) catch { Error.Invalid(message) => return invalid_root(message) }
                     let report = bloodbank.features.scan.scan(plan)

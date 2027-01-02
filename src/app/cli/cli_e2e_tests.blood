@@ -293,3 +293,46 @@ test "positional roots mix with flags and the sentinel protects dash paths and s
         assert subcommand_line("scan", opts, "--json") == "scan --scope all --older 48h --json -- ${std.os.shell_quote("two='s")} $dash"
     }
 }
+
+test "MCP prune requires explicit absolute paths and never falls back to server cwd" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        for name in ["one", "two"] {
+            std.sys.Fs.make_dir_all("$root/$name/target")?
+            std.sys.write_text("$root/$name/Cargo.toml", "")?
+            std.sys.write_text("$root/$name/target/artifact", "cached")?
+        }
+
+        let details = invoke(root, ["--mcp"], 0, false,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_tool_details\",\"arguments\":{\"name\":\"prune\"}}}\n")?
+        assert details.contains("explicit absolute paths")
+
+        let rejected_calls = [
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"call_write_tool\",\"arguments\":{\"name\":\"prune\",\"arguments\":{}}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"call_write_tool\",\"arguments\":{\"name\":\"prune\",\"arguments\":{\"paths\":[]}}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"call_write_tool\",\"arguments\":{\"name\":\"prune\",\"arguments\":{\"paths\":[\".\"]}}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"call_write_tool\",\"arguments\":{\"name\":\"prune\",\"arguments\":{\"paths\":[\"one\"]}}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"call_write_tool\",\"arguments\":{\"name\":\"prune\",\"arguments\":{\"paths\":[${std.json.encode("$root/one")},\"two\"]}}}}\n",
+        ]
+        for req in rejected_calls {
+            let resp = invoke(root, ["--mcp"], 0, false, req)?
+            let result = std.json.Cursor.new(resp).field("result")?
+            assert result.field("isError")?.as_bool()?
+            assert result.field("_meta")?.field("error")?.field("code")?.as_str()? == "INVALID_ARGS"
+            assert std.sys.Fs.exists("$root/one/target")? && std.sys.Fs.exists("$root/two/target")?
+        }
+
+        let ok_req = "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"call_write_tool\",\"arguments\":{\"name\":\"prune\",\"arguments\":{\"paths\":[${std.json.encode("$root/one")}],\"scope\":\"build\"}}}}\n"
+        let ok_resp = invoke(root, ["--mcp"], 0, false, ok_req)?
+        let ok_result = std.json.Cursor.new(ok_resp).field("result")?
+        assert (try ok_result.field("isError")).is_err()
+        assert ok_result.field("structuredContent")?.field("summary")?.field("cleared_count")?.as_u64()? == 1
+        assert !std.sys.Fs.exists("$root/one/target")? && std.sys.Fs.exists("$root/two/target")?
+    }
+}
