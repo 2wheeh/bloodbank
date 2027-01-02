@@ -337,7 +337,7 @@ test "MCP prune requires explicit absolute paths and never falls back to server 
     }
 }
 
-test "scan progress heartbeat formats counters and stays silent on fast scans" {
+test "scan progress heartbeat emits periodic updates, handles stderr failures, and stays silent on fast or MCP scans" {
     assert format_scan_progress(1, 500_000, 0, 2) == "bloodbank: scanning... 1 candidate (500 KB) [2s]\n"
     assert format_scan_progress(12, 18_400_000_000, 3, 5) == "bloodbank: scanning... 12 candidates (18.4 GB, 3 blocked) [5s]\n"
     provide {
@@ -354,5 +354,61 @@ test "scan progress heartbeat formats counters and stays silent on fast scans" {
         std.sys.Stdio.Capture.set_tty(false)
         assert execute(["scan", "--json"], root, 0) == 0
         assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+
+        // MCP scan keeps stderr silent.
+        let mcp_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"call_read_tool\",\"arguments\":{\"name\":\"scan\",\"arguments\":{\"paths\":[${std.json.encode(root)}]}}}}\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.feed_text(mcp_req)
+        assert execute(["--mcp"], root, 0) == 0
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+
+        // Periodic timeout emission and repeated updates before report arrival.
+        std.sys.Stdio.Capture.clear_stderr()
+        let plan = bloodbank.features.scan.Plan { roots: [root.clone()], cwd: root.clone() }
+        plan.found.store(2, .Relaxed)
+        plan.found_bytes.store(2_000_000, .Relaxed)
+        let reports = std.sync.Channel.new<bloodbank.shared.ScanReport>(1)
+        defer std.sync.Channel.release(move reports)
+        let gate = std.sync.Channel.new<u8>(1)
+        defer std.sync.Channel.release(move gate)
+        scope {
+            let producer = fork {
+                defer reports.close()
+                let _ = gate.recv_timeout(25_000_000)
+                plan.found.store(5, .Relaxed)
+                plan.found_bytes.store(12_500_000, .Relaxed)
+                plan.found_blocked.store(1, .Relaxed)
+                let _ = gate.recv_timeout(35_000_000)
+                let _ = reports.send(.{ disk: .{ free: 10, total: 20 } })
+            }
+            let got = wait_scan_with_progress(reports, plan, 10_000_000, 10_000_000, false)
+            std.tasks.Task.join_ok(move producer)
+            assert got.is_some()
+        }
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("bloodbank: scanning... 2 candidates (2.0 MB)")
+        assert err.contains("bloodbank: scanning... 5 candidates (12.5 MB, 1 blocked)")
+    }
+
+    // Broken stderr stops emitting without blocking report delivery.
+    provide {
+        std.os.Libc, std.tasks.PoolTasks, std.sys.Stdio.BrokenPipe,
+    } {
+        let plan = bloodbank.features.scan.Plan { roots: ["/tmp"], cwd: "/tmp" }
+        let reports = std.sync.Channel.new<bloodbank.shared.ScanReport>(1)
+        defer std.sync.Channel.release(move reports)
+        let gate = std.sync.Channel.new<u8>(1)
+        defer std.sync.Channel.release(move gate)
+        scope {
+            let producer = fork {
+                defer reports.close()
+                let _ = gate.recv_timeout(30_000_000)
+                let _ = reports.send(.{ disk: .{ free: 1, total: 2 } })
+            }
+            let got = wait_scan_with_progress(reports, plan, 10_000_000, 10_000_000, false)
+            std.tasks.Task.join_ok(move producer)
+            assert got.is_some()
+        }
     }
 }

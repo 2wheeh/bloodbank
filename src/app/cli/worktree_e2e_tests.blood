@@ -862,7 +862,7 @@ test "unanchored ignored trees short-circuit cleanly while preserving env detect
         let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = std.sys.Fs.resolve(tmp.path())?
-        repository(root, ["env-sibling", "exclude-env", "unanchored-plain", "empty-ignored"])?
+        repository(root, ["env-sibling", "exclude-env", "exclude-pruned-env", "unanchored-plain", "empty-ignored"])?
         // Force git status porcelain fallback via .gitattributes and add an info/exclude rule.
         std.sys.write_text("$root/repo/.gitattributes", "* text=auto\n")?
         let _ = bloodbank.shared.sys.fixture_git("$root/repo", ["add", ".gitattributes"])?
@@ -871,7 +871,7 @@ test "unanchored ignored trees short-circuit cleanly while preserving env detect
         std.sys.write_text("$root/repo/.git/info/exclude", "excluded_tree/\n")?
 
         let base = "$root/trees/project"
-        for name in ["env-sibling", "exclude-env", "unanchored-plain", "empty-ignored"] {
+        for name in ["env-sibling", "exclude-env", "exclude-pruned-env", "unanchored-plain", "empty-ignored"] {
             let _ = bloodbank.shared.sys.fixture_git("$base/$name", ["merge", "-q", "main"])?
         }
 
@@ -885,6 +885,15 @@ test "unanchored ignored trees short-circuit cleanly while preserving env detect
         std.sys.Fs.make_dir_all("$base/exclude-env/excluded_tree/sub/deep")?
         std.sys.write_text("$base/exclude-env/excluded_tree/sub/deep/.env.local", "SECRET=2")?
 
+        // .env inside a .gitignore-pruned subtree nested beneath an info/exclude source dir,
+        // with sibling subdirectories to exercise donated sizing as well.
+        for sib in ["s1", "s2", "s3", "s4"] {
+            std.sys.Fs.make_dir_all("$base/exclude-pruned-env/excluded_tree/pkg/target/$sib/nested")?
+            std.sys.write_text("$base/exclude-pruned-env/excluded_tree/pkg/target/$sib/nested/blob", "data")?
+        }
+        std.sys.write_text("$base/exclude-pruned-env/excluded_tree/pkg/Cargo.toml", "")?
+        std.sys.write_text("$base/exclude-pruned-env/excluded_tree/pkg/target/s3/nested/.env.secret", "SECRET=3")?
+
         // Unanchored ignored tree without any .env file.
         std.sys.Fs.make_dir_all("$base/unanchored-plain/private/deep/leaf")?
         std.sys.write_text("$base/unanchored-plain/private/deep/leaf/data.bin", "payload")?
@@ -893,7 +902,7 @@ test "unanchored ignored trees short-circuit cleanly while preserving env detect
         std.sys.Fs.make_dir_all("$base/empty-ignored/private/empty")?
 
         let report = inventory(root, root)
-        assert !report.incomplete && report.items.len() == 4
+        assert !report.incomplete && report.items.len() == 5
         let by_name = Map.new<str, str>()
         for item in report.items {
             assert item.kind == .Worktree && item.status == .UnknownIgnored
@@ -901,6 +910,7 @@ test "unanchored ignored trees short-circuit cleanly while preserving env detect
         }
         assert by_name.get("env-sibling")? == ".env"
         assert by_name.get("exclude-env")? == ".env"
+        assert by_name.get("exclude-pruned-env")? == ".env"
         assert by_name.get("unanchored-plain")? == "ignored"
         assert by_name.get("empty-ignored")? == "ignored"
     }
