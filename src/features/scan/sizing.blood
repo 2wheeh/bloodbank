@@ -6,6 +6,7 @@ priv struct Output {
     path: str,
     base_depth: u64, // Worktree-relative depth, zero for a standalone build.
     entry: bloodbank.shared.EntryId,
+    ancestors: Vec<std.sys.FileId> = [],
     candidate: Option<bloodbank.shared.Candidate> = .None,
 }
 

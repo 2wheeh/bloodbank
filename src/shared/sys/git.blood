@@ -52,10 +52,15 @@ priv fn anchored(dir: std.os.DirFd, name: str, rules: [bloodbank.shared.Rule]) -
     false
 }
 
-// Git may report just a directory with a trailing slash. Expand such
-// entries until a manifest-anchored output or an unknown leaf is reached.
+// Git may report just a directory with a trailing slash. Anchored build
+// directories with no tracked files are collected as drainable outputs; every
+// finite unanchored ignored directory must contain either an empty directory
+// or an ignored non-directory entry (even a nested anchored build requires a
+// sibling manifest file), so it always establishes `unknown`. Because
+// `size.env_dirs` already records every ancestor of every `.env*` entry in the
+// worktree, unanchored directories never need further traversal.
 priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path: str, paths: [str], cancel: std.sync.Atomic<bool>) -> bool
-                needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, std.Malformed, Unsafe } {
+                needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, Unsafe } {
     let pending = Vec.new<str>()
     let rules = bloodbank.shared.rules()
     let queued = Set.new<str>()
@@ -82,19 +87,22 @@ priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path:
         }
         if queued.insert(item.clone()) { pending.push(move item) }
     }
-    let scratch = std.bytes.Bytes.new()
     let unknown = false
     while (try pending.pop()) is .Ok(item) {
         if cancel.load(.Relaxed) { fail Unsafe {} }
         let (parent, name) = open_parent_dir_nofollow(item)?
         defer std.os.DirFd.close_quiet(move parent)
         let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if env_name(name) {
+            result.has_env = true
+            return true
+        }
         if std.sys.stat_meta(st).kind == .Dir {
-            if env_name(name) || size.env_dirs.contains(file_id(st)) {
+            if size.env_dirs.contains(file_id(st)) {
                 result.has_env = true
                 return true
             }
-            if anchored(parent, name, rules) {
+            if !unknown && anchored(parent, name, rules) {
                 let rel = item[path.len()+1..item.len()]
                 if !data.untracked(path, rel)? {
                     unknown = true
@@ -103,14 +111,8 @@ priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path:
                 result.outputs.push(.{ path: item.clone(), entry: identity(st) })
                 continue
             }
-            let dir = parent.open_dir_at_nofollow(name)?
-            defer std.os.DirFd.close_quiet(move dir)
-            let children = names(dir, mut scratch, cancel)?
-            for child in children { pending.push("$item/$child") }
-            if !children.is_empty() { continue }
         }
         unknown = true
-        if env_name(name) { result.has_env = true }
     }
     unknown
 }
