@@ -852,3 +852,56 @@ test "pipelined worktree inspection preserves per-package ages and deterministic
         assert found_old_pkg
     }
 }
+
+test "unanchored ignored trees short-circuit cleanly while preserving env detection across gitignore and info/exclude" {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        repository(root, ["env-sibling", "exclude-env", "unanchored-plain", "empty-ignored"])?
+        // Force git status porcelain fallback via .gitattributes and add an info/exclude rule.
+        std.sys.write_text("$root/repo/.gitattributes", "* text=auto\n")?
+        let _ = bloodbank.shared.sys.fixture_git("$root/repo", ["add", ".gitattributes"])?
+        let _ = bloodbank.shared.sys.fixture_git("$root/repo", ["commit", "-qm", "attributes"])?
+        std.sys.Fs.make_dir_all("$root/repo/.git/info")?
+        std.sys.write_text("$root/repo/.git/info/exclude", "excluded_tree/\n")?
+
+        let base = "$root/trees/project"
+        for name in ["env-sibling", "exclude-env", "unanchored-plain", "empty-ignored"] {
+            let _ = bloodbank.shared.sys.fixture_git("$base/$name", ["merge", "-q", "main"])?
+        }
+
+        // Large unanchored ignored tree alongside a root .env file.
+        std.sys.Fs.make_dir_all("$base/env-sibling/private/nested/a/b")?
+        std.sys.write_text("$base/env-sibling/private/top.txt", "ignored")?
+        std.sys.write_text("$base/env-sibling/private/nested/a/b/leaf.txt", "ignored")?
+        std.sys.write_text("$base/env-sibling/.env.development.local", "SECRET=1")?
+
+        // Directory ignored only via .git/info/exclude (walked by visit_local) with nested .env.
+        std.sys.Fs.make_dir_all("$base/exclude-env/excluded_tree/sub/deep")?
+        std.sys.write_text("$base/exclude-env/excluded_tree/sub/deep/.env.local", "SECRET=2")?
+
+        // Unanchored ignored tree without any .env file.
+        std.sys.Fs.make_dir_all("$base/unanchored-plain/private/deep/leaf")?
+        std.sys.write_text("$base/unanchored-plain/private/deep/leaf/data.bin", "payload")?
+
+        // Empty unanchored ignored directory.
+        std.sys.Fs.make_dir_all("$base/empty-ignored/private/empty")?
+
+        let report = inventory(root, root)
+        assert !report.incomplete && report.items.len() == 4
+        let by_name = Map.new<str, str>()
+        for item in report.items {
+            assert item.kind == .Worktree && item.status == .UnknownIgnored
+            by_name.insert(item.name.clone(), item.badge())
+        }
+        assert by_name.get("env-sibling")? == ".env"
+        assert by_name.get("exclude-env")? == ".env"
+        assert by_name.get("unanchored-plain")? == "ignored"
+        assert by_name.get("empty-ignored")? == "ignored"
+    }
+}

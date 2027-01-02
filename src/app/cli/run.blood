@@ -141,6 +141,56 @@ priv fn build_cli() -> incur.Cli fails { std.NotFound } {
     cli
 }
 
+priv const PROGRESS_DELAY_NS: u64 = 2_000_000_000
+priv const PROGRESS_INTERVAL_NS: u64 = 3_000_000_000
+
+priv fn format_scan_progress(found: u64, bytes: u64, blocked: u64, elapsed_s: u64) -> str {
+    let label = if found == 1 { "candidate" } else { "candidates" }
+    let line = "bloodbank: scanning... $found $label (${bloodbank.shared.size(bytes)}"
+    if blocked > 0 { line.push(", $blocked blocked") }
+    line.push(") [${elapsed_s}s]\n")
+    line
+}
+
+priv fn scan_with_progress(
+    plan: bloodbank.features.scan.Plan,
+    emit_progress: bool,
+    delay_ns: u64 = PROGRESS_DELAY_NS,
+    interval_ns: u64 = PROGRESS_INTERVAL_NS,
+) -> bloodbank.shared.ScanReport needs { AppHost, bloodbank.features.prune.LivePrune } {
+    if !emit_progress {
+        return bloodbank.features.scan.scan(plan)
+    }
+    let done = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move done)
+    let started_ns = std.perf.now_ns()
+    scope {
+        let monitor = fork {
+            let wait = delay_ns
+            loop {
+                match done.recv_timeout(wait) {
+                    .Err(.Timeout) => {
+                        let elapsed_s = std.perf.now_ns().saturating_sub(started_ns) / 1_000_000_000
+                        let found = plan.found.load(.Relaxed)
+                        let bytes = plan.found_bytes.load(.Relaxed)
+                        let blocked = plan.found_blocked.load(.Relaxed)
+                        let line = format_scan_progress(found, bytes, blocked, elapsed_s)
+                        std.sys.Stdio.write_err_bytes_no_sigpipe(line) catch {
+                            std.sys.IoError { .. } => break,
+                        }
+                        wait = interval_ns
+                    },
+                    .Ok(_) | .Err(.Closed) => break,
+                }
+            }
+        }
+        let report = bloodbank.features.scan.scan(plan)
+        done.close()
+        std.tasks.Task.join_ok(move monitor)
+        report
+    }
+}
+
 fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = false, program: Option<str> = .None)
            -> u8 needs { AppHost } {
     let cli = build_cli() catch {
@@ -173,7 +223,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
                         Error.Invalid(message) => return invalid_args(message),
                     }
                     let plan = prepare(o, cwd, false, min_build_bytes) catch { Error.Invalid(message) => return invalid_root(message) }
-                    let report = bloodbank.features.scan.scan(plan)
+                    let report = scan_with_progress(plan, !mcp)
                     c.ok(report.to_preview_data()).with_cta(preview_cta(o, c.format))
                 },
                 .Prune(cmd) => {
@@ -186,7 +236,7 @@ fn execute(args: [str], cwd: str, min_build_bytes: u64 = 1_000_000, tty: bool = 
                         }
                     }
                     let plan = prepare(o, cwd, false, min_build_bytes) catch { Error.Invalid(message) => return invalid_root(message) }
-                    let report = bloodbank.features.scan.scan(plan)
+                    let report = scan_with_progress(plan, !mcp)
                     if report.incomplete || report.partial {
                         return .Failure(incur.Error { code: "INCOMPLETE_SCAN", message: "Scan incomplete. Nothing was deleted.", exit_code: .Some(1) })
                     }

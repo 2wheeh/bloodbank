@@ -7,6 +7,7 @@ priv struct OutputSlot {
     path: str,
     entry: bloodbank.shared.EntryId,
     base_depth: u64,
+    ancestors: Vec<std.sys.FileId> = [],
     candidate: Option<bloodbank.shared.Candidate> = .None,
     tree_id: Option<u64> = .None,
     m: bloodbank.shared.sys.Measurement = .{},
@@ -172,15 +173,16 @@ priv fn run_scan_task(
             }
         },
         .SizeRoot { out_idx } => {
-            let (stopped, cancelled, path, entry, base_depth, age, deferred) = rt.state.with { mut ps =>
+            let (stopped, cancelled, path, entry, base_depth, age, ancestors, deferred) = rt.state.with { mut ps =>
                 let canc = plan.cancelled.load(.Relaxed)
                 let stp = canc || ps.outputs[out_idx].stop || ps.outputs[out_idx].discard
                 let p = ps.outputs[out_idx].path.clone()
                 let e = ps.outputs[out_idx].entry
                 let bd = ps.outputs[out_idx].base_depth
                 let ag = ps.outputs[out_idx].age_hours
+                let anc = ps.outputs[out_idx].ancestors.clone()
                 let def_opt = std.mem.replace(mut ps.outputs[out_idx].deferred, .None)
-                (stp, canc, move p, e, bd, ag, move def_opt)
+                (stp, canc, move p, e, bd, ag, move anc, move def_opt)
             }
             if stopped {
                 skip_size_slice(plan, rt, out_idx, cancelled)
@@ -200,7 +202,7 @@ priv fn run_scan_task(
                 let dir = bloodbank.shared.sys.open_output(path)?
                 defer std.os.DirFd.close_quiet(move dir)
                 m.bytes = bloodbank.shared.sys.allocated(dir.borrow().fstat()?)
-                walk_size_in_pool(plan, rt, mut m, mut dir, path, entry, out_idx, 0, base_depth, [], mut scratch)?
+                walk_size_in_pool(plan, rt, mut m, mut dir, path, entry, out_idx, 0, base_depth, ancestors, mut scratch)?
             } catch {
                 bloodbank.shared.sys.Stop.Cancelled => outcome = .Cancelled,
                 bloodbank.shared.sys.Stop.Protected => outcome = .Protected,

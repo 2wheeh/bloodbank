@@ -52,6 +52,109 @@ priv fn anchored(dir: std.os.DirFd, name: str, rules: [bloodbank.shared.Rule]) -
     false
 }
 
+priv struct IgnoredFrame {
+    path: str,
+    entry: bloodbank.shared.EntryId,
+    subdirs: Vec<(str, std.sys.FileId)>,
+    saved: bool = false,
+}
+
+// Inspect one directory level of an unanchored ignored subtree before descending.
+// Returns `.None` as soon as an empty directory, `.env*`, or unknown leaf proves
+// the worktree cannot be auto-cleaned, avoiding traversal into large ignored trees.
+priv fn scan_ignored_level(
+    mut result: Inspection, size: Measurement, data: Snapshot, root: str, rules: [bloodbank.shared.Rule],
+    dir: std.os.DirFd, dir_path: str, mut scratch: std.bytes.Bytes, cancel: std.sync.Atomic<bool>,
+) -> Option<Vec<(str, std.sys.FileId)>> needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, std.Malformed, Unsafe } {
+    let children = names(dir, mut scratch, cancel)?
+    if children.is_empty() { return .None }
+    let subdirs = Vec.new<(str, std.sys.FileId)>()
+    for child in children {
+        if cancel.load(.Relaxed) { fail Unsafe {} }
+        let st = dir.fstatat(child, std.os.AT_SYMLINK_NOFOLLOW)?
+        if env_name(child) {
+            result.has_env = true
+            return .None
+        }
+        if std.sys.stat_meta(st).kind != .Dir { return .None }
+        let id = file_id(st)
+        if size.env_dirs.contains(id) {
+            result.has_env = true
+            return .None
+        }
+        let item = "$dir_path/$child"
+        if anchored(dir, child, rules) {
+            let rel = item[root.len()+1..item.len()]
+            if !data.untracked(root, rel)? { return .None }
+            result.outputs.push(.{ path: move item, entry: identity(st) })
+            continue
+        }
+        subdirs.push((child.clone(), id))
+    }
+    .Some(move subdirs)
+}
+
+// Walk an unanchored ignored directory with relative DirFds so each nested entry
+// avoids re-opening every ancestor component from "/". Returns `true` when an
+// unknown leaf or `.env*` entry is found.
+priv fn expand_ignored_dir(
+    mut result: Inspection, size: Measurement, data: Snapshot, root: str, rules: [bloodbank.shared.Rule],
+    move start_dir: std.os.DirFd, start_path: str, start_entry: bloodbank.shared.EntryId,
+    mut scratch: std.bytes.Bytes, cancel: std.sync.Atomic<bool>,
+) -> bool needs { std.os.Libc, std.sys.Process } fails { std.os.Errno, std.Malformed, Unsafe } {
+    let dir = move start_dir
+    defer std.os.DirFd.close_quiet(move dir)
+    let fd_budget = stack_fd_budget(1, 24)
+    let parents = Vec.new<std.os.DirFd>()
+    defer close_fds(move parents)
+    let .Some(first_subdirs) = scan_ignored_level(
+        mut result, size, data, root, rules, dir, start_path, mut scratch, cancel,
+    )? else { return true }
+    let stack = Vec.new<IgnoredFrame>()
+    stack.push(.{ path: start_path.clone(), entry: start_entry, subdirs: move first_subdirs })
+    loop {
+        if cancel.load(.Relaxed) { fail Unsafe {} }
+        let top = stack.len() - 1
+        let .Ok((child, expected_id)) = try stack[top].subdirs.pop() else {
+            if !matches_entry(dir.borrow().fstat()?, stack[top].entry, true) { fail Unsafe {} }
+            if top == 0 { return false }
+            let kept = stack[top].saved
+            stack.truncate(top)
+            if kept {
+                let .Ok(up) = try parents.pop() else { fail Unsafe {} }
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+            } else {
+                let up = dir.open_dir_at_nofollow("..")?
+                std.os.DirFd.close_quiet(std.mem.replace(mut dir, move up))
+                if !matches_entry(dir.borrow().fstat()?, stack[top - 1].entry, true) { fail Unsafe {} }
+            }
+            continue
+        }
+        let next = dir.open_dir_at_nofollow(child)?
+        let opened = next.borrow().fstat() catch {
+            std.os.Errno { code } => {
+                std.os.DirFd.close_quiet(move next)
+                fail std.os.Errno { code }
+            },
+        }
+        if file_id(opened) != expected_id || std.sys.stat_meta(opened).kind != .Dir {
+            std.os.DirFd.close_quiet(move next)
+            fail Unsafe {}
+        }
+        let keep = parents.len() < fd_budget
+        if keep {
+            parents.push(std.mem.replace(mut dir, move next))
+        } else {
+            std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
+        }
+        let sub_path = "${stack[top].path}/$child"
+        let .Some(sub_dirs) = scan_ignored_level(
+            mut result, size, data, root, rules, dir, sub_path, mut scratch, cancel,
+        )? else { return true }
+        stack.push(.{ path: move sub_path, entry: identity(opened), subdirs: move sub_dirs, saved: keep })
+    }
+}
+
 // Git may report just a directory with a trailing slash. Expand such
 // entries until a manifest-anchored output or an unknown leaf is reached.
 priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path: str, paths: [str], cancel: std.sync.Atomic<bool>) -> bool
@@ -89,11 +192,19 @@ priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path:
         let (parent, name) = open_parent_dir_nofollow(item)?
         defer std.os.DirFd.close_quiet(move parent)
         let st = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if env_name(name) {
+            result.has_env = true
+            return true
+        }
         if std.sys.stat_meta(st).kind == .Dir {
-            if env_name(name) || size.env_dirs.contains(file_id(st)) {
+            if size.env_dirs.contains(file_id(st)) {
                 result.has_env = true
                 return true
             }
+            // Once an unknown entry is already established, a directory absent
+            // from `size.env_dirs` cannot contain any `.env*` entry and its
+            // child outputs will not be auto-drained.
+            if unknown { continue }
             if anchored(parent, name, rules) {
                 let rel = item[path.len()+1..item.len()]
                 if !data.untracked(path, rel)? {
@@ -104,13 +215,25 @@ priv fn ignored(mut result: Inspection, size: Measurement, data: Snapshot, path:
                 continue
             }
             let dir = parent.open_dir_at_nofollow(name)?
-            defer std.os.DirFd.close_quiet(move dir)
-            let children = names(dir, mut scratch, cancel)?
-            for child in children { pending.push("$item/$child") }
-            if !children.is_empty() { continue }
+            let opened = dir.borrow().fstat() catch {
+                std.os.Errno { code } => {
+                    std.os.DirFd.close_quiet(move dir)
+                    fail std.os.Errno { code }
+                },
+            }
+            if file_id(opened) != file_id(st) || std.sys.stat_meta(opened).kind != .Dir {
+                std.os.DirFd.close_quiet(move dir)
+                fail Unsafe {}
+            }
+            if expand_ignored_dir(
+                mut result, size, data, path, rules, move dir, item, identity(opened), mut scratch, cancel,
+            )? {
+                unknown = true
+                if result.has_env { return true }
+            }
+            continue
         }
         unknown = true
-        if env_name(name) { result.has_env = true }
     }
     unknown
 }

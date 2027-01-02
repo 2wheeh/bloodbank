@@ -336,3 +336,23 @@ test "MCP prune requires explicit absolute paths and never falls back to server 
         assert !std.sys.Fs.exists("$root/one/target")? && std.sys.Fs.exists("$root/two/target")?
     }
 }
+
+test "scan progress heartbeat formats counters and stays silent on fast scans" {
+    assert format_scan_progress(1, 500_000, 0, 2) == "bloodbank: scanning... 1 candidate (500 KB) [2s]\n"
+    assert format_scan_progress(12, 18_400_000_000, 3, 5) == "bloodbank: scanning... 12 candidates (18.4 GB, 3 blocked) [5s]\n"
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Env.Test,
+        std.os.Libc, walk.DarwinBulkSys, std.os.ExitCleanup, std.tasks.PoolTasks, bloodbank.shared.sys.LiveDiskSpace,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+        std.sys.Stdio.Capture, std.sys.Random.Fixed, incur.Fetch.None, incur.Updater.None,
+    } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "bloodbank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$root/target")?
+        std.sys.write_text("$root/Cargo.toml", "")?
+        std.sys.Stdio.Capture.set_tty(false)
+        assert execute(["scan", "--json"], root, 0) == 0
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}

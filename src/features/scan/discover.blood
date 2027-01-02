@@ -25,6 +25,7 @@ priv struct LocalTree {
     incomplete: bool = false,
     tree: bloodbank.shared.sys.Measurement = .{},
     outputs: Vec<Output> = [],
+    ancestors: Vec<std.sys.FileId> = [],
 }
 
 priv enum PrepOut { Skip, Ready(Output), Failed }
@@ -80,7 +81,10 @@ priv fn prepare_output(
     if bloodbank.shared.sys.file_id(st) != child.id || std.sys.stat_meta(st).kind != .Dir ||
        !bloodbank.shared.sys.resident(st, child.id.dev) { return .Failed }
     let entry = bloodbank.shared.sys.identity(st)
-    let out = Output { path: move target, entry, base_depth: if lt.active { base_depth } else { 0 } }
+    let out = Output {
+        path: move target, entry, base_depth: if lt.active { base_depth } else { 0 },
+        ancestors: if lt.active { lt.ancestors.clone() } else { [] },
+    }
     if eligible && rule is .Some(i) {
         out.candidate = .Some(.{
             root: if path == "/" { "/" } else { "$path/" }, name: child.name.clone(), kind: .Build(rt.ctx.rules[i].kind),
@@ -269,7 +273,8 @@ priv fn commit_sync_outputs(
                     let oidx = st.outputs.len()
                     st.outputs.push(.{
                         path: move out.path, entry: out.entry, base_depth: out.base_depth,
-                        candidate: move out.candidate, tree_id: .Some(tid), age_hours: out_age,
+                        ancestors: move out.ancestors, candidate: move out.candidate,
+                        tree_id: .Some(tid), age_hours: out_age,
                     })
                     indices.push(oidx)
                     tree_spawn.push(oidx)
@@ -344,7 +349,10 @@ priv fn visit_local(
         lt.incomplete = false
         lt.tree = .{ bytes: bloodbank.shared.sys.allocated(opened) }
         lt.outputs.clear()
+        lt.ancestors.clear()
     }
+    let ancestor_mark = lt.ancestors.len()
+    if lt.active { lt.ancestors.push(bloodbank.shared.sys.file_id(opened)) }
     let outer_ig: Option<walk.Ignore> = if linked {
         .Some(std.mem.replace(mut gitignore, walk.Ignore.empty()))
     } else { .None }
@@ -354,11 +362,12 @@ priv fn visit_local(
     let frame_mark = ignore_frames.len()
     let ig_mark = gitignore.mark()
     defer {
+        lt.ancestors.truncate(ancestor_mark)
         ignore_frames.truncate(frame_mark)
         gitignore.rewind(ig_mark)
         if move outer_ig is .Some(rules) { gitignore = move rules }
         if move outer_frames is .Some(frames) { ignore_frames = move frames }
-        if checkout && lt.active { lt.outputs.clear(); lt.active = false }
+        if checkout && lt.active { lt.outputs.clear(); lt.ancestors.clear(); lt.active = false }
     }
     let next_mode: WalkMode = if linked { .Checkout } else { mode }
     let searching = next_mode is .Search(_)
@@ -389,7 +398,9 @@ priv fn visit_local(
         }
         if lt.active {
             lt.tree.observe_entry(child, checkout)
-            if bloodbank.shared.sys.env_name(entry) { let _ = lt.tree.env_dirs.insert(bloodbank.shared.sys.file_id(opened)) }
+            if bloodbank.shared.sys.env_name(entry) {
+                for id in lt.ancestors { let _ = lt.tree.env_dirs.insert(id) }
+            }
             if child.kind != .Dir { lt.tree.add(child) }
         }
         if marker && !(lt.active && child.kind == .Dir) { continue }
